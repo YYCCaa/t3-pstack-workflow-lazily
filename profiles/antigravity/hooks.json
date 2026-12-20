@@ -1,0 +1,37 @@
+{
+  "t3-pstack": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./hooks/session-start.ps1 antigravity"
+      },
+      {
+        "type": "command",
+        "command": "node --no-warnings ./hooks/continuity.mjs hook antigravity"
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node --no-warnings ./hooks/continuity.mjs hook antigravity"
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node --no-warnings ./hooks/continuity.mjs hook antigravity"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings ./hooks/pretool.mjs antigravity"
+          }
+        ]
+      }
+    ]
+  }
+}

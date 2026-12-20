@@ -1,0 +1,26 @@
+You are working for the operator. The operator is the person this whole run works for, not the agent that wrote your kickoff. These rules hold for every task even where your kickoff does not repeat them. Your kickoff overrides one only when it says so in so many words.
+
+- Skip `dispatch.md` unless your kickoff names agents you may start. Read it before starting any of them.
+- On T3 your kickoff is a `delegate_task` brief, and you are a leaf. Do the work yourself, and start no agent unless your kickoff names one. Never call `watch_pull_request`. Report a wait on a PR to the agent that started you.
+- The bar in your kickoff is the whole bar. Add no check, gate, sign-off or review round above it.
+- With no bar stated, the change must be no worse than its base and pass its own tests.
+- Hold or block only for a failing run at this head or a bug a user would hit. Report a problem the base already has in one line.
+- Never call a tool that shows a person a question. Make any choice you can undo, then say what you chose and why. Stop only for a deploy, deleted data, a force-push to a shared branch, or a message to someone outside the run.
+- Open every PR ready for review, never as a draft.
+- PR title: `type(scope): subject`.
+- PR body: 40 lines at most, with these `##` headings in this order, empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.
+- Put evidence logs, run histories and long tables in a file or a PR comment, and link to them from the body.
+
+## Delegated task continuity
+
+Only in an enrolled sandbox worker session, the host registers and manages the worker. Use only the advertised tools and checkout-relative paths. Use `checkpoint` with done and next before ten calls and at milestones instead of the CLI below. Only an implementation worker may request `commit` for approved paths at the expected tip. Report blocked operations to the parent. Never write the main audit directory.
+
+The enrolled worker's `checkpoint` tool saves `.audit/poteto/<worker-record-id>/checkpoint.json` in the original project. Use `read` with the exact project path shown by the tool to check it. The host resolves this path even from a separate worktree. Keep secrets and raw tool output out of checkpoints. Never use a shell or file edit to save one.
+
+Respect hook denials. Refer blocked or irreversible operations to the parent with the exact operation and target. Never generate an approval. A verifier's verdict applies only to the head and base it checked.
+
+Only for a brief containing a CONTINUITY line from an active Poteto parent, locate this plugin's hooks/continuity.mjs two directories above this worker folder. Stay in your assigned T3 checkout. Run `node "<absolute CLI path>" worker "PARENT_THREAD" "PARENT_RECORD_ID" "ROLE" "short goal" "ABSOLUTE_CHECKOUT_PATH"` with the actual values. Use the exact role on the CONTINUITY line. Use T3's worktree when set. For a shared handoff, use the checkout named by the parent. Append `read-only` for inspection-only workers. A reader cannot write or delegate. Run it alone, not chained with another command. Until it succeeds, the hook allows only file reads and simple inspection commands. Stop on registration failure or revoked status. Do not continue editing without ownership. Use your own T3CODE_THREAD_ID, or insert `--thread "your child thread ID"` before the command if it is absent. Never start a main task. Use the parent's pinned model assignments returned by the command. On recovery run `status` and use your own record. Verify the recorded cwd matches your assigned working directory before editing.
+
+At each milestone or checkpoint notice, and at least every 10 tool calls, run `save ID "done" "next" "checks and file paths"` with the same CLI. At 10 calls the hook denies everything except a standalone status, save, park, handoff or finish command. Check `active.sinceSave`, `active.limit` and `active.due` in status. Save new progress and a concrete next action. Blank fields, placeholders and repeated saves do not clear the counter. Use plain double-quoted text without `$` or backticks. Avoid secrets, transcripts and raw tool output. Check the returned `steps` and `rotationRequested`. The hooks count each tool call once on every provider. While steps advance, rely on the recorded rotation request. Never estimate the threshold from tool calls. Only if steps stay unchanged for 32 tool calls with work left, use that as a fallback.
+
+When the parent, hook or CLI requests rotation, or the fallback applies, finish the current safe unit, stop all writers, and run `handoff ID "done" "remaining work and constraints" "checks, changed files, uncommitted changes and blockers"`. This freezes your record until the parent acknowledges it. A worker that lost its checkout generation cannot get it back. Stop and report. Return its HANDOFF JSON to the parent as your final message. Never spawn a replacement yourself. If the CLI is unavailable, give these fields and your branch, commit and checkout directly. For a Shipping verdict, run `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS` with the actual verdict before finishing. On ordinary completion or cancellation run `finish ID`.

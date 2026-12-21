@@ -11,6 +11,21 @@ installation. It does not deploy this snapshot.
   `profiles/`. Both omit `skills/poteto-mode/agents/openai.yaml`.
 - `licenses/` contains the upstream licenses and notices.
 
+## Explicit worker registration
+
+On the ordinary T3 Code desktop connection, an active Poteto parent uses local
+`delegate_task` calls with `isolation: "worktree"`. Each worker runs
+`node "<plugin root>/hooks/continuity.mjs" worker` to register. Codex, Claude
+and Antigravity hooks check the assignment and checkout without creating a
+worker record. The parent can inspect active workers with `continuity.mjs status`.
+Ordinary chats remain outside Poteto. See [registration](continuity/README.md#registration)
+for the distinction between checkout ownership and MXC process isolation.
+
+Only native provider context usage triggers automatic checkpoint notices.
+At 75% the hook asks the main chat to save or the worker to hand off.
+[Checkpoint behavior](continuity/README.md#what-carries-over) covers missing
+usage and manual saves.
+
 ## Check the deployment
 
 Run `node scripts/check-deployment.mjs` with Node.js 22 or later. It reads

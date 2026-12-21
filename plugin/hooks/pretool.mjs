@@ -7,11 +7,15 @@ export async function pretool(provider, body) {
     const { identifyTool } = await import('./t3.mjs')
     const { thread, nested, mismatch } = identifyTool(input)
     if (thread) {
-      const { assigned, session } = await import('./continuity.mjs')
+      const { assigned, session, linkedCheckout } = await import('./continuity.mjs')
       const s = session(thread)
       const task = s.read()
       const delegation = mismatch && task?.kind === 'worker' ? { unknown: true } : assigned(thread)
       if (delegation || task) {
+        if (delegation?.desktop && delegation.task && !task?.sandbox) {
+          if (mismatch || (nested && !task)) throw Error('Unverified T3 worker session')
+          linkedCheckout(delegation)
+        }
         const { guard } = await import('./guard.mjs')
         guard(s, input, undefined, { assigned: delegation, nested })
       }

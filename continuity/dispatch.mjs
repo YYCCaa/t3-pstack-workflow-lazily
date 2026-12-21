@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const mode = 'skills/poteto-mode/'
+const shared = mode + 'SKILL.md'
+const dispatch = mode + 'dispatch.md'
+const worker = mode + 'worker.md'
+const persona = 'agents/poteto-agent.md'
+const callers = [
+  ...[
+    'arena',
+    'automate-me',
+    'figure-it-out',
+    'no-comments',
+    'poteto-help',
+    'recall',
+    'show-me-your-work',
+    'swarm',
+  ].map((name) => `skills/${name}/SKILL.md`),
+  ...[
+    'autonomous-run',
+    'autopilot-full',
+    'bug-fix',
+    'eval',
+    'feature',
+    'hillclimb',
+    'perf-issue',
+    'refactoring',
+    'runtime-forensics',
+    'session-pickup',
+    'shipping',
+    'trace-forensics',
+    'worktree-cleanup',
+  ].map((name) => mode + 'playbooks/' + name + '.md'),
+]
+export const dispatchFiles = [shared, dispatch, worker, persona, ...callers]
+
+function updateLinks(file, source) {
+  const path = file.startsWith(mode) ? '../dispatch.md' : '../poteto-mode/dispatch.md'
+  const result = source
+    .replaceAll(/\.\.\/SKILL\.md#(models|subagents)/g, path + '#$1')
+    .replaceAll(
+      /Subagents section(?: of the \*\*poteto-mode\*\* skill)?/g,
+      `[Subagents](${path}#subagents) section`,
+    )
+    .replaceAll("poteto-mode's Dispatch on T3", `[Dispatch on T3](${path}#dispatch-on-t3)`)
+  assert.notEqual(result, source, 'Missing dispatch reference in ' + file)
+  return result
+}
+
+export function prepareDispatch(dir) {
+  const read = (file) => readFileSync(join(dir, file), 'utf8')
+  const write = (file, value) => writeFileSync(join(dir, file), value)
+  const template = (file) => readFileSync(new URL(file, import.meta.url), 'utf8').trimEnd()
+  const original = read(shared)
+  const subagents = original.indexOf('## Subagents\n')
+  const reply = original.indexOf('## Writing the reply\n')
+  const models = original.indexOf('## Models\n')
+  assert(subagents > 0 && subagents < reply && reply < models, 'Unexpected poteto-mode sections')
+
+  const setup = /^Before selecting any worker or panel,.*\n\nBundled skills live at .*$/m
+  const kickoff =
+    /^- Starting any agent with `delegate_task` → the first line of its kickoff is (.*absolute path of this skill's folder\.).*\n/m
+  assert.match(original, setup)
+  assert.match(original, kickoff)
+  const common = (original.slice(0, subagents) + original.slice(reply, models))
+    .replace(setup, () => template('routing.md'))
+    .replace(kickoff, '')
+    .replace(
+      'Open each subagent brief, PR `## Why`, and final report',
+      'Open each PR `## Why` and final report',
+    )
+  write(shared, common.trimEnd() + '\n')
+
+  // "This file" in the upstream brief means SKILL.md, even after extraction.
+  const brief = 'Start each brief with ' + original.match(kickoff)[1]
+  const rules = original
+    .slice(subagents, reply)
+    .replace('**Dispatch on T3.** ', () => '### Dispatch on T3\n\n' + brief + '\n\n')
+    .replaceAll("this file's absolute path", 'the absolute path to `skills/poteto-mode/SKILL.md`')
+  write(dispatch, template('main.md') + '\n\n' + rules + original.slice(models))
+
+  const leaf = read(worker).replace(
+    /^- If you start an agent,.*$/m,
+    '- Skip `dispatch.md` unless your kickoff names agents you may start. Read it before starting any of them.',
+  )
+  write(worker, leaf + '\n' + template('worker.md') + '\n')
+  const agent = read(persona)
+    .replace(/ Spawn a fresh `poteto-agent`.*? section names\./, '')
+    .replace(
+      'Use the absolute path your parent gave you.',
+      'Use the absolute path your parent gave you. Skip `dispatch.md` unless the brief explicitly names agents you may start.',
+    )
+  write(persona, agent)
+  for (const file of callers) write(file, updateLinks(file, read(file)))
+}

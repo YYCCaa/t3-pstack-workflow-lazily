@@ -1,0 +1,193 @@
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { createRequire } from 'node:module'
+
+export const dbFile = join(
+  process.env.T3CODE_HOME || join(homedir(), '.t3'),
+  'userdata',
+  'statev2.sqlite',
+)
+const table = 'orchestration_v2_projection_'
+const terminalTools = new Set(['completed', 'failed', 'interrupted'])
+const terminalRuns = new Set([...terminalTools, 'rolled_back'])
+const terminalChildren = new Set([...terminalTools, 'cancelled'])
+
+function query(file, action) {
+  if (!existsSync(file)) throw Error('T3 database not found')
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
+  const db = new DatabaseSync(file, { readOnly: true, timeout: 1000 })
+  try {
+    db.exec('BEGIN')
+    return action((sql, ...params) => db.prepare(sql).all(...params))
+  } finally {
+    db.close()
+  }
+}
+
+const nested = (input) =>
+  !!input.agent_id || !!(input.rootConversationId && input.rootConversationId !== input.conversationId)
+
+// T3 may provide the thread ID only to shells, not to provider hook processes.
+// Only match the active native session. Never infer a thread from the workspace.
+export function identify(input, thread = process.env.T3CODE_THREAD_ID, file = dbFile) {
+  const native = input.session_id || input.conversationId
+  if (nested(input) || (!thread && !native)) return {}
+  try {
+    return query(file, (all) => {
+      const rows = all(
+        `SELECT t.thread_id AS thread,
+      json_extract(p.payload_json,'$.nativeThreadRef.nativeId') AS native
+      FROM ${table}threads t
+      JOIN ${table}provider_threads p ON p.provider_thread_id=t.active_provider_thread_id
+      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND ${thread ? 't.thread_id=?' : "json_extract(p.payload_json,'$.nativeThreadRef.nativeId')=?"}
+      LIMIT 2`,
+        thread || native,
+      )
+      if (rows.length !== 1) return rows.length ? {} : { thread }
+      const row = rows[0]
+      if (native && row.native && native !== row.native) return {}
+      const result = { thread: row.thread }
+      if ((input.hook_event_name || input.hookEventName) === 'Stop')
+        result.pending = !!all(
+          `SELECT 1 FROM ${table}subagents
+        WHERE thread_id=? AND (completed_at IS NULL OR completion_delivery_state='pending') LIMIT 1`,
+          row.thread,
+        ).length
+      return result
+    })
+  } catch {
+    return { thread }
+  }
+}
+
+export function identifyTool(input, thread = process.env.T3CODE_THREAD_ID, file) {
+  const child = nested(input)
+  const host = child ? { session_id: input.rootConversationId ?? input.session_id } : input
+  const info = identify(host, thread, file)
+  if (thread && !info.thread) return { thread, mismatch: true, nested: child }
+  return { ...info, nested: child }
+}
+
+export function assignment(thread, file = dbFile) {
+  const unknown = thread.startsWith('thread:delegated-task:') ? { unknown: true } : null
+  try {
+    return query(file, (all) => {
+      const [row] = all(
+        `SELECT s.subagent_id AS assignmentId, s.thread_id AS parent, s.status, s.started_at AS started,
+          s.completed_at AS completed, json_extract(s.payload_json,'$.prompt') AS prompt,
+          json_extract(s.payload_json,'$.title') AS title,
+          t.thread_id AS child, json_extract(t.payload_json,'$.worktreePath') AS worktreePath,
+          p.status AS provider
+        FROM ${table}subagents s
+        LEFT JOIN ${table}threads t ON t.thread_id=s.child_thread_id
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL
+        LEFT JOIN ${table}provider_threads p ON p.provider_thread_id=t.active_provider_thread_id
+          AND p.thread_id=t.thread_id
+        WHERE s.child_thread_id=? AND s.origin='app_owned'
+        ORDER BY coalesce(s.started_at, s.updated_at) DESC, s.rowid DESC LIMIT 1`,
+        thread,
+      )
+      if (!row) return unknown
+      const [run] = all(
+        `SELECT r.status, r.requested_at AS requested, r.completed_at AS completed,
+          json_extract(m.payload_json,'$.createdBy') AS author
+        FROM ${table}runs r
+        LEFT JOIN ${table}messages m ON m.message_id=json_extract(r.payload_json,'$.userMessageId')
+          AND m.thread_id=r.thread_id
+        WHERE r.thread_id=? ORDER BY r.ordinal DESC LIMIT 1`,
+        thread,
+      )
+      if (row.completed && run?.author === 'user' && run.requested > row.completed)
+        return { takeover: true }
+      const lines = (row.prompt ?? '').split(/\r?\n/).filter((line) => /^CONTINUITY\s/.test(line))
+      const match =
+        lines.length === 1 && /^CONTINUITY[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]*$/.exec(lines[0])
+      const startedAt = Date.parse(row.started)
+      // T3 v0.1.16 stores the role in the generated opening sentence. It is a
+      // label only. Neither the lease nor any special verifier rights come from it.
+      const role = /^Act as the (implementation|review|test|research|design) sub-agent for this task\.\r?\n/.exec(row.prompt ?? '')?.[1]
+      const desktop = row.assignmentId.startsWith('node:delegated-task:')
+      return {
+        assignmentId: row.assignmentId,
+        ...(desktop ? {
+          desktop: true,
+          role: role === 'review' ? 'auditor' : role === 'test' ? 'tester' : role ?? 'general',
+          goal: row.title?.trim() || 'T3 delegated task',
+        } : {}),
+        parent: row.parent,
+        brief: match && match[1] === row.parent ? { id: match[2], role: match[3] } : null,
+        worktreePath: row.worktreePath,
+        startedAt,
+        active:
+          !!row.assignmentId &&
+          !!row.child &&
+          (!desktop || thread === 'thread:' + row.assignmentId.slice('node:'.length)) &&
+          Number.isFinite(startedAt) &&
+          row.status === 'running' &&
+          !row.completed &&
+          row.provider === 'active' &&
+          run?.status === 'running' &&
+          !run.completed &&
+          run.author === 'agent',
+      }
+    })
+  } catch {
+    return unknown
+  }
+}
+
+function settledThread(all, id, native) {
+  const runs = all(`SELECT status, completed_at FROM ${table}runs WHERE thread_id=?`, id)
+  if (!native && !runs.length) return false
+  if (runs.some((run) => !run.completed_at || !terminalRuns.has(run.status))) return false
+  const providers = all(
+    `SELECT p.status, p.payload_json, p.provider_thread_id=t.active_provider_thread_id AS current
+    FROM ${table}provider_threads p LEFT JOIN ${table}threads t ON t.thread_id=p.thread_id
+    WHERE p.thread_id=?`,
+    id,
+  )
+  if (!native && !providers.some((provider) => provider.current)) return false
+  for (const provider of providers) {
+    const pending = JSON.parse(provider.payload_json).pendingBackgroundTasks
+    if (provider.status !== 'idle' || !Array.isArray(pending) || pending.length) return false
+  }
+  const tools = all(`SELECT status FROM ${table}nodes WHERE thread_id=? AND kind='tool_call'`, id)
+  return tools.every((tool) => terminalTools.has(tool.status))
+}
+
+export function stopped(thread, file = dbFile, parentThread) {
+  try {
+    return query(file, (all) => {
+      const threads = new Map([[thread, false]])
+      for (const [id, native] of threads) {
+        if (!settledThread(all, id, native)) return false
+        const links = all(
+          `SELECT thread_id AS parent, child_thread_id AS child, origin, status, completed_at AS completed
+          FROM ${table}subagents WHERE thread_id=? OR child_thread_id=?`,
+          id,
+          id,
+        )
+        if (
+          id === thread &&
+          parentThread &&
+          !links.some(
+            (link) =>
+              link.child === thread && link.parent === parentThread && link.origin === 'app_owned',
+          )
+        )
+          return false
+        for (const { child, origin, status, completed } of links) {
+          if (!child || !completed) return false
+          const providerChild = origin === 'provider_native'
+          if (!providerChild && origin !== 'app_owned') return false
+          if (!terminalChildren.has(status) && !(providerChild && status === 'idle')) return false
+          if (child !== id && !threads.has(child)) threads.set(child, providerChild)
+        }
+      }
+      return true
+    })
+  } catch {
+    return false
+  }
+}

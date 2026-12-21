@@ -1,0 +1,115 @@
+import { mkdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+
+const prefix = 'orchestration_v2_projection_'
+
+export function t3Fixture(home) {
+  const file = join(home, 'userdata', 'statev2.sqlite')
+  mkdirSync(dirname(file), { recursive: true })
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
+  const run = (sql, ...params) => {
+    const db = new DatabaseSync(file, { timeout: 5000 })
+    try {
+      db.prepare(sql).run(...params)
+    } finally {
+      db.close()
+    }
+  }
+  for (const [name, columns] of Object.entries({
+    threads: 'thread_id PRIMARY KEY, active_provider_thread_id, archived_at, deleted_at, payload_json',
+    provider_threads: 'provider_thread_id PRIMARY KEY, thread_id, status, payload_json',
+    runs: 'run_id PRIMARY KEY, thread_id, ordinal, status, requested_at, completed_at, payload_json',
+    messages: 'message_id PRIMARY KEY, thread_id, payload_json',
+    nodes: 'node_id PRIMARY KEY, thread_id, kind, status',
+    subagents:
+      'subagent_id PRIMARY KEY, thread_id, child_thread_id, origin, status, started_at, completed_at, updated_at, completion_delivery_state, payload_json',
+  }))
+    run(`CREATE TABLE ${prefix}${name}(${columns})`)
+
+  let last = Date.now()
+  const now = () => new Date((last = Math.max(last + 1, Date.now()))).toISOString()
+  let serial = 0
+
+  function turn(thread, author = 'user') {
+    const id = ++serial
+    run(
+      `INSERT INTO ${prefix}messages VALUES (?,?,?)`,
+      'm' + id,
+      thread,
+      JSON.stringify({ createdBy: author }),
+    )
+    run(
+      `INSERT INTO ${prefix}runs VALUES (?,?,?,'running',?,NULL,?)`,
+      'r' + id,
+      thread,
+      id,
+      now(),
+      JSON.stringify({ userMessageId: 'm' + id }),
+    )
+    run(`UPDATE ${prefix}provider_threads SET status='active' WHERE thread_id=?`, thread)
+  }
+
+  function open(thread, usedTokens = 0) {
+    run(
+      `INSERT OR IGNORE INTO ${prefix}threads VALUES (?,?,NULL,NULL,?)`,
+      thread,
+      'p:' + thread,
+      JSON.stringify({ worktreePath: null }),
+    )
+    run(
+      `INSERT OR IGNORE INTO ${prefix}provider_threads VALUES (?,?,'idle',?)`,
+      'p:' + thread,
+      thread,
+      JSON.stringify({
+        pendingBackgroundTasks: [],
+        nativeThreadRef: { nativeId: 'native:' + thread },
+        contextUsage: { usedTokens, maxTokens: 100 },
+      }),
+    )
+  }
+
+  function delegate(parent, child, prompt = '', origin = 'app_owned') {
+    const started = now()
+    run(
+      `INSERT INTO ${prefix}subagents VALUES (?,?,?,?,'running',?,NULL,?,NULL,?)`,
+      's' + ++serial,
+      parent,
+      child,
+      origin,
+      started,
+      started,
+      JSON.stringify({ prompt }),
+    )
+    if (origin === 'app_owned') {
+      open(child)
+      turn(child, 'agent')
+    }
+  }
+
+  function desktop(parent, key, role, worktreePath, task = 'Check the assigned files') {
+    const child = 'thread:delegated-task:' + key
+    delegate(parent, child, 'Act as the ' + role + ' sub-agent for this task.\n\n' + task)
+    run(`UPDATE ${prefix}subagents SET subagent_id=? WHERE child_thread_id=?`, 'node:delegated-task:' + key, child)
+    run(`UPDATE ${prefix}threads SET payload_json=? WHERE thread_id=?`, JSON.stringify({ worktreePath }), child)
+    return child
+  }
+
+  function end(thread, status = 'completed') {
+    const at = now()
+    run(
+      `UPDATE ${prefix}runs SET status=?, completed_at=? WHERE thread_id=? AND status='running'`,
+      status,
+      at,
+      thread,
+    )
+    run(`UPDATE ${prefix}provider_threads SET status='idle' WHERE thread_id=?`, thread)
+    run(
+      `UPDATE ${prefix}subagents SET status=?, completed_at=? WHERE child_thread_id=? AND completed_at IS NULL`,
+      status,
+      now(),
+      thread,
+    )
+  }
+  return { file, run, open, turn, delegate, desktop, end }
+}

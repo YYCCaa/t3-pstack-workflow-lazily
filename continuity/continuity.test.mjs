@@ -3,19 +3,29 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { cli, identify, lifecycle } from './continuity.mjs'
+import { cli, lifecycle } from './continuity.mjs'
 import { store } from './store.mjs'
+import { assignment, identify, stopped } from './t3.mjs'
+import { t3Fixture } from './t3-fixture.mjs'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'poteto-life-'))
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
   const path = join(root, 'models.md')
   writeFileSync(path, 'original model assignments')
-  const run = (thread, ...args) => cli(args, thread, root, path)
+  const t3 = t3Fixture(root)
+  const run = (thread, ...args) => cli(args, thread, root, path, t3.file)
   const fire = (thread, event, input = {}, info = {}) =>
     lifecycle(store(root, thread), event, input, info)
-  return { run, fire, path, root }
+  const work = (thread, parent, id, role, goal, ...rest) => {
+    t3.delegate(parent, thread, `Build it\nCONTINUITY ${parent} ${id} ${role}\nGoal: ${goal}`)
+    return run(thread, 'worker', parent, id, role, goal, ...rest).active
+  }
+  const tools = (thread, count) => {
+    const s = store(root, thread)
+    for (let i = 0; i < count; i++) s.admit(s.read().id)
+  }
+  return { run, fire, path, root, t3, work, tools }
 }
 
 test('only explicit activation creates state, isolated by thread and run', (t) => {
@@ -51,6 +61,8 @@ test('same thread recovers verified checkpoint and pinned models across compacti
   fire('a', 'PreCompact')
   const restore = fire('a', 'SessionStart', { source: 'compact' })
   assert.match(restore, /SKILL.md/)
+  assert.match(restore, /dispatch\.md/)
+  assert.doesNotMatch(restore, /worker\.md/)
   assert.doesNotMatch(restore, /command passed/)
   const r = run('a', 'status').active
   assert.equal(r.models, 'original model assignments')
@@ -64,60 +76,288 @@ test('same thread recovers verified checkpoint and pinned models across compacti
   fire('a', 'Stop', {}, { pending: true })
   assert.ok(run('a', 'status').active)
   fire('a', 'Stop')
+  assert.ok(run('a', 'status').active)
+  fire('a', 'Stop', {}, { pending: false })
   assert.equal(fire('a', 'UserPromptSubmit'), '')
   assert.equal(run('a', 'status').active, null)
 })
 
 test('workers require live parent, inherit a snapshot and rotate without mutating parent', (t) => {
-  const { run, fire, path } = fixture(t)
+  const { run, fire, path, t3, work, tools } = fixture(t)
   const { id } = run('main', 'begin', 'task').active
   writeFileSync(path, 'different')
   assert.throws(() => run('child', 'worker', 'main', 'stale', 'execute', 'build'))
-  const w = run('child', 'worker', 'main', id, 'execute', 'build').active
+  const w = work('child', 'main', id, 'execute', 'build')
   assert.equal(w.models, 'original model assignments')
   assert.equal(fire('child', 'PostToolUse', {}, { fraction: 0.74 }), '')
   assert.match(fire('child', 'PostToolUse', {}, { fraction: 0.75 }), /HANDOFF/)
-  assert.match(fire('child', 'SessionStart', { source: 'compact' }), /worker.md/)
+  const restore = fire('child', 'SessionStart', { source: 'compact' })
+  assert.match(restore, /worker\.md/)
+  assert.doesNotMatch(restore, /dispatch\.md/)
   const { HANDOFF } = run('child', 'handoff', w.id, 'built', 'test', 'files')
   assert.equal(HANDOFF.next, 'test')
   assert.equal('models' in HANDOFF, false)
-  fire('child', 'Stop')
+  fire('child', 'Stop', {}, { pending: false })
+  assert.deepEqual(run('main', 'status').handoffs[0].record, HANDOFF)
+  assert.throws(() => run('child', 'finish', w.id))
+  assert.ok(run('main', 'ack', id, 'child', w.id).acknowledged)
   assert.equal(run('child', 'status').active, null)
+  assert.throws(() => work('new', 'main', id, 'execute', HANDOFF.next), /already has a writer/)
+  t3.end('child')
   const replacement = run('new', 'worker', 'main', id, 'execute', HANDOFF.next).active
   assert.notEqual(replacement.id, w.id)
   assert.equal(replacement.models, w.models)
-  const messages = Array.from({ length: 32 }, () => fire('new', 'PreInvocation', { invocationNum: 1 }))
-  assert.match(messages[11], /checkpoint/)
-  assert.match(messages[31], /HANDOFF/)
+  assert.equal(replacement.generation, w.generation + 1)
+  tools('new', 48)
+  assert.equal(fire('new', 'PostToolUse'), '')
+  assert.deepEqual(run('new', 'save', replacement.id, 'built', 'test'), { saved: replacement.id })
   assert.equal(run('main', 'status').active.steps, 0)
   assert.ok(run('main', 'finish', id).finished)
-  assert.throws(() => run('late', 'worker', 'main', id, 'execute', 'build'))
+  assert.throws(() => work('late', 'main', id, 'execute', 'build'))
+})
+
+test('worker registration checks checkout paths and manual handoff records the checkout', (t) => {
+  const { run, root, path, work } = fixture(t)
+  const parent = run('main', 'begin', 'task').active
+  for (const invalid of ['.', path, join(root, 'missing')])
+    assert.throws(
+      () => work('child', 'main', parent.id, 'execute', 'build', invalid),
+      /checkout directory/,
+    )
+  assert.equal(run('child', 'status').active, null)
+  const { id } = work('child', 'main', parent.id, 'execute', 'build', root)
+  const { HANDOFF } = run('child', 'handoff', id, 'built', 'test')
+  assert.equal(HANDOFF.cwd, root)
+  assert.equal(HANDOFF.head, undefined)
+})
+
+for (const kind of ['main', 'worker']) {
+  test(kind + ' gets one notice per high context episode, independent of calls and saves', (t) => {
+    const { run, fire, tools, work, root } = fixture(t)
+    const parent = run('main', 'begin', 'task').active
+    const { id } = kind === 'main' ? parent : work(kind, 'main', parent.id, 'execute', 'build', root)
+    const expected = kind === 'main' ? /checkpoint now/ : /HANDOFF/
+    const report = fraction => fire(kind, 'PostToolUse', {}, { fraction })
+    tools(kind, 48)
+    assert.equal(report(null), '')
+    assert.equal(report(0.749), '')
+    assert.equal(fire(kind, 'PreCompact'), '')
+    assert.doesNotMatch(fire(kind, 'SessionStart', { source: 'compact' }), /HANDOFF|checkpoint now/)
+    assert.match(report(0.75), expected)
+    assert.deepEqual(run(kind, 'save', id, 'built', 'test'), { saved: id })
+    assert.equal(report(0.9), '')
+    assert.equal(report(null), '')
+    assert.equal(report(undefined), '')
+    assert.equal(fire(kind, 'PreCompact'), '')
+    assert.doesNotMatch(fire(kind, 'SessionStart', { source: 'compact' }), /HANDOFF|checkpoint now/)
+    assert.equal(report(1), '')
+    assert.equal(report(0), '')
+    assert.equal(report(null), '')
+    const first = fire(kind, 'PreInvocation', { invocationNum: 0 }, { fraction: 0.8 })
+    assert.match(first, /Resume/)
+    assert.match(first, expected)
+    assert.equal(fire(kind, 'PreInvocation', { invocationNum: 1 }, { fraction: 0.8 }), '')
+  })
+}
+
+test('manual saves validate progress and preserve the previous checkpoint on failure', (t) => {
+  const { run, root, tools } = fixture(t)
+  const { id } = run('main', 'begin', 'task').active
+  for (const fields of [
+    [],
+    ['', ''],
+    ['built', ' '],
+    ['...', '--'],
+    ['none', 'test'],
+    ['ok', 'TBD'],
+    [' Wip. ', 'test'],
+  ])
+    assert.throws(() => run('main', 'save', id, ...fields), /Specify progress/)
+  assert.throws(() => run('main', 'save', id, 'built', 'x'.repeat(20000)), TypeError)
+  assert.throws(() => run('main', 'save', 'other', 'built', 'test'), /No matching task/)
+  assert.equal(run('main', 'status').active.done, '')
+  run('main', 'save', id, 'built', 'test')
+  tools('main', 1)
+  assert.throws(() => run('main', 'save', id, ' built ', 'test'), /repeats/)
+  run('main', 'park', id, 'built', 'test')
+  assert.equal(store(root, 'main').read().reason, 'parked')
+  run('main', 'save', id, '\u5b8c', '\u67e5')
+  assert.equal(run('main', 'status').active.reason, 'save')
 })
 
 test('read-only lookup binds only the current native session and skips nested agents', (t) => {
-  const { root } = fixture(t)
-  const path = join(root, 'test.sqlite')
-  const db = new DatabaseSync(path)
-  db.exec(`CREATE TABLE orchestration_v2_projection_threads(thread_id, active_provider_thread_id, deleted_at, archived_at);
-    CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id, payload_json);
-    INSERT INTO orchestration_v2_projection_threads VALUES ('t','p',NULL,NULL);
-    INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p','{"nativeThreadRef":{"nativeId":"session"},"contextUsage":{"usedTokens":75,"maxTokens":100}}');`)
-  db.close()
-  assert.deepEqual(identify({ session_id: 'session' }, '', path), { thread: 't', fraction: 0.75 })
-  assert.equal(identify({ conversationId: 'session' }, '', path).thread, 't')
-  assert.ok(!identify({ session_id: 'different' }, 't', path).thread)
-  assert.ok(!identify({ agent_id: 'nested' }, 't', path).thread)
-  assert.ok(!identify({ conversationId: 'session', rootConversationId: 'other' }, 't', path).thread)
-  assert.ok(!identify({ cwd: process.cwd() }, '', path).thread)
+  const { t3 } = fixture(t)
+  t3.open('t', 75)
+  const find = (input, thread = '') => identify(input, thread, t3.file)
+  assert.deepEqual(find({ session_id: 'native:t' }), { thread: 't' })
+  assert.equal(find({ conversationId: 'native:t' }).thread, 't')
+  assert.ok(!find({ session_id: 'different' }, 't').thread)
+  assert.ok(!find({ agent_id: 'nested' }, 't').thread)
+  assert.ok(!find({ conversationId: 'native:t', rootConversationId: 'other' }, 't').thread)
+  assert.ok(!find({ cwd: process.cwd() }).thread)
 })
 
-test('a milestone can trigger and complete rotation even without lifecycle events', (t) => {
-  const { run, root, path } = fixture(t)
+test('T3 proves a stop only when the thread and every descendant ended', (t) => {
+  const { t3, root } = fixture(t)
+  const proven = () => stopped('writer', t3.file)
+  assert.equal(proven(), false)
+  t3.open('writer')
+  assert.equal(proven(), false)
+  t3.delegate('main', 'writer')
+  assert.equal(proven(), false)
+  t3.delegate('writer', 'nested')
+  t3.delegate('nested', 'native', '', 'provider_native')
+  for (const thread of ['writer', 'nested']) {
+    t3.end(thread)
+    assert.equal(proven(), false)
+  }
+  t3.end('native')
+  assert.equal(proven(), true)
+  t3.run("INSERT INTO orchestration_v2_projection_nodes VALUES ('n','nested','tool_call','running')")
+  assert.equal(proven(), false)
+  t3.run("UPDATE orchestration_v2_projection_nodes SET status='completed'")
+  assert.equal(proven(), true)
+  t3.run("UPDATE orchestration_v2_projection_runs SET status='new-status' WHERE thread_id='nested'")
+  assert.equal(proven(), false)
+  assert.equal(stopped('writer', join(root, 'missing')), false)
+})
+
+test('a delegation ends when the user takes over the finished child chat', (t) => {
+  const { t3 } = fixture(t)
+  const read = () => assignment('c', t3.file)
+  assert.equal(read(), null)
+  t3.delegate('p', 'c', 'Quote CONTINUITY p x y\nCONTINUITY other id role\nCONTINUITY p id role two')
+  assert.equal(read().brief, null)
+  t3.end('c')
+  t3.delegate('p', 'c', 'Quote CONTINUITY p x y\r\nCONTINUITY p id role\r\nGoal: test')
+  assert.deepEqual(read().brief, { id: 'id', role: 'role' })
+  t3.end('c', 'cancelled')
+  assert.equal(read().active, false)
+  t3.delegate('p', 'c', 'follow-up without a line')
+  assert.deepEqual([read().brief, read().active], [null, true])
+  t3.end('c')
+  t3.turn('c', 'agent')
+  assert.equal(read().parent, 'p')
+  t3.end('c')
+  t3.turn('c', 'user')
+  assert.equal(read().takeover, true)
+})
+
+test('high T3 usage cannot trigger rotation during a worker save', (t) => {
+  const { run, t3, work } = fixture(t)
   const main = run('main', 'begin', 'task').active
-  const worker = run('child', 'worker', 'main', main.id, 'feature', 'build').active
-  const saved = cli(['save', worker.id, 'built', 'test'], 'child', root, path, () => 0.8)
-  assert.match(saved.action, /HANDOFF/)
+  t3.open('child', 80)
+  const worker = work('child', 'main', main.id, 'feature', 'build')
+  const saved = run('child', 'save', worker.id, 'built', 'test')
+  assert.deepEqual(saved, { saved: worker.id })
   assert.ok(run('child', 'handoff', worker.id, 'built', 'test').HANDOFF)
-  assert.equal(run('child', 'status').active, null)
+  assert.equal(run('child', 'status').active.reason, 'handoff')
   assert.equal(run('main', 'status').active.id, main.id)
+})
+
+test('registration fences writers and parent interruption revokes recovery and saves', (t) => {
+  const { run, fire, root, work } = fixture(t)
+  const p = run('p', 'begin', 'task').active
+  const register = (thread, cwd) => run(thread, 'worker', 'p', p.id, 'feature', 'build', cwd).active
+  const w = work('one', 'p', p.id, 'feature', 'build', root)
+  assert.equal(register('one', root).id, w.id)
+  assert.throws(() => register('one', process.cwd()))
+  assert.throws(() => work('two', 'p', p.id, 'feature', 'build', join(root, '.')))
+  fire('p', 'Interrupt')
+  assert.doesNotMatch(fire('one', 'SessionStart'), /Resume/)
+  assert.throws(() => run('one', 'save', w.id, 'bad', 'bad'))
+  run('p', 'begin', 'replacement')
+  assert.throws(() => run('one', 'save', w.id, 'bad', 'bad'))
+})
+
+test('registration must match the parent, task and role that T3 recorded', (t) => {
+  const { run, t3, root } = fixture(t)
+  const p = run('p', 'begin', 'task').active
+  const other = store(root, 'other').begin({ goal: 'task', cwd: root })
+  const register = (parent, id, role) => run('c', 'worker', parent, id, role, 'build', root)
+  assert.throws(() => register('p', p.id, 'feature'), /no current delegation/)
+  t3.delegate('p', 'c', `CONTINUITY p ${p.id} feature`)
+  assert.throws(() => register('other', other.id, 'feature'), /no current delegation/)
+  for (const role of ['verifier', 'feat'])
+    assert.throws(() => register('p', p.id, role), /no current delegation/)
+  t3.end('c', 'cancelled')
+  assert.throws(() => register('p', p.id, 'feature'), /no current delegation/)
+})
+
+test('handoff is immutable, retrievable and only the matching parent can acknowledge', (t) => {
+  const { run, fire, root, work } = fixture(t)
+  const p = run('p', 'begin', 'task').active
+  const w = work('c', 'p', p.id, 'feature', 'build', root)
+  const { HANDOFF } = run('c', 'handoff', w.id, 'done', 'next')
+  fire('c', 'Interrupt')
+  assert.throws(() => run('c', 'save', w.id, 'bad', 'bad'))
+  assert.throws(() => run('p', 'ack', 'other', 'c', w.id))
+  assert.throws(() => run('p', 'ack', p.id, 'c', 'wrong'))
+  assert.deepEqual(run('p', 'status').handoffs, [{ thread: 'c', record: HANDOFF }])
+  assert.ok(run('p', 'ack', p.id, 'c', w.id).acknowledged)
+  assert.equal(run('c', 'status').active, null)
+})
+
+test('missing or nonterminal evidence fences the writer and app-owned descendants', (t) => {
+  const { t3 } = fixture(t)
+  const prefix = 'orchestration_v2_projection_'
+  const proven = () => stopped('writer', t3.file)
+  t3.delegate('p', 'writer')
+  t3.delegate('writer', 'child')
+  t3.delegate('child', 'native', '', 'provider_native')
+  for (const id of ['writer', 'child', 'native']) t3.end(id)
+  for (const id of ['writer', 'child']) {
+    assert.equal(proven(), true)
+    const update = (table, fields, key = 'thread_id') =>
+      t3.run('UPDATE ' + prefix + table + ' SET ' + fields + ' WHERE ' + key + '=?', id)
+    for (const status of ['active', 'unknown']) {
+      update('provider_threads', "status='" + status + "'")
+      assert.equal(proven(), false)
+    }
+    update('provider_threads', "status='idle'")
+    for (const payload of [{ pendingBackgroundTasks: ['busy'] }, {}, { pendingBackgroundTasks: 1 }]) {
+      t3.run(
+        'UPDATE ' + prefix + 'provider_threads SET payload_json=? WHERE thread_id=?',
+        JSON.stringify(payload),
+        id,
+      )
+      assert.equal(proven(), false)
+    }
+    update('provider_threads', `payload_json='{"pendingBackgroundTasks":[]}'`)
+    assert.equal(proven(), true)
+    update('subagents', "status='running'", 'child_thread_id')
+    assert.equal(proven(), false)
+    update('subagents', "status='completed'", 'child_thread_id')
+    t3.run('INSERT INTO ' + prefix + "nodes VALUES (?,?,'tool_call','unknown')", id, id)
+    assert.equal(proven(), false)
+    update('nodes', "status='failed'")
+    assert.equal(proven(), true)
+    update('runs', 'completed_at=NULL')
+    assert.equal(proven(), false)
+    update('runs', "completed_at='2026-01-01', status='rolled_back'")
+    assert.equal(proven(), true)
+  }
+  t3.run("UPDATE orchestration_v2_projection_runs SET thread_id='absent' WHERE thread_id='child'")
+  assert.equal(proven(), false)
+})
+
+test('a native child can lack a run, an app-owned child needs its own provider', (t) => {
+  const { t3 } = fixture(t)
+  const proven = () => stopped('writer', t3.file)
+  t3.delegate('p', 'writer')
+  t3.delegate('writer', 'native', '', 'provider_native')
+  t3.end('writer')
+  t3.end('native', 'idle')
+  assert.equal(proven(), true)
+  assert.equal(stopped('writer', t3.file, 'p'), true)
+  assert.equal(stopped('writer', t3.file, 'other'), false)
+  t3.delegate('writer', 'app')
+  t3.end('app')
+  assert.equal(proven(), true)
+  t3.run("UPDATE orchestration_v2_projection_provider_threads SET thread_id='x' WHERE thread_id='app'")
+  assert.equal(proven(), false)
+  t3.run(
+    "UPDATE orchestration_v2_projection_subagents SET child_thread_id=NULL WHERE child_thread_id='app'",
+  )
+  assert.equal(proven(), false)
 })

@@ -1,0 +1,143 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
+import assert from 'node:assert/strict'
+import { t3Fixture } from './t3-fixture.mjs'
+
+export async function verifyProfile(host, dir, manifest) {
+  const json = JSON.parse(readFileSync(join(dir, manifest), 'utf8'))
+  const ag = host === 'antigravity'
+  const groups = (ag ? json['t3-pstack'] : json.hooks).PreToolUse
+  const handlers = groups.filter((group) =>
+    (group.hooks ?? [group]).some((entry) => entry.command?.includes('pretool.mjs')),
+  )
+  assert.equal(handlers.length, 1, 'Expected exactly one safety hook')
+  const path = ag ? './hooks/pretool.mjs' : '"${CLAUDE_PLUGIN_ROOT}/hooks/pretool.mjs"'
+  const pre = { type: 'command', command: 'node --no-warnings ' + path + ' ' + host }
+  if (host === 'codex') pre.commandWindows = pre.command
+  assert.deepEqual(handlers[0], ag ? { matcher: '*', hooks: [pre] } : { hooks: [pre] })
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), 'pstack-verify-'))
+  try {
+    const env = {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      T3CODE_HOME: home,
+      T3CODE_THREAD_ID: randomUUID(),
+    }
+    const { store } = await import(pathToFileURL(join(dir, 'hooks/store.mjs')))
+    const session = store(join(home, '.local/state/t3-pstack/continuity'), env.T3CODE_THREAD_ID)
+    const repo = join(home, 'repo')
+    const tree = join(home, 'worker')
+    const git = (...args) => execFileSync('git', args, { env, windowsHide: true, stdio: 'pipe' })
+    git('init', '-b', 'main', repo)
+    git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '--allow-empty', '-m', 'test')
+    git('-C', repo, 'worktree', 'add', '-b', 'worker', tree)
+    const run = (command, thread = env.T3CODE_THREAD_ID) => {
+      const cwd = thread === env.T3CODE_THREAD_ID ? repo : tree
+      const payload = ag
+        ? {
+            toolCall:
+              typeof command === 'string'
+                ? { name: 'run_command', args: { CommandLine: command } }
+                : command,
+            hookEventName: 'PreToolUse',
+            cwd,
+          }
+        : { tool_name: 'Bash', tool_input: { command }, hook_event_name: 'PreToolUse', cwd }
+      const result = execFileSync(
+        process.execPath,
+        ['--no-warnings', join(dir, 'hooks/pretool.mjs'), host],
+        {
+          cwd,
+          env: { ...env, T3CODE_THREAD_ID: thread },
+          encoding: 'utf8',
+          input: JSON.stringify(payload),
+          windowsHide: true,
+          timeout: 10000,
+        },
+      )
+      return JSON.parse(result)
+    }
+    const denied = (...call) => {
+      const result = run(...call)
+      return ag ? result.reason : result.hookSpecificOutput?.permissionDecisionReason
+    }
+    assert.deepEqual(run('git push --force'), {})
+    const t3 = t3Fixture(home)
+    const main = session.begin({ goal: 'check', cwd: repo })
+    assert.deepEqual(run('git status'), {})
+    for (const command of ['git push --force', 'Remove-Item important.txt']) {
+      const result = run(command)
+      assert.equal(ag ? result.decision : result.hookSpecificOutput?.permissionDecision, 'deny')
+    }
+
+    const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', tree)
+    const cli = join(dir, 'hooks/continuity.mjs')
+    assert.deepEqual(session.workers(main.id), [])
+    assert.equal(denied('git status', child), undefined)
+    assert.match(denied('npm test', child), /Register .*worker first/)
+    assert.deepEqual(session.workers(main.id), [])
+    assert.equal(denied(`node "${cli}" worker`, child), undefined)
+    execFileSync(process.execPath, ['--no-warnings', cli, 'worker'], {
+      cwd: tree,
+      env: { ...env, T3CODE_THREAD_ID: child },
+      windowsHide: true,
+      timeout: 10000,
+    })
+    const [first] = session.workers(main.id)
+    assert.equal(first.assignmentId, 'node:delegated-task:probe')
+    assert.equal(first.cwd, tree)
+    assert.equal(first.generation, 1)
+    assert.equal(denied('npm test', child), undefined)
+    assert.deepEqual(session.workers(main.id).map(w => w.id), [first.id])
+    const shared = t3.desktop(env.T3CODE_THREAD_ID, 'shared', 'review', null)
+    assert.match(denied('git status', shared), /worktree/)
+    if (ag) {
+      for (const name of ['edit_file', 'write_file']) {
+        assert.equal(denied({ name, args: { Path: join(tree, 'file') } }, child), undefined)
+        assert.match(denied({ name, args: { Path: cli } }, child), /outside/)
+      }
+    }
+
+    for (let i = 1; i < 12; i++) assert.equal(denied('git status'), undefined)
+    assert.equal(denied('git status'), undefined)
+    assert.equal(denied(`node "${cli}" save ${main.id} "probed" "finish"`), undefined)
+    execFileSync(process.execPath, ['--no-warnings', cli, 'save', main.id, 'probed', 'finish'], {
+      cwd: repo,
+      env,
+      windowsHide: true,
+      timeout: 10000,
+    })
+    assert.equal(session.read().done, 'probed')
+    assert.deepEqual(run('git status'), {})
+    const scripts = join(dir, 'skills/poteto-mode/scripts/watch-pr')
+    const { readSnapshot, createQueueState, applyQueueSnapshot, evaluateQueue } = await import(
+      pathToFileURL(join(scripts, 'policy.ts'))
+    )
+    const { fakeReader } = await import(pathToFileURL(join(scripts, 'fakes.test-helper.ts')))
+    const context = { owner: 'fixture', repo: 'test', number: 1 }
+    const read = (reader) =>
+      readSnapshot({ reader, context, allowDraft: false, pendingHistory: 'include' })
+    await assert.rejects(read(fakeReader({ commitRollups: [{ oid: 'other', state: 'SUCCESS' }] })))
+    const merged = await read(
+      fakeReader({
+        facts: {
+          state: 'MERGED',
+          baseRefName: 'parent',
+          mergedAt: '2026-01-01T00:00:00Z',
+          mergeCommitOid: 'a'.repeat(40),
+        },
+      }),
+    )
+    const opts = { expectedBase: 'main', sweepInterval: 300 }
+    const { state } = applyQueueSnapshot(createQueueState([context], 0), merged, 0, opts)
+    assert.equal(evaluateQueue(state, 0, opts).kind, 'blocker')
+    console.log(host, 'passed isolated registration, ownership, checkpoint, guard and watcher probes')
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  }
+}

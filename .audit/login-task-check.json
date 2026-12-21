@@ -1,0 +1,17 @@
+{
+  "time": "2026-12-20T20:53:21.7393346Z",
+  "task": "T3 Worker Sandbox",
+  "state": "Running",
+  "onLogin": true,
+  "oneListener": true,
+  "client": "T3 Code (Beta)",
+  "originalPairIssued": "2026-12-20T20:39:03.733Z",
+  "reconnected": "2026-12-20T20:52:53.487Z",
+  "recoveredServerStarted": "2026-12-20T20:52:39.8164149Z",
+  "providers": [
+    "codex authenticated 9",
+    "claudeAgent authenticated 14",
+    "antigravity authenticated 8"
+  ],
+  "rebootTested": false
+}

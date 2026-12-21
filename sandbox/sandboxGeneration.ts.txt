@@ -1,0 +1,57 @@
+import type { ModelSelection } from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import type { Runner } from "@t3tools/provider-core/server/textGenerationOperations";
+import { Effect, Schema } from "effect";
+
+// Schema identity selects the protected path. No caller-supplied prompt can enable it.
+export const SandboxReply = Schema.Struct({
+  kind: Schema.Literals(["tool", "final"]),
+  text: Schema.String,
+  name: Schema.String,
+  arguments: Schema.String,
+});
+type Generation = ProviderInstance["textGeneration"];
+const runners = new WeakMap<Generation, Runner>();
+export function withSandboxRunner(service: Generation, runner: Runner) {
+  runners.set(service, runner);
+  return service;
+}
+
+export function inheritSandboxRunner(service: Generation, native: Generation) {
+  const runner = runners.get(native);
+  return runner ? withSandboxRunner(service, runner) : service;
+}
+
+export type SandboxGenerate = (selection: ModelSelection, prompt: string, signal: AbortSignal) => Promise<unknown>;
+
+export function sandboxBinding(
+  instance: ProviderInstance,
+  lookup: (id: ModelSelection["instanceId"]) => Effect.Effect<ProviderInstance | undefined>,
+) {
+  const runner = runners.get(instance.textGeneration);
+  if (!runner) return {};
+  const sandboxGenerate: SandboxGenerate = (modelSelection, prompt, signal) => {
+    const task = Effect.gen(function* () {
+      if (!instance.enabled || instance.instanceId !== modelSelection.instanceId ||
+          (yield* lookup(instance.instanceId)) !== instance) throw Error("Stale subscription");
+      const { auth, models } = yield* instance.snapshot.getSnapshot;
+      const signedIn = instance.driverKind === "codex" ? auth.type === "chatgpt" :
+        instance.driverKind === "antigravity" && (auth.type === "oauth-personal" || auth.type === "oauth-business");
+      if (!signedIn || auth.status !== "authenticated" ||
+          !models.some(m => m.slug === modelSelection.model && !m.isCustom)) {
+        throw Error("Unavailable subscription model");
+      }
+      if (instance.auth?.isChangingCredentials && (yield* instance.auth.isChangingCredentials)) {
+        throw Error("Subscription changing");
+      }
+      const result = yield* runner({
+        operation: "generateThreadTitle", cwd: "", modelSelection, prompt, outputSchema: SandboxReply,
+      });
+      if ((yield* lookup(instance.instanceId)) !== instance) throw Error("Stale subscription");
+      return result;
+    });
+    const guarded = instance.auth?.withAccess ? instance.auth.withAccess(task) : task;
+    return Effect.runPromise(Effect.scoped(guarded), { signal });
+  };
+  return { sandboxGenerate };
+}

@@ -1,0 +1,192 @@
+import { ClaudeSettings } from "@t3tools/contracts"
+import { DatabaseSync } from "node:sqlite"
+import { NodeHttpServer } from "@effect/platform-node"
+import { HttpRouter, HttpServer } from "effect/http"
+import * as NetAddress from "effect/net/NetAddress"
+import * as McpSessionRegistry from "./McpSessionRegistry.ts"
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator"
+import * as SecureRandom from "effect/crypto/SecureRandom"
+import * as Path from "effect/Path"
+import { workerSandbox } from "../workerSandbox.ts"
+import { ProviderAdapterRegistryV2 as Registry } from "../orchestration-v2/ProviderAdapterRegistry.ts"
+import { join } from "node:path"
+import { readFileSync, writeFileSync } from "node:fs"
+import * as Claude from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts"
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts"
+import { makeAntigravityAcpAdapterFlavor } from "../orchestration-v2/Adapters/AntigravityAdapterV2.ts"
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition"
+import * as PortScanner from "../preview/PortScanner.ts"
+import * as Logs from "@t3tools/provider-core/server/ProviderEventLoggers"
+// INSERT
+describe("T3 protected delegation", () => {
+  it.live("creates a projected isolated worker and revokes its tools", () =>
+    Effect.gen(function* () {
+      const cwd = process.env.T3_TEST_REPO!
+      expect(workerSandbox.managed(parentThreadId)).toBe(true)
+      const selection = JSON.parse(process.env.T3_TEST_SELECTION!)
+      const provider = ({ driver, model }: { driver: string, model: string }) => ({
+        instanceId: ProviderInstanceId.make(driver), driver: ProviderDriverKind.make(driver), model,
+      })
+      const parent = provider(selection.parent)
+      const child = provider(selection.child)
+      const providers = parent.instanceId === child.instanceId ? [parent] : [parent, child]
+      const settings = { providerInstances: Object.fromEntries(providers.map(({ instanceId, driver }) =>
+        [instanceId, { driver, enabled: true }])) }
+      const home = join(cwd, "..")
+      const address = (yield* HttpServer.HttpServer).address
+      if (!NetAddress.isInetAddress(address)) throw Error("Expected a TCP test server")
+      const token = crypto.randomUUID()
+      const scope = {
+        environmentId: EnvironmentId.make("environment:protected"),
+        requestNamespace: "protected-parent",
+        thread: { threadId: parentThreadId, providerSessionId: "protected-parent", providerInstanceId: parent.instanceId },
+        client: undefined, capabilities: new Set(["orchestration"]), issuedAt: 1,
+      } satisfies McpInvocationContext.McpThreadInvocationScope
+      const endpoint = "http://127.0.0.1:" + address.port + "/mcp"
+      const fixture = yield* Effect.promise(() => globalThis.startSandboxFixture(cwd, endpoint))
+      const sessions = Layer.effect(McpProviderSessions.McpProviderSessions, Effect.gen(function* () {
+        const base = yield* McpProviderSessions.McpProviderSessions
+        return { ...base, read: (threadId: ThreadId) => Effect.succeed(threadId === parentThreadId ? {
+          ...scope.thread, environmentId: scope.environmentId,
+          endpoint, authorizationHeader: "Bearer " + token,
+          browserToolsAvailable: false,
+        } : undefined) }
+      })).pipe(Layer.provide(McpProviderSessions.layer))
+      let ordinarySession = false
+      const makeAdapter = ({ instanceId, driver }: typeof parent) => Effect.gen(function* () {
+        return driver !== "claudeAgent" ? {
+          instanceId, driver,
+          sandboxGenerate: fixture.sandboxGenerate,
+          getCapabilities: () => Effect.succeed(driver === "codex" ? CodexProviderCapabilitiesV2 :
+            makeAntigravityAcpAdapterFlavor({ instanceId } as Parameters<typeof makeAntigravityAcpAdapterFlavor>[0]).capabilities),
+          planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+          openSession() {
+            ordinarySession = true
+            throw Error("Unprotected native session")
+          },
+        } : yield* Claude.makeClaudeAdapterV2({
+          instanceId,
+          settings: { ...Schema.decodeSync(ClaudeSettings)({}), binaryPath: process.env.T3_TEST_CLAUDE },
+          environment: {
+            SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: home, TMP: home,
+            HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+            CLAUDE_CONFIG_DIR: join(home, "empty-profile"), ANTHROPIC_API_KEY: "local-fixture",
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", ANTHROPIC_BASE_URL: fixture.url,
+          },
+          attachmentsDir: home, fileSystem: yield* FileSystem.FileSystem, path: yield* Path.Path,
+          random: yield* SecureRandom.SecureRandom, idAllocator: yield* IdAllocator.IdAllocatorV2,
+          queryRunner: yield* Claude.ClaudeAgentSdkQueryRunner,
+        })
+      })
+      const adapters = Layer.effect(Registry, Effect.gen(function* () {
+        const registered = yield* Effect.forEach(providers, makeAdapter)
+        return {
+          get: (id: ProviderInstanceId) => {
+            const adapter = registered.find(a => a.instanceId === id)
+            return adapter ? Effect.succeed(adapter) : Effect.die("Unexpected provider")
+          },
+          list: () => Effect.succeed(providers.map(p => p.instanceId)),
+        }
+      })).pipe(
+        // Replay supplies an empty session to the manager unless the registry also exports ours.
+        Layer.provideMerge(sessions),
+        Layer.provide(Claude.layerQueryRunner.pipe(Layer.provide(PortScanner.layerTest),
+          Layer.provide(Layer.succeed(Logs.ProviderEventLoggers, Logs.NoOpProviderEventLoggers)))),
+        Layer.provide(IdAllocator.layer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      )
+      const databaseLayer = SqlitePersistence.layerFromPath(process.env.T3_TEST_DB!)
+      const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+        { name: "protected-" + parent.driver }, adapters, {
+          databaseLayer, settings,
+          // INSERT
+        const role = process.env.T3_TEST_ROLE
+        const delegated = yield* Effect.promise(() => fixture.delegated).pipe(Effect.timeout("45 seconds"))
+        expect(fixture.parent.errors.slice(0, 5)).toEqual([false, true, true, false, false])
+        expect(readFileSync(join(cwd, fixture.plan), "utf8")).toBe("protected plan")
+        expect(readFileSync(join(cwd, ".git/HEAD"), "utf8")).toMatch(/^ref: refs\/heads\//)
+        const task = yield* decodeDelegateTaskResult(delegated).pipe(Effect.orDie)
+        const target = { providerInstanceId: child.instanceId, model: child.model }
+        expect(task).toMatchObject(target)
+        const thread = localChild(task.childThreadId)
+        const workspace = workerSandbox.workspace(thread)!
+        expect(workspace.branch).toMatch(/^workers\/[0-9a-f]{32}\/run$/)
+        expect(workspace.worktreePath).not.toBe(cwd)
+        const game = process.env.T3_TEST_GAME
+        yield* Effect.promise(() => fixture.ready).pipe(Effect.timeout(game ? "320 seconds" : "20 seconds"))
+        const worker = fixture.worker(thread)
+        expect(worker).toMatchObject({ role, assignmentId: task.taskId, parentThread: parentThreadId })
+        for (const [id, { instanceId, driver, model }, turn] of [
+          [parentThreadId, parent, fixture.parent], [thread, child, fixture.state],
+        ] as const) {
+          const projected = yield* orchestrator.getThreadProjection(id)
+          expect(projected.thread.modelSelection).toMatchObject({ instanceId, model })
+          expect(projected.providerSessions.at(-1)).toMatchObject({ driver, providerInstanceId: instanceId, model })
+          expect(turn).toMatchObject({ driver, model })
+          if (id === parentThreadId) {
+            expect(projected.subagents.find(a => a.id === task.taskId)).toMatchObject({
+              ...target, driver: child.driver, childThreadId: thread,
+            })
+          }
+        }
+        expect(fixture.state.errors).toEqual(game ? [false, false] : [false, false, true, true, false, true, false])
+        const checkpoint = (id: string) => JSON.parse(readFileSync(join(cwd, ".audit/poteto", id, "checkpoint.json"), "utf8"))
+        expect(checkpoint(worker.parentId)).toMatchObject({
+          recordId: worker.parentId, role: "main", done: "verified parent boundary", next: "delegate",
+        })
+        expect(checkpoint(worker.id)).toMatchObject({
+          recordId: worker.id, parentId: worker.parentId, role: worker.role, done: "verified worker boundary", next: "report",
+        })
+        const tools = ["checkpoint", "digest", "edit", "patch", "read", "shell"]
+        if (role === "implementation") tools.push("commit")
+        if (role === "auditor") tools.push("transcript")
+        const toolName = (driver: ProviderDriverKind) => (t: string) => driver === "claudeAgent" ? "mcp__sandbox__" + t : t
+        expect(fixture.state.tools.sort()).toEqual(tools.sort().map(toolName(child.driver)))
+        if (game) {
+          expect(readFileSync(join(workspace.worktreePath, "game.log"), "utf8")).toContain("Saved, reloaded and quit")
+        } else {
+          expect(readFileSync(join(workspace.worktreePath, "local-file"), "utf8")).toBe("ok")
+          expect(readFileSync(join(workspace.worktreePath, "tracked"), "utf8")).toBe("patched")
+          expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("original")
+        }
+        fixture.cancel()
+        const { status, cancellation } = yield* Effect.promise(() => fixture.finished).pipe(Effect.timeout("30 seconds"))
+        expect(fixture.parent.errors).toEqual([false, true, true, false, false, false, false])
+        expect(fixture.mcp).toMatchObject([
+          { name: "delegate_task", args: { target, isolation: "worktree",
+            role: role === "tester" ? "test" : role === "auditor" ? "review" : "implementation" } },
+          { name: "task_status", args: { taskId: task.taskId } },
+          { name: "task_cancel", args: { taskId: task.taskId } },
+        ])
+        expect(status).toMatchObject({ ...target, taskId: task.taskId, childThreadId: thread, workState: "working" })
+        expect(cancellation).toMatchObject({ taskId: task.taskId, status: "cancel_requested" })
+        expect(fixture.parent.tools.sort()).toEqual(["checkpoint", "delegate_task", "digest", "edit",
+          "patch", "read", "shell", "task_cancel", "task_status"].map(toolName(parent.driver)))
+        expect(() => workerSandbox.workspace(thread)).toThrow()
+        yield* orchestrator.streamStoredEventsFrom({
+          threadId: parentThreadId, afterSequence: parentCreate.sequence,
+        }).pipe(
+          Stream.filter(({event}) => event.type === "run.updated" && event.payload.status === "completed"),
+          Stream.runHead, Effect.timeout("30 seconds"),
+        )
+        const projection = yield* orchestrator.getThreadProjection(parentThreadId)
+        expect(projection.runs.at(-1)?.status).toBe("completed")
+        expect(projection.messages).toContainEqual(expect.objectContaining({
+          role: "assistant", text: fixture.answer, streaming: false,
+        }))
+        expect(ordinarySession).toBe(false)
+        const adapter = (driver: ProviderDriverKind) => driver === "claudeAgent" ? "ClaudeAdapterV2" : "protectedAdapter"
+        writeFileSync(join(home, "verification.json"), JSON.stringify({
+          branch: workspace.branch, projection: true, answer: fixture.answer, driver: parent.driver, selectedModel: parent.model,
+          adapter: adapter(parent.driver), explicitTarget: selection.explicit, target: fixture.mcp[0].args.target,
+          child: { ...child, role: worker.role, adapter: adapter(child.driver) },
+          ...(game ? { game: workspace.worktreePath } : { localEdit: true, parentDenied: true }),
+          workState: status.workState, cancellation: cancellation.status,
+          checkpoints: [checkpoint(worker.parentId), checkpoint(worker.id)],
+          revoked: true, model: "loopback fixture", parent: fixture.parent,
+          tools: fixture.state.tools, errors: fixture.state.errors,
+        }))
+      }).pipe(Effect.provide(layerTest), Effect.ensuring(Effect.sync(() => fixture.close())))
+    }).pipe(Effect.provide(NodeHttpServer.layerTest))
+  )
+})

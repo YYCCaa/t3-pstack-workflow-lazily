@@ -17,6 +17,9 @@ import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 
+import { verifyProfile } from './verify-profile.mjs'
+import { files, manifests, prepare } from './prepare.mjs'
+
 const home = homedir()
 const version = '3.1.2'
 const src = join(home, '.local/share/t3-pstack-manual-' + version)
@@ -45,53 +48,6 @@ const hosts = Object.keys(targets)
 const backup = previous?.backup || join(home, '.t3/backups', 'continuity-' + randomUUID())
 const stage = join(home, '.t3/backups', 'continuity-stage-' + randomUUID())
 const text = (path) => readFileSync(path, 'utf8')
-const local = (name) => new URL(name, import.meta.url)
-const manifests = {
-  codex: 'hooks/codex-hooks.json',
-  claude: 'hooks/hooks.json',
-  antigravity: 'hooks.json',
-}
-const files = [
-  'skills/poteto-mode/SKILL.md',
-  'skills/poteto-mode/worker.md',
-  'hooks/store.mjs',
-  'hooks/continuity.mjs',
-]
-
-function prepare(host, dir) {
-  const [main, worker] = files.map((f) => join(dir, f))
-  const line = /^Before selecting any worker or panel,.*$/m
-  assert.match(text(main), line)
-  writeFileSync(
-    main,
-    text(main).replace(line, () => text(local('main.md')).trimEnd()),
-  )
-  writeFileSync(worker, text(worker) + '\n' + text(local('worker.md')))
-  for (const file of ['store.mjs', 'continuity.mjs']) copyFileSync(local(file), join(dir, 'hooks', file))
-  const path = join(dir, manifests[host])
-  const json = readJson(path)
-  const ag = host === 'antigravity'
-  const hooks = ag ? json['t3-pstack'] : json.hooks
-  const events = ag
-    ? ['SessionStart', 'PreInvocation', 'Stop']
-    : [
-        'SessionStart',
-        'PreCompact',
-        'UserPromptSubmit',
-        'PostToolUse',
-        'Stop',
-        ...(host === 'codex' ? ['Interrupt'] : []),
-      ]
-  const script = ag ? './hooks/continuity.mjs' : '"${CLAUDE_PLUGIN_ROOT}/hooks/continuity.mjs"'
-  const command = 'node --no-warnings ' + script + ' hook ' + host
-  for (const event of events) {
-    const handler = { type: 'command', command }
-    if (host === 'codex') handler.commandWindows = command
-    hooks[event] ??= []
-    hooks[event].push(ag ? handler : { hooks: [handler] })
-  }
-  writeFileSync(path, JSON.stringify(json, null, 2) + '\n')
-}
 
 async function verifyCodex(dir, write) {
   const source = parseSource(HOME_REPO, home)
@@ -113,6 +69,11 @@ async function verifyCodex(dir, write) {
   if (write) console.log(await installCodex(cx, context))
   const checks = await doctorCodex(cx, context)
   for (const check of checks) console.log(check.name, check.ok, check.detail)
+  if (existsSync(join(dir, 'hooks/pretool.mjs')))
+    assert(
+      checks.some((c) => c.ok && c.detail?.includes?.('pre_tool_use:0:0 trusted')),
+      'Codex guard was not trusted',
+    )
   if (checks.some((c) => c.ok === false)) throw Error('Codex verification failed')
 }
 
@@ -131,6 +92,7 @@ if (mode === 'check') {
   assert.equal(previous.mode, 'install', 'Continuity has been restored to manual-only')
   for (const host of hosts) {
     assert.equal(treeDigest(targets[host]), previous.hashes[host])
+    await verifyProfile(host, targets[host], manifests[host])
     console.log(host, 'matches installed continuity profile')
   }
   await verifyCodex(targets.codex, false)
@@ -146,7 +108,10 @@ if (mode === 'check') {
       to = join(stage, host)
     assert.equal(treeDigest(from), hashes[host])
     cpSync(from, to, { recursive: true })
-    if (mode === 'install') prepare(host, to)
+    if (mode === 'install') {
+      prepare(host, to)
+      await verifyProfile(host, to, manifests[host])
+    }
     digests[host] = treeDigest(to)
   }
   // Save the last working copies for rollback without touching unrelated settings.

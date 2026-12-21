@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { limits, sameCheckout, within } from './store.mjs'
+import { sameCheckout, within } from './store.mjs'
 import { matchesAssignment } from './continuity.mjs'
 import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
 
@@ -161,6 +161,7 @@ const coordination = /^(?:mcp__t3[-_]code(?:_direct)?__)?(?:delegate_task|task_s
 export const modules = [
   'store.mjs',
   't3.mjs',
+  'usage.mjs',
   'continuity.mjs',
   'pretool.mjs',
   'guard.mjs',
@@ -268,6 +269,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   const verb = shell ? continuityVerb(argv, s.thread) : undefined
   const reads = readTool.test(tool) || (shell && inspects(argv))
   if (!task || (task.kind === 'main' && assigned?.parent)) {
+    if (assigned?.unknown) refuseUnregistered(assigned)
     if (reads || replyTool.test(tool) || ['worker', 'status'].includes(verb)) return
     refuseUnregistered(assigned)
   }
@@ -276,23 +278,22 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     task.reason === 'handoff' ||
     (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
   if (/^(?:status|save|park|handoff|finish)$/.test(verb)) {
-    if (!revoked && !isNested) s.admit(task.id, { checkpoint: true })
+    if (!revoked && !isNested) s.admit(task.id)
     return
   }
   if (revoked) {
     if (replyTool.test(tool)) return
     throw Error('Worker revoked or awaiting acknowledgement')
   }
-  if (!isNested && (task.sinceSave ?? 0) >= limits[task.kind])
-    throw Error(
-      `Checkpoint due after ${limits[task.kind]} tool calls. Run alone: ${cliCommand} save ${task.id} ` +
-        '"verified progress" "next step" "checks and paths". Use plain quoted text without $ or backticks. ' +
-        'park, handoff, finish and status also work',
-    )
   const inspection = reads || replyTool.test(tool) || verb === 'attest'
   if (task.readOnly && !inspection) throw Error('This worker registered its checkout as read-only')
   if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
     throw Error('Stale checkout generation. Return to the parent')
+  if (/^(?:mcp__t3[-_]code(?:_direct)?__)?delegate_task$/i.test(tool)) {
+    if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
+    if (args.isolation !== 'worktree') throw Error('Poteto requires isolation: "worktree" on delegate_task')
+    if (args.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
+  }
   const write = !inspection && !verb && !coordination.test(tool)
   const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())
   if (write || (task.kind === 'worker' && !readTool.test(tool) && !verb))

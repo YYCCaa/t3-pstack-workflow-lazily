@@ -16,17 +16,30 @@ function fixture(t) {
   return { root, run: store(root, 'thread') }
 }
 
-test('begin preserves an active run and patch only changes progress', t => {
+test('begin preserves an active run and patch only changes progress', (t) => {
   const { root, run } = fixture(t)
   assert.equal(run.read(), null)
   const first = run.begin(input)
   assert.deepEqual(first, {
-    ...input, id: first.id, createdAt: first.createdAt, updatedAt: first.createdAt,
-    steps: 0, done: '', next: '', workers: '', evidence: '',
+    ...input,
+    id: first.id,
+    createdAt: first.createdAt,
+    updatedAt: first.createdAt,
+    steps: 0,
+    done: '',
+    next: '',
+    workers: '',
+    evidence: '',
   })
   const fields = {
-    done: 'Build', next: 'Test', workers: 'one', evidence: 'log', branch: 'main',
-    head: 'abc', reason: 'limit', steps: 2, rotationRequested: true,
+    done: 'Build',
+    next: 'Test',
+    workers: 'one',
+    evidence: 'log',
+    branch: 'main',
+    head: 'abc',
+    reason: 'limit',
+    steps: 2,
   }
   const updated = run.patch(first.id, { ...fields, id: 'other', goal: 'other', extra: 1 })
   assert.deepEqual(updated, { ...first, ...fields, updatedAt: updated.updatedAt })
@@ -34,7 +47,7 @@ test('begin preserves an active run and patch only changes progress', t => {
   assert.deepEqual(run.read(), updated)
 })
 
-test('stale workers cannot change or finish another run', t => {
+test('stale workers cannot change or finish another run', (t) => {
   const { run } = fixture(t)
   const { id } = run.begin(input)
   assert.equal(run.finish(id), true)
@@ -47,7 +60,7 @@ test('stale workers cannot change or finish another run', t => {
   assert.deepEqual(run.read(), second)
 })
 
-test('thread IDs are opaque and storage is private', t => {
+test('thread IDs are opaque and storage is private', (t) => {
   const { root, run } = fixture(t)
   assert.throws(() => store('.', 'id'), TypeError)
   assert.throws(() => store(root, ''), TypeError)
@@ -67,17 +80,17 @@ test('thread IDs are opaque and storage is private', t => {
   }
 })
 
-test('invalid fields leave the previous record intact', t => {
+test('invalid fields leave the previous record intact', (t) => {
   const { run } = fixture(t)
   assert.throws(() => run.begin({ ...input, kind: 'other' }), TypeError)
   const first = run.begin(input)
-  for (const fields of [{ steps: -1 }, { rotationRequested: 1 }, { evidence: 'x'.repeat(65536) }]) {
+  for (const fields of [{ steps: -1 }, { evidence: 'x'.repeat(65536) }]) {
     assert.throws(() => run.patch(first.id, { done: 'partial', ...fields }), TypeError)
     assert.deepEqual(run.read(), first)
   }
 })
 
-test('corrupt records are ignored and can be replaced', t => {
+test('corrupt records are ignored and can be replaced', (t) => {
   const { root, run } = fixture(t)
   const first = run.begin(input)
   const path = join(root, readdirSync(root)[0])
@@ -89,7 +102,7 @@ test('corrupt records are ignored and can be replaced', t => {
   assert.notEqual(run.begin(input).id, first.id)
 })
 
-test('expiry counts seven days from the last update', t => {
+test('expiry counts seven days from the last update', (t) => {
   const { run } = fixture(t)
   const day = 86400000
   let now = Date.now()
@@ -105,35 +118,71 @@ test('expiry counts seven days from the last update', t => {
   assert.notEqual(run.begin(input).id, id)
 })
 
-test('a process exit during a patch leaves the previous run recoverable', async t => {
+test('a process exit during a patch leaves the previous run recoverable', async (t) => {
   const { root, run } = fixture(t)
   const first = run.begin(input)
   await promisify(execFile)(process.execPath, [
-    '--input-type=module', '-e', `
+    '--input-type=module',
+    '-e',
+    `
       import { store } from '${new URL('./store.mjs', import.meta.url)}'
       const run = store(process.argv[1], 'thread')
       run.patch(run.read().id, { get done() { process.exit(0) } })
       process.exit(1)
-    `, root,
+    `,
+    root,
   ])
   assert.deepEqual(run.begin(input), first)
   assert.equal(run.finish(first.id), true)
 })
 
-test('concurrent processes share one run and retain independent patches', async t => {
+test('concurrent processes share one run and retain independent patches', async (t) => {
   const { root, run } = fixture(t)
   const fields = ['done', 'next', 'workers', 'evidence', 'reason', 'branch']
-  const results = await Promise.all(fields.map(key => promisify(execFile)(process.execPath, [
-    '--input-type=module', '-e', `
+  const results = await Promise.all(
+    fields.map((key) =>
+      promisify(execFile)(process.execPath, [
+        '--input-type=module',
+        '-e',
+        `
       import { store } from '${new URL('./store.mjs', import.meta.url)}'
       const run = store(process.argv[1], 'thread')
       const key = process.argv[2]
       const { id } = run.begin({ goal: key })
       run.patch(id, { [key]: key })
       console.log(id)
-    `, root, key,
-  ])))
+    `,
+        root,
+        key,
+      ]),
+    ),
+  )
   const record = run.read()
   for (const result of results) assert.equal(result.stdout.trim(), record.id)
   for (const key of fields) assert.equal(record[key], key)
+})
+
+test('concurrent threads can register only one writer per checkout', async (t) => {
+  const { root, run } = fixture(t)
+  const parent = run.begin({ goal: 'coordinate', cwd: process.cwd() })
+  const attempts = Array.from({ length: 4 }, (_, i) =>
+    promisify(execFile)(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `
+      import { store } from '${new URL('./store.mjs', import.meta.url)}'
+      const [dir, thread, parentId] = process.argv.slice(1)
+      store(dir, thread).begin({ kind: 'worker', cwd: process.cwd(), goal: 'build', role: 'feature',
+        parentThread: 'thread', parentId })
+    `,
+      root,
+      'worker' + i,
+      parent.id,
+    ]),
+  )
+  const results = await Promise.allSettled(attempts)
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+  for (const r of results)
+    if (r.status === 'rejected') assert.match(r.reason.stderr, /already has a writer/)
+  assert.equal(run.canWrite(parent), false)
 })

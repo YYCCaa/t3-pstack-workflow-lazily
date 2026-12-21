@@ -37,9 +37,7 @@ export function identify(input, thread = process.env.T3CODE_THREAD_ID, file = db
     return query(file, (all) => {
       const rows = all(
         `SELECT t.thread_id AS thread,
-      json_extract(p.payload_json,'$.nativeThreadRef.nativeId') AS native,
-      json_extract(p.payload_json,'$.contextUsage.usedTokens') AS used,
-      json_extract(p.payload_json,'$.contextUsage.maxTokens') AS capacity
+      json_extract(p.payload_json,'$.nativeThreadRef.nativeId') AS native
       FROM ${table}threads t
       JOIN ${table}provider_threads p ON p.provider_thread_id=t.active_provider_thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND ${thread ? 't.thread_id=?' : "json_extract(p.payload_json,'$.nativeThreadRef.nativeId')=?"}
@@ -49,10 +47,7 @@ export function identify(input, thread = process.env.T3CODE_THREAD_ID, file = db
       if (rows.length !== 1) return rows.length ? {} : { thread }
       const row = rows[0]
       if (native && row.native && native !== row.native) return {}
-      const result = {
-        thread: row.thread,
-        fraction: row.capacity > 0 ? row.used / row.capacity : null,
-      }
+      const result = { thread: row.thread }
       if ((input.hook_event_name || input.hookEventName) === 'Stop')
         result.pending = !!all(
           `SELECT 1 FROM ${table}subagents
@@ -81,6 +76,7 @@ export function assignment(thread, file = dbFile) {
       const [row] = all(
         `SELECT s.subagent_id AS assignmentId, s.thread_id AS parent, s.status, s.started_at AS started,
           s.completed_at AS completed, json_extract(s.payload_json,'$.prompt') AS prompt,
+          json_extract(s.payload_json,'$.title') AS title,
           t.thread_id AS child, json_extract(t.payload_json,'$.worktreePath') AS worktreePath,
           p.status AS provider
         FROM ${table}subagents s
@@ -108,8 +104,17 @@ export function assignment(thread, file = dbFile) {
       const match =
         lines.length === 1 && /^CONTINUITY[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]*$/.exec(lines[0])
       const startedAt = Date.parse(row.started)
+      // T3 v0.1.16 stores the role in the generated opening sentence. It is a
+      // label only. Neither the lease nor any special verifier rights come from it.
+      const role = /^Act as the (implementation|review|test|research|design) sub-agent for this task\.\r?\n/.exec(row.prompt ?? '')?.[1]
+      const desktop = row.assignmentId.startsWith('node:delegated-task:')
       return {
         assignmentId: row.assignmentId,
+        ...(desktop ? {
+          automatic: true,
+          role: role === 'review' ? 'auditor' : role === 'test' ? 'tester' : role ?? 'general',
+          goal: row.title?.trim() || 'T3 delegated task',
+        } : {}),
         parent: row.parent,
         brief: match && match[1] === row.parent ? { id: match[2], role: match[3] } : null,
         worktreePath: row.worktreePath,
@@ -117,6 +122,7 @@ export function assignment(thread, file = dbFile) {
         active:
           !!row.assignmentId &&
           !!row.child &&
+          (!desktop || thread === 'thread:' + row.assignmentId.slice('node:'.length)) &&
           Number.isFinite(startedAt) &&
           row.status === 'running' &&
           !row.completed &&

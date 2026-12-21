@@ -1,0 +1,354 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, realpathSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { sameCheckout, within } from './store.mjs'
+import { matchesAssignment } from './continuity.mjs'
+import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
+
+const duration = 5 * 60_000
+const repoName = /^[\w.-]+\/[\w.-]+$/
+const oid = /^[a-f0-9]{40}$/
+const git = (cwd, ...args) =>
+  execFileSync('git', args, {
+    cwd,
+    windowsHide: true,
+    encoding: 'utf8',
+    timeout: 3000,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim()
+
+export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict]) {
+  const worker = s.read()
+  if (
+    worker?.id !== id ||
+    worker.kind !== 'worker' ||
+    worker.role !== 'verifier' ||
+    !s.live(worker) ||
+    worker.reason === 'handoff'
+  )
+    throw Error('Active verifier required')
+  if (
+    !repoName.test(repo) ||
+    !/^[1-9]\d*$/.test(pr) ||
+    !baseName ||
+    !oid.test(head) ||
+    !oid.test(base) ||
+    !['PASS', 'PASS+NOTES', 'FAIL'].includes(verdict)
+  )
+    throw Error('Invalid verdict')
+  const url = git(worker.cwd, 'remote', 'get-url', 'origin')
+  const slug = url.match(
+    /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i,
+  )?.[1]
+  if (slug?.toLowerCase() !== repo.toLowerCase())
+    throw Error('Verifier origin differs from PR repository')
+  if (git(worker.cwd, 'rev-parse', 'HEAD') !== head || git(worker.cwd, 'status', '--porcelain', '-uall'))
+    throw Error('Verify the exact clean PR head')
+  git(worker.cwd, 'merge-base', '--is-ancestor', base, head)
+  const key = repo + '#' + pr
+  parent.updateGate(worker.parentId, (gate, owner) => {
+    if (
+      owner.kind !== 'main' ||
+      !s.live(worker) ||
+      s.read()?.id !== id ||
+      sameCheckout(worker.cwd, owner.cwd)
+    )
+      throw Error('Separate verifier checkout required')
+    const receipt = { head, base, baseName, verdict, verifier: id }
+    return { ...gate, receipts: { ...gate.receipts, [key]: receipt } }
+  })
+  return { recorded: key, verdict, head, base }
+}
+
+function inspectPR(repo, pr) {
+  return JSON.parse(
+    execFileSync(
+      'gh',
+      [
+        'pr',
+        'view',
+        pr,
+        '--repo',
+        repo,
+        '--json',
+        'state,isDraft,headRefOid,baseRefOid,baseRefName,mergeStateStatus,reviewDecision',
+      ],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 6000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    ),
+  )
+}
+
+function verifyMerge(command, task, inspect) {
+  const match =
+    /^gh pr merge ([1-9]\d*) --repo ([\w.-]+\/[\w.-]+) --squash --match-head-commit ([a-f0-9]{40})$/.exec(
+      command,
+    )
+  if (!match)
+    throw Error('Use a single gh pr merge N --repo OWNER/REPO --squash --match-head-commit SHA')
+  const [, pr, repo, sha] = match
+  const receipt = task.gate?.receipts?.[repo + '#' + pr]
+  if (!receipt || !['PASS', 'PASS+NOTES'].includes(receipt.verdict) || receipt.head !== sha)
+    throw Error('Missing passing verifier receipt for this head')
+  const current = inspect(repo, pr)
+  if (
+    current.state !== 'OPEN' ||
+    current.isDraft !== false ||
+    current.mergeStateStatus !== 'CLEAN' ||
+    ['CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(current.reviewDecision) ||
+    current.baseRefName !== receipt.baseName
+  )
+    throw Error('PR destination or readiness changed')
+  assertVerified(task.cwd, receipt.head, receipt.base, current.headRefOid, current.baseRefOid)
+  return receipt
+}
+
+export function approve(s, prompt) {
+  const code = /^approve pstack ([a-f0-9-]{36})$/i.exec(prompt?.trim?.() ?? '')?.[1]
+  if (!code) return false
+  const task = s.read()
+  if (!task || task.kind !== 'main') return false
+  let accepted = false
+  s.updateGate(task.id, (gate) => {
+    const p = gate.pending
+    if (p?.code !== code || p.until <= Date.now()) return gate
+    accepted = true
+    return { ...gate, pending: { ...p, approved: true } }
+  })
+  return accepted
+}
+
+function request(s, task, scope, receipt) {
+  const digest = createHash('sha256').update(JSON.stringify(scope)).digest('hex')
+  let denied
+  s.updateGate(task.id, (gate, current) => {
+    if (!s.canWrite(current)) throw Error('Checkout unavailable')
+    if (receipt && JSON.stringify(gate.receipts) !== JSON.stringify(task.gate.receipts))
+      throw Error('Verification changed')
+    const p = gate.pending
+    if (p?.digest === digest && p.until > Date.now() && p.approved) {
+      const { pending, ...rest } = gate
+      return rest
+    }
+    const pending =
+      p?.digest === digest && p.until > Date.now()
+        ? p
+        : { code: randomUUID(), digest, until: Date.now() + duration }
+    denied =
+      'Show the operator this exact action and its target. To authorize once within five minutes, they must reply "approve pstack ' +
+      pending.code +
+      '". Park before waiting.'
+    return { ...gate, pending }
+  })
+  if (denied) throw Error(denied)
+}
+
+const destructive =
+  /(?:^|[\s;|&("'/\\])(?:rm|rmdir|del|erase|remove-item|rd|unlink|clear-content|remove-itemproperty|truncate|format-volume|dropdb|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete|replace)|(?:npm|pnpm|yarn|cargo|dotnet)\s+publish|(?:vercel|netlify|wrangler|flyctl|fly)\s+(?:deploy|publish)|deploy|git(?:\.exe)?\s+(?:clean|reset\s+--hard|branch\s+-(?:d|D)|checkout\s+-f|restore)|gh\s+(?:repo|release|branch)\s+delete|drop\s+(?:database|table)|delete\s+from)\b/i
+const changedTool =
+  /(?:^|_)(?:delete|destroy|deploy|publish|send_message|send_email|force_push|remove|drop)(?:_|$)/i
+const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file|web_search)$/i
+
+const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__)?t3_submit_output$/i
+const coordination = /^(?:mcp__t3[-_]code(?:_direct)?__)?(?:delegate_task|task_status|task_cancel|t3_thread_(?:read|wait|send)|orchestrator_capabilities|update_plan|spawn_agent|wait_agent|send_message)$/i
+
+export const modules = [
+  'store.mjs',
+  't3.mjs',
+  'usage.mjs',
+  'continuity.mjs',
+  'pretool.mjs',
+  'guard.mjs',
+  'git-checks.mjs',
+]
+const hooks = dirname(fileURLToPath(import.meta.url))
+
+function trustedCli(path) {
+  try {
+    if (!isAbsolute(path) || basename(path) !== 'continuity.mjs') return false
+    const real = realpathSync.native(path)
+    if (basename(real) !== 'continuity.mjs') return false
+    const dir = dirname(real)
+    const same = (name) => readFileSync(join(dir, name)).equals(readFileSync(join(hooks, name)))
+    return modules.every(same)
+  } catch {
+    return false
+  }
+}
+
+// One word that Bash, PowerShell and cmd all read as literal text. Quotes may hold prose, but no
+// expansion, no early closing quote (including PowerShell's curly ones) and no line break.
+const word = String.raw`"[^"$\x60\r\n\u201c-\u201e]*(?<!\\)"|'[^'"$\x60;&|<>()\r\n\u2018-\u201e]*'|[\w.:/\\=+%,-]+`
+const oneCommand = new RegExp(`^(?:${word})(?: +(?:${word}))*$`)
+
+function words(command) {
+  const text = command.trim()
+  if (!oneCommand.test(text) || /%[a-z_][^%]*%/i.test(text)) return []
+  return text.match(new RegExp(word, 'g')).map((w) => w.replace(/^(["'])(.*)\1$/, '$2'))
+}
+
+function continuityVerb([exe, ...rest], thread) {
+  if (!/^node(?:\.exe)?$/i.test(exe)) return
+  if (rest[0] === '--no-warnings') rest.shift()
+  if (!trustedCli(rest.shift())) return
+  if (rest[0] === '--thread' && rest.splice(0, 2)[1] !== thread) return
+  if (['status', 'worker', 'save', 'park', 'handoff', 'finish', 'ack', 'attest'].includes(rest[0]))
+    return rest[0]
+}
+
+function inspects([exe, ...rest]) {
+  if (/^git$/i.test(exe)) {
+    const [command, ...args] = rest
+    if (!/^(?:status|diff|log|rev-parse)$/.test(command)) return false
+    return args.every((arg) =>
+      !arg.startsWith('-') ||
+      /^(?:--(?:short|branch|porcelain|stat|name-only|name-status|oneline|show-toplevel|abbrev-ref|no-color|no-ext-diff|no-textconv|cached|staged|check)?|-[sb]+|-n\d*|-\d+)$/.test(arg),
+    )
+  }
+  return /^(?:cat|head|tail|ls|pwd|Get-Content|Get-ChildItem)$/i.test(exe)
+}
+
+function realTarget(path) {
+  for (let location = path; ; location = dirname(location)) {
+    try {
+      return realpathSync.native(location)
+    } catch (error) {
+      if (error.code !== 'ENOENT' || dirname(location) === location) throw error
+    }
+  }
+}
+
+const fileEdit = /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|replace_file_content|write_to_file)$/i
+
+function targets(tool, args, shell, cwd) {
+  const paths = [args.Path, args.file_path, args.path, args.notebook_path, args.TargetFile, args.AbsolutePath]
+  const files = paths.filter((path) => typeof path === 'string' && path.trim())
+  if (fileEdit.test(tool) && !files.length) throw Error('Missing worker target path')
+  if (tool === 'apply_patch') {
+    const patch = args.command ?? args.patch
+    const headers = /^\*\*\* (?:Add File|Update File|Delete File|Move to):([^\r\n]*)/gm
+    const edits = typeof patch === 'string' ? [...patch.matchAll(headers)].map((m) => m[1].trim()) : []
+    if (!edits.length || edits.includes('')) throw Error('Missing patch target path')
+    files.push(...edits)
+  }
+  if (shell) files.push(cwd)
+  return files.map((file) => resolve(cwd, file))
+}
+
+const cliCommand = `node "${join(hooks, 'continuity.mjs')}"`
+
+function refuseUnregistered({ unknown, stale, parent, task, brief }) {
+  if (unknown) throw Error('T3 cannot confirm this delegated assignment. Return to the parent')
+  if (stale)
+    throw Error('This Poteto assignment was cancelled or replaced. Stop and report to the parent')
+  throw Error(
+    'Register this delegated Poteto worker first. Run alone: ' +
+      `${cliCommand} worker "${parent}" "${task.id}" "${brief?.role ?? 'ROLE'}" "short goal" "ABSOLUTE_CHECKOUT_PATH". ` +
+      'Until then only file reads and simple inspection commands work',
+  )
+}
+
+export function guard(s, input, inspect = inspectPR, { assigned = null, nested: isNested = false } = {}) {
+  const task = s.read()
+  if (task?.sandbox) throw Error('Sandbox admission pending')
+  if (assigned?.takeover && task?.kind !== 'main') return
+  if (!task && !assigned) return
+  const tool = input.tool_name ?? input.toolCall?.name
+  const args = input.tool_input ?? input.toolCall?.args ?? {}
+  if (!tool) throw Error('Missing tool identity')
+  const shell = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i.test(tool)
+  const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
+  if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
+  const argv = words(cmd)
+  const verb = shell ? continuityVerb(argv, s.thread) : undefined
+  const reads = readTool.test(tool) || (shell && inspects(argv))
+  if (!task || (task.kind === 'main' && assigned?.parent)) {
+    if (assigned?.unknown) refuseUnregistered(assigned)
+    if (reads || replyTool.test(tool) || ['worker', 'status'].includes(verb)) return
+    refuseUnregistered(assigned)
+  }
+  const revoked =
+    !s.live(task) ||
+    task.reason === 'handoff' ||
+    (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
+  if (/^(?:status|save|park|handoff|finish)$/.test(verb)) {
+    if (!revoked && !isNested) s.admit(task.id)
+    return
+  }
+  if (revoked) {
+    if (replyTool.test(tool)) return
+    throw Error('Worker revoked or awaiting acknowledgement')
+  }
+  const inspection = reads || replyTool.test(tool) || verb === 'attest'
+  if (task.readOnly && !inspection) throw Error('This worker registered its checkout as read-only')
+  if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
+    throw Error('Stale checkout generation. Return to the parent')
+  if (/^(?:mcp__t3[-_]code(?:_direct)?__)?delegate_task$/i.test(tool)) {
+    if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
+    if (args.isolation !== 'worktree') throw Error('Poteto requires isolation: "worktree" on delegate_task')
+    if (args.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
+  }
+  const write = !inspection && !verb && !coordination.test(tool)
+  const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())
+  if (write || (task.kind === 'worker' && !readTool.test(tool) && !verb))
+    for (const path of targets(tool, args, shell, cwd).map(realTarget)) {
+      if (task.kind === 'worker' && !within(task.cwd, path))
+        throw Error('Worker target is outside the assigned checkout')
+      if (write) s.assertFree(path)
+    }
+  if (write) s.claim(task.id)
+  protect(s, task, { tool, args, shell, cmd, cwd }, inspect)
+  if (!isNested) s.admit(task.id, { write })
+}
+
+export function protectSandboxCommand(command) {
+  if (destructive.test(command) || /\bgit(?:\.exe)?\b.*\b(?:worktree|push|gc|maintenance|pack-refs)\b/i.test(command) ||
+      /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
+}
+
+function protect(s, task, { tool, args, shell, cmd, cwd: from }, inspect) {
+  if (/(?:^|_)(?:merge_pull_request|pull_request_merge|force_push|worktree_remove)(?:_|$)/i.test(tool))
+    throw Error('Use the guarded Git or merge command')
+  const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)
+  const force = push && /--(?:force|mirror|delete|prune)|(?:^|\s)-[a-z]*[fd]|\s["']?[+:]/i.test(cmd)
+  if (push) assertLease(cmd)
+  if (push && /\bpush\b.*--force-with-lease/.test(cmd)) {
+    const match =
+      /^git push --force-with-lease=refs\/heads\/([\w./-]+):[a-f0-9]+ origin (?:HEAD|[a-f0-9]{40,64}):refs\/heads\/([\w./-]+)$/.exec(
+        cmd,
+      )
+    if (!match || match[1] !== match[2])
+      throw Error(
+        'Use git push --force-with-lease=refs/heads/BRANCH:SHA origin HEAD:refs/heads/BRANCH with matching branches',
+      )
+  }
+  const cleanup = /\bworktree\s+remove\b/i.test(cmd)
+  if (cleanup) {
+    const target = /^git worktree remove "([^"]+)"$/.exec(cmd)?.[1]
+    if (!target || !isAbsolute(target))
+      throw Error('Use git worktree remove "ABSOLUTE_PATH" without force')
+    if (s.inUse(realpathSync.native(target))) throw Error('Worktree is in use by a Poteto task')
+    s.assertFree(realpathSync.native(target))
+    assertCleanWorktree(task.cwd, target)
+  }
+  if (/\bworktree\s+prune\b/i.test(cmd)) throw Error('Bulk worktree pruning is disabled')
+  const merge = /\b(?:gh|origin)(?:\.exe)?\b[^\n;|&]*\bpr\s+merge\b/i.test(cmd)
+  const patchDelete =
+    tool === 'apply_patch' && /^\*\*\* Delete File:/m.test(args.command ?? args.patch ?? '')
+  if (!force && !cleanup && !merge && !patchDelete && !destructive.test(cmd) && !changedTool.test(tool))
+    return
+  if (task.kind !== 'main') throw Error('Refer this operation to the parent for approval')
+  const cwd = realpathSync.native(from)
+  if (!sameCheckout(cwd, task.cwd)) throw Error('Run this operation from the assigned checkout')
+  const receipt = merge ? verifyMerge(cmd, task, inspect) : undefined
+  const pushTarget = force
+    ? [git(cwd, 'remote', 'get-url', '--push', 'origin'), git(cwd, 'rev-parse', 'HEAD')]
+    : null
+  request(s, task, [task.id, cwd, tool, shell ? cmd : args, receipt, pushTarget], receipt)
+}

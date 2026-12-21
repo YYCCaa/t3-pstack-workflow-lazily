@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict'
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { files, manifests, prepare } from './prepare.mjs'
+import { verifyProfile } from './verify-profile.mjs'
+
+const config = join(homedir(), '.config/t3-pstack/continuity-install.json')
+const originals = existsSync(config) && JSON.parse(readFileSync(config, 'utf8')).backup
+
+function checkMainWorkflow(dir) {
+  const skill = (name) => readFileSync(join(dir, 'skills', name, 'SKILL.md'), 'utf8')
+  const mode = (file) => readFileSync(join(dir, 'skills/poteto-mode', file + '.md'), 'utf8')
+  const book = (name) => mode('playbooks/' + name)
+  const root = '.audit/poteto/<active-main-record-id>/'
+  const parent = mode('dispatch')
+  assert.ok(parent.includes(root))
+  for (const path of ['plan.md', 'decisions.tsv', 'resume.md', 'evidence/', 'scratch/'])
+    assert.ok(parent.includes('`' + path + '`'), path)
+  assert.match(parent, /even a one-line review fix/)
+  assert.match(parent, /only for orchestration/)
+  assert.match(parent, /phases and the progress tracker/)
+  assert.match(parent, /captures, traces and verification results/)
+  assert.match(parent, /builds or tests that write elsewhere/)
+  assert.match(parent, /Never mutate Git directly/)
+  assert.match(parent, /checkpoint.*at milestones/)
+  assert.match(parent, /Save your own progress directly with `checkpoint`.*Never delegate this save/)
+  assert.ok(parent.includes(root + 'checkpoint.json'))
+  assert.ok(mode('worker').includes('.audit/poteto/<worker-record-id>/checkpoint.json'))
+  assert.match(parent, /host assigns separate worktrees/)
+  assert.doesNotMatch(parent, /too small to brief|in-thread:|git reset --hard/)
+  assert.match(mode('worker'), /Only an implementation worker may request/)
+  assert.match(skill('poteto-mode'), /task tool first.*Without one/)
+  assert.doesNotMatch(skill('poteto-mode'), /task-slug/)
+  for (const [doc, path] of [
+    [skill('poteto-mode'), 'plan.md'],
+    [book('multi-phase-plan'), 'plan.md'],
+    [book('hillclimb'), 'decisions.tsv'],
+    [book('autopilot-full'), 'decisions.tsv'],
+    [skill('show-me-your-work'), 'decisions.tsv'],
+    [book('pause-safely'), 'resume.md'],
+    [book('session-pickup'), 'resume.md'],
+    [book('prototype'), 'scratch/'],
+    [skill('control-ui'), 'evidence/'],
+  ])
+    assert.ok(doc.includes(root + path), path)
+  assert.doesNotMatch(
+    book('hillclimb') + book('pause-safely') + book('autopilot-full'),
+    /decision\.tsv|\/tmp\/|XDG_STATE_HOME/,
+  )
+  assert.match(skill('no-comments'), /delegate even trivial/)
+  assert.match(skill('arena'), /delegate integration and every graft/)
+  assert.match(skill('interrogate'), /delegate reviewer worktree copies/)
+  assert.match(skill('show-me-your-work'), /Outside Poteto, commit it only/)
+  assert.match(book('autopilot-full'), /owner to return the missing evidence.*main chat appends the trail row/)
+  assert.match(book('autopilot-full'), /neither pushed nor returned evidence for the trail/)
+  assert.doesNotMatch(book('autopilot-full'), /owner record it|written a trail row/)
+  for (const name of ['fix-ci', 'fix-merge-conflicts', 'deslop'])
+    assert.match(skill(name), /Under Poteto, the main chat delegates .*Standalone use is unchanged/)
+  assert.match(book('authoring-a-skill'), /Delegate skill authoring/)
+  assert.match(book('babysit'), /delegate real fixes/)
+  assert.match(book('babysit'), /Never rebase, retarget, or force-push/)
+  assert.match(
+    book('shipping'),
+    /controlled host operation.*--match-head-commit.*--force-with-lease/,
+  )
+  assert.match(book('worktree-cleanup'), /clean REPO ABSOLUTE_TARGET.*operator approval/)
+}
+
+for (const [host, manifest] of Object.entries(manifests)) {
+  test(
+    `${host}: the staged plugin passes the installation probes`,
+    { skip: !originals },
+    async (t) => {
+      const dir = mkdtempSync(join(tmpdir(), 'poteto-profile-'))
+      t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+      cpSync(join(originals, host), dir, { recursive: true })
+      prepare(host, dir)
+      checkMainWorkflow(dir)
+      for (const entry of readdirSync(dir, { recursive: true })) {
+        const name = entry.replaceAll('\\', '/')
+        if (!name.endsWith('.md')) continue
+        const original = join(originals, host, name)
+        if (!existsSync(original) || !readFileSync(original).equals(readFileSync(join(dir, name))))
+          assert.ok(files.has(name), 'Missing from publish and restore manifest ' + name)
+      }
+      await verifyProfile(host, dir, manifest)
+    },
+  )
+}

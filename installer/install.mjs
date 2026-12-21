@@ -250,8 +250,10 @@ async function providers() {
 }
 
 function powershell(file, ...args) {
-  execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', file, ...args],
+  const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', file, ...args],
     { windowsHide: true, stdio: 'inherit' })
+  if (result.error) throw Error('Install PowerShell 7.5 or newer and put pwsh.exe on PATH. ' + result.error.message)
+  if (result.status !== 0) throw Error('Setup failed in ' + file)
 }
 
 function launchers() {
@@ -273,12 +275,14 @@ try {
   if (!/^[0-9a-f]{16}$/.test(id)) throw Error('Invalid release')
   guard(root)
   guard(policyDir)
+  guard(join(home, '.t3-mxc/worker-service.json'))
+  powershell(join(stage, 'installer/backend.ps1'), isolated ? 'Isolated' : 'Preflight')
   console.log('Configuring T3 pstack ' + id)
   publishRelease()
   await providers()
   launchers()
   write(join(ops, 'pstack-release.txt'), id + '\n')
-  if (!isolated) powershell(join(ops, 'login-task.ps1'), 'Install')
+  if (!isolated) powershell(join(release, 'installer/backend.ps1'), 'Start')
   console.log('Setup complete.')
   if (changes.length) console.log('Backups:', backup)
   console.log('Restart T3 Code. Open T3 Worker Sandbox - Pair from Start and confirm http://127.0.0.1:37731.')

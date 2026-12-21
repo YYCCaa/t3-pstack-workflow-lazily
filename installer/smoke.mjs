@@ -10,8 +10,8 @@ import { pathToFileURL } from 'node:url'
 const exe = resolve(process.argv[2] || join(tmpdir(), 'T3-Pstack-Setup.exe'))
 const repo = dirname(import.meta.dirname)
 const home = mkdtempSync(join(tmpdir(), 'pstack smoke '))
-const { SystemRoot, PATH, TEMP, TMP, ComSpec, ProgramFiles } = process.env
-const env = { SystemRoot, PATH, TEMP, TMP, ComSpec, ProgramFiles, HOME: home, USERPROFILE: home,
+const { SystemRoot, PATH, PATHEXT, TEMP, TMP, ComSpec, ProgramFiles } = process.env
+const env = { SystemRoot, PATH, PATHEXT, TEMP, TMP, ComSpec, ProgramFiles, HOME: home, USERPROFILE: home,
   LOCALAPPDATA: join(home, 'AppData/Local'), APPDATA: join(home, 'AppData/Roaming') }
 const read = path => readFileSync(path, 'utf8')
 const json = path => JSON.parse(read(path))
@@ -69,6 +69,8 @@ try {
   assert.match(read(pointer), /^[a-f0-9]{16}\n$/)
   const release = join(root, 'releases', 'pstack-' + read(pointer).trim())
   const node = join(release, 'bin/node.exe')
+  execFileSync('pwsh.exe', ['-NoProfile', '-File', join(repo, 'installer/backend.test.ps1'), release],
+    { env, stdio: 'inherit', windowsHide: true })
   const manifest = json(join(release, 'manifest.json'))
   assert.equal(sha(readFileSync(join(release, 'manifest.json'))).slice(0, 16), read(pointer).trim())
   for (const [name, target] of Object.entries(manifest.links))
@@ -101,6 +103,10 @@ try {
   put(join(home, 'fixture.mjs'), read(join(repo, 'sandbox/fixture.mjs'))
     .replace('./worktree.mjs', pathToFileURL(join(release, 'sandbox/worktree.mjs')).href))
   execFileSync(node, ['--test', test], { env: { ...env, T3_MXC_TEST_RELEASE: release }, stdio: 'inherit' })
+  if (process.argv[3] === '--catalog') {
+    console.log('Verify the signed-in catalog with the extracted Node and sandbox')
+    execFileSync(node, [join(repo, 'scripts/verify-worker-catalog.mjs')], { stdio: 'inherit' })
+  }
 
   const before = [settings, config, pointer].map(read)
   put(sheet, 'personal assignment\nsession hook: off\n')

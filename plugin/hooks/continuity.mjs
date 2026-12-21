@@ -1,8 +1,8 @@
 import { readFileSync, existsSync, readdirSync, statSync, realpathSync, lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { execFileSync } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { sameCheckout, store, within } from './store.mjs'
 import { assignment, dbFile, identify, stopped, verificationRole } from './t3.mjs'
 import { nativeFraction } from './usage.mjs'
@@ -291,6 +291,67 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
   return { saved: id }
 }
 
+export function artifactInput([name, text, ...extra]) {
+  if (extra.length || !/^[a-z0-9][a-z0-9_-]{0,63}\.[a-z0-9]{1,10}$/i.test(name) ||
+      /^(?:con|prn|aux|nul|com\d|lpt\d)\./i.test(name) ||
+      !text?.trim() || Buffer.byteLength(text) > 4096 ||
+      /[\x00-\x1f"'$`!%;&|<>^\u2018-\u201f]/.test(text)) return
+  return { name, text }
+}
+
+function artifactRuntime() {
+  const local = process.env.LOCALAPPDATA
+  const unavailable = Error('Install the Windows Worker Sandbox to create verification artifacts')
+  if (!local || !isAbsolute(local) || local.startsWith('\\\\')) throw unavailable
+  const install = join(local, 'Programs/T3WorkerSandbox')
+  function installed(path) {
+    if (!existsSync(path) || !lstatSync(path).isFile() || !sameCheckout(realpathSync.native(path), path))
+      throw unavailable
+    return path
+  }
+  const marker = installed(join(install, 'ops/pstack-release.txt'))
+  const id = readFileSync(marker, 'utf8').trim()
+  if (!/^[0-9a-f]{16}$/.test(id)) throw unavailable
+  const root = join(install, 'releases/pstack-' + id)
+  return {
+    node: installed(join(root, 'bin/node.exe')),
+    module: installed(join(root, 'sandbox/artifacts.mjs')),
+  }
+}
+
+async function desktopArtifact(thread, values) {
+  const input = artifactInput(values)
+  if (!input || !thread) throw Error('Expected artifact NAME.EXT "short literal text" in a T3 worker')
+  const s = session(thread)
+  const record = s.read()
+  const a = assigned(thread)
+  if (!a?.desktop || record?.kind !== 'worker' || record.sandbox || record.thread !== thread ||
+      !['auditor', 'tester'].includes(record.role) || !record.readOnly || record.reason === 'handoff' ||
+      record.goal !== a.goal || !s.live(record) || !matchesAssignment(a, record))
+    throw Error('Active desktop review or test registration required')
+  if (!sameCheckout(realpathSync.native(process.cwd()), linkedCheckout(a)))
+    throw Error('Run artifact from the assigned worktree root')
+
+  const runtime = artifactRuntime()
+  if (!sameCheckout(process.execPath, runtime.node)) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^NODE_/i.test(key)))
+    const child = spawnSync(runtime.node, [fileURLToPath(import.meta.url), '--thread', thread, 'artifact', ...values],
+      { env, stdio: 'inherit', windowsHide: true })
+    if (child.error) throw child.error
+    process.exitCode = child.status ?? 1
+    return
+  }
+  const { openDesktopArtifacts } = await import(pathToFileURL(runtime.module))
+  const { role, id, goal, createdAt } = record
+  const output = await openDesktopArtifacts(realpathSync.native(a.task.cwd), { role, id, goal, createdAt })
+  try {
+    const { path } = await output.add(input)
+    console.log(JSON.stringify({ path }))
+  } finally {
+    output.release()
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2)
   if (args[0] === 'hook') {
@@ -311,6 +372,7 @@ async function main() {
   const current = process.env.T3CODE_THREAD_ID
   const thread = args[0] === '--thread' ? args.splice(0, 2)[1] : current
   if (current && thread !== current) throw Error('Mismatched T3 thread')
+  if (args[0] === 'artifact') return desktopArtifact(thread, args.slice(1))
   if (args[0] === 'attest') {
     const s = session(thread)
     const { attest } = await import('./guard.mjs')

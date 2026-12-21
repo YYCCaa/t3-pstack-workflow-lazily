@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   cpSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -32,7 +33,7 @@ function fixture(t) {
   for (const dir of [repo, tree, join(home, '.config/t3-pstack')]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(home, '.config/t3-pstack/models.md'), 'feature: pinned/model')
   const t3 = t3Fixture(home)
-  const env = { ...process.env, HOME: home, USERPROFILE: home, T3CODE_HOME: home }
+  const env = { ...process.env, HOME: home, USERPROFILE: home, T3CODE_HOME: home, LOCALAPPDATA: home }
   for (const key of ['T3CODE_THREAD_ID', 'XDG_CONFIG_HOME']) delete env[key]
   const state = join(home, '.local/state/t3-pstack/continuity')
 
@@ -127,6 +128,8 @@ for (const provider of providers) {
       })
       assert.equal(record(thread), null)
       const register = 'node "' + cli + '" worker'
+      assert.match(await worker.read(), /Register/)
+      assert.equal(await worker.call('Read', { file_path: join(here, '../skills/poteto-mode/worker.md') }), null)
       const nested = agent(provider, thread, cwd, provider === 'antigravity'
         ? { rootConversationId: 'native:' + thread, conversationId: 'nested' }
         : { agent_id: 'nested' })
@@ -169,6 +172,10 @@ for (const provider of providers) {
         assert.match(await worker.call('mcp__unknown__read'), /read-only/)
         assert.match(await worker.call('spawn_agent'), /read-only/)
         assert.match(await worker.dispatch(), /read-only/)
+        const artifact = 'node "' + cli + '" artifact report.txt "Checks passed"'
+        assert.equal(await worker.check(artifact), null)
+        assert.match(await worker.check(artifact + ' && npm test'), /read-only/)
+        assert.match(await worker.check(artifact.replace('report.txt', '../report.txt')), /read-only/)
         assert.equal(await worker.call('mcp__t3_code__t3_submit_output'), null)
         await worker.run('save', r.id, 'checked files', 'report results')
       }
@@ -197,6 +204,60 @@ test('desktop hooks deny missing or unrelated checkouts and stale assignments be
     assert.match(await agent('codex', thread, path ?? repo).read(), reason)
     assert.equal(record(thread), null)
   }
+})
+
+test('only an active desktop verifier can use the installed artifact writer', async t => {
+  const { t3, repo, tree, home, agent, parent, env } = fixture(t)
+  init(repo)('worktree', 'add', '-b', 'worker', tree)
+  await parent()
+  const thread = t3.desktop('p', 'report', 'review', tree)
+  const worker = agent('codex', thread, tree)
+  const call = (cwd = tree) => promisify(execFile)(process.execPath, [cli, 'artifact', 'report.txt', 'All passed'], {
+    cwd, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true,
+  })
+  await assert.rejects(call(), /Active desktop/)
+  const { id, role, goal, createdAt } = (await worker.run('worker')).active
+  await assert.rejects(call(), /Windows Worker Sandbox/)
+  const install = join(home, 'Programs/T3WorkerSandbox')
+  const marker = join(install, 'ops/pstack-release.txt')
+  mkdirSync(dirname(marker), { recursive: true })
+  writeFileSync(marker, '../untrusted')
+  await assert.rejects(call(), /Windows Worker Sandbox/)
+  const version = '0123456789abcdef'
+  writeFileSync(marker, version + '\r\n')
+  const release = join(install, 'releases/pstack-' + version)
+  mkdirSync(join(release, 'bin'), { recursive: true })
+  mkdirSync(join(release, 'sandbox'))
+  const node = join(release, 'bin/node.exe')
+  copyFileSync(process.execPath, node)
+  writeFileSync(join(release, 'sandbox/artifacts.mjs'), `
+    import assert from 'node:assert/strict'
+    export function openDesktopArtifacts(project, record) {
+      assert.equal(process.execPath, ${JSON.stringify(node)})
+      assert.equal(project, ${JSON.stringify(repo)})
+      assert.deepEqual(record, ${JSON.stringify({ role, id, goal, createdAt })})
+      let released = false
+      process.on('exit', () => assert.ok(released))
+      return {
+        async add(input) {
+          assert.deepEqual(input, { name: 'report.txt', text: 'All passed' })
+          return { path: 'created' }
+        },
+        release() { released = true },
+      }
+    }
+  `)
+  assert.deepEqual(JSON.parse((await call()).stdout), { path: 'created' })
+  await assert.rejects(call(repo), /assigned worktree/)
+  const command = 'node "' + cli + '" artifact report.txt "All passed"'
+  for (const invalid of [
+    command + ' extra', command + ' > out', command.replace('All passed', '$(whoami)'),
+    command.replace('All passed', '%PATH%'), command.replace('All passed', 'x'.repeat(4097)),
+    command.replace('report.txt', 'C:outside'), command.replace('report.txt', 'CON.txt'),
+    command.replace(cli, join(tree, 'continuity.mjs')),
+  ]) assert.match(await worker.check(invalid), /read-only/)
+  t3.end(thread, 'cancelled')
+  await assert.rejects(call(), /Active desktop/)
 })
 
 test('desktop registration needs an unambiguous parent request, even with a plausible prompt', async t => {

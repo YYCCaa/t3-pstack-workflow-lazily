@@ -61,7 +61,17 @@ An active Poteto main task dispatches local T3 workers with `delegate_task`, an 
 
 The hook matches the parent tool input to T3's assignment, child thread, provider, run and parent record. It verifies the linked Git worktree against the parent repository. Only writers acquire a write lease. Missing or conflicting roles, shared checkouts, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
 
-The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked. Use the Windows Worker Sandbox for tests and MXC `artifact({name,text})`. There is no direct write fallback.
+The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked.
+
+### Desktop verification artifacts
+
+From the assigned worktree root, a registered T3 review or test worker can add one new text file per command.
+
+```text
+node "<absolute plugin root>/hooks/continuity.mjs" artifact report.txt "Checks passed"
+```
+
+Run the command alone. Use a simple filename like `report.txt` and up to 4096 UTF-8 bytes of single-line text. Avoid quotes, shell operators and variable expansion. The CLI rechecks the live assignment and invokes the installed Windows Worker Sandbox release. MXC creates the file under the original project and returns its path. If the runtime is unavailable, report the failure. There is no direct write fallback or desktop test command. Use an enrolled sandbox session for tests and the `artifact({name,text})` tool.
 
 ### Windows sandbox registration
 

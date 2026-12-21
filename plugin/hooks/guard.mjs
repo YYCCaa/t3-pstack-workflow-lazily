@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
-import { linkedCheckout, matchesAssignment } from './continuity.mjs'
+import { artifactInput, linkedCheckout, matchesAssignment } from './continuity.mjs'
 import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
 
 const duration = 5 * 60_000
@@ -222,6 +222,7 @@ function targets(tool, args, shell, cwd) {
 
 const cliPath = join(hooks, 'continuity.mjs')
 const cliCommand = `node "${cliPath}"`
+const workerGuide = join(hooks, '../skills/poteto-mode/worker.md')
 
 const shellOptions = new Set([
   'command', 'CommandLine', 'cmd', 'workdir', 'Cwd', 'cwd', 'timeout', 'description',
@@ -243,6 +244,8 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if ((!task || task.readOnly || verificationRole(task.role)) &&
       (rest.some(value => /[%;&|<>^]/.test(value)) || cmd.includes("'"))) return
   if (verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
+  if (verb === 'artifact' && assigned?.desktop && task?.readOnly &&
+      ['auditor', 'tester'].includes(task.role) && artifactInput(values)) return verb
   if (verb === 'status' && !values.length) return verb
   if (!task || values[0] !== task.id) return
   if (verb === 'finish' && values.length === 1) return verb
@@ -296,14 +299,20 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   if (!task || (task.kind === 'main' && assigned?.parent)) {
     if (replyTool.test(tool)) return
     if (assigned?.unknown || assigned?.stale) refuseUnregistered(assigned)
-    if (readTool.test(tool) || verb === 'worker') return
+    if (verb === 'worker') return
+    if (!assigned.desktop && readTool.test(tool)) return
+    if (/^(?:Read|read_file|view_file)$/i.test(tool)) {
+      const paths = [args.file_path, args.path, args.Path, args.AbsolutePath].filter(Boolean)
+      if (paths.length === 1 && isAbsolute(paths[0]) && sameCheckout(resolve(paths[0]), workerGuide)) return
+    }
     refuseUnregistered(assigned)
   }
   const revoked =
     !s.live(task) ||
     task.reason === 'handoff' ||
     (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
-  if (['status', 'finish'].includes(verb) || (!revoked && ['save', 'park', 'handoff', 'worker'].includes(verb))) {
+  if (['status', 'finish'].includes(verb) ||
+      (!revoked && ['save', 'park', 'handoff', 'worker', 'artifact'].includes(verb))) {
     if (!revoked && !isNested) s.admit(task.id)
     return
   }
@@ -315,7 +324,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   const inspection = readTool.test(tool) || replyTool.test(tool) || verb === 'attest' ||
     (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
   if ((task.readOnly || verifier) && !inspection)
-    throw Error('This worker is read-only. Use native reads and report results. Request the Windows Worker Sandbox for tests and MXC artifact({name,text}).')
+    throw Error(`This worker is read-only. Use native reads and reporting. With the Windows Worker Sandbox installed, run ${cliCommand} artifact report.txt "short text" alone. Use an enrolled MXC session for tests and artifact({name,text}).`)
   if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
     throw Error('Stale checkout generation. Return to the parent')
   if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))

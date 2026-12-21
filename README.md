@@ -19,7 +19,9 @@ On the ordinary T3 Code desktop connection, an active Poteto parent uses local
 `node "<absolute plugin root>/hooks/continuity.mjs" worker` alone in its assigned
 checkout. Codex, Claude and Antigravity hooks verify the parent request and
 linked Git worktree. Review and test roles are read-only. The parent can
-inspect active workers with `continuity.mjs status`.
+inspect active workers with `continuity.mjs status`. Registered reviewers and
+testers can [add verification artifacts](continuity/README.md#desktop-verification-artifacts)
+through the installed Windows Worker Sandbox. Tests require an enrolled session.
 Ordinary chats remain outside Poteto. See [registration](continuity/README.md#registration)
 for the distinction between checkout ownership and MXC process isolation.
 

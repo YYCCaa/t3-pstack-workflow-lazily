@@ -108,6 +108,9 @@ export async function verifyProfile(host, dir, manifest) {
     const review = t3.desktop(env.T3CODE_THREAD_ID, 'review', 'review', reviewTree, 'inspect', host)
     assert.equal(register(review, reviewTree).readOnly, true)
     assert.match(denied('git status', review, reviewTree), /read-only/)
+    const artifact = `node "${cli}" artifact checks.txt "Build passed"`
+    assert.equal(denied(artifact, review, reviewTree), undefined)
+    assert.match(denied(artifact + ' && npm test', review, reviewTree), /read-only/)
 
     for (let i = 1; i < 12; i++) assert.equal(denied('git status'), undefined)
     assert.equal(denied('git status'), undefined)

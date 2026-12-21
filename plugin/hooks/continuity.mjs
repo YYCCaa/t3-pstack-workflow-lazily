@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { sameCheckout, store, within } from './store.mjs'
-import { assignment, dbFile, identify, stopped } from './t3.mjs'
+import { assignment, dbFile, identify, stopped, verificationRole } from './t3.mjs'
 import { nativeFraction } from './usage.mjs'
 
 const home = homedir()
@@ -24,8 +24,9 @@ export function assigned(thread, dir = root, file = dbFile) {
   if (a.unknown) return hasRecords(dir) ? a : null
   const parent = store(dir, a.parent).read()
   const task = parent?.kind === 'main' ? parent : null
-  if (a.automatic && task && !(a.startedAt < task.createdAt)) {
-    return { ...a, task, stale: !a.active || !a.worktreePath || !!task.sandbox }
+  if (a.desktop && parent) {
+    return { ...a, task, stale: !task || !a.active || !a.worktreePath || !!task.sandbox ||
+      a.startedAt < task.createdAt }
   }
   if (!a.brief && (!task || a.startedAt < task.createdAt)) return null
   const stale = !a.active || !task || a.startedAt < task.createdAt || a.brief?.id !== task.id
@@ -33,10 +34,11 @@ export function assigned(thread, dir = root, file = dbFile) {
 }
 
 export function matchesAssignment(a, worker) {
-  if (a?.automatic) {
+  if (a?.desktop) {
     return !!a.task && !a.stale && !!a.worktreePath && worker.parentThread === a.parent &&
       worker.parentId === a.task.id && worker.assignmentId === a.assignmentId &&
-      worker.role === a.role && !worker.readOnly && sameCheckout(worker.cwd, resolve(a.worktreePath))
+      worker.role === a.role && worker.readOnly === verificationRole(a.role) &&
+      sameCheckout(worker.cwd, resolve(a.worktreePath))
   }
   if (!a?.task || a.stale || !a.brief) return false
   if (
@@ -65,9 +67,10 @@ function gitDirectories(cwd) {
   return paths.map(path => realpathSync.native(path))
 }
 
-function linkedCheckout(delegation) {
+export function linkedCheckout(delegation) {
   const path = delegation.worktreePath
   if (!path || !isAbsolute(path)) throw Error('Poteto requires isolation: "worktree" on delegate_task')
+  if (delegation.stale || !delegation.task) throw Error('Inactive or unverified T3 worker assignment')
   const cwd = realpathSync.native(path)
   const parent = realpathSync.native(delegation.task.cwd)
   const pointer = join(cwd, '.git')
@@ -80,23 +83,6 @@ function linkedCheckout(delegation) {
       !sameCheckout(realpathSync.native(resolve(admin, readFileSync(join(admin, 'gitdir'), 'utf8').trim())), pointer))
     throw Error('Wrong repository or Git worktree binding')
   return cwd
-}
-
-// Session hooks may precede the first projected run. PreToolUse repeats this
-// check synchronously, before even a read can pass the guard.
-export function registerDesktopWorker(s, a) {
-  if (!a?.automatic || !a.task) return
-  if (!a.worktreePath) throw Error('Poteto requires isolation: "worktree" on delegate_task')
-  if (a.stale) throw Error('Inactive T3 worker assignment')
-  const cwd = linkedCheckout(a)
-  const current = s.read()
-  if (current) {
-    if (current.sandbox || !matchesAssignment(a, current) || !s.canWrite(current))
-      throw Error('Worker revoked or awaiting acknowledgement')
-    return
-  }
-  s.begin({ kind: 'worker', assignmentId: a.assignmentId, parentThread: a.parent,
-    parentId: a.task.id, models: a.task.models, role: a.role, goal: a.goal, cwd })
 }
 
 function checkoutRoot(cwd) {
@@ -187,10 +173,6 @@ export function hook(provider, input, approve) {
   )
     approve?.(session(info.thread), input.prompt ?? input.lastUserInput)
   const s = info.thread && session(info.thread)
-  if (s && !s.read() && ['SessionStart', 'UserPromptSubmit', 'PreInvocation'].includes(event)) {
-    const a = assigned(info.thread)
-    if (a?.automatic && !a.stale) registerDesktopWorker(s, a)
-  }
   const task = s && s.read()
   if (task?.kind === 'worker' && assignment(info.thread)?.takeover)
     return provider === 'antigravity' ? {} : undefined
@@ -233,7 +215,18 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
     const [sourceId, role, goal, checkout, access] = values
     if (worker && access !== undefined && access !== 'read-only') throw Error('Invalid worker access')
     const delegation = assigned(thread, dir, file)
-    if (worker && delegation?.automatic) throw Error('T3 worker registration is automatic. Use status.')
+    if (worker && delegation?.desktop) {
+      if (args.length !== 1) throw Error('Run worker without arguments for the assigned T3 worktree')
+      const cwd = linkedCheckout(delegation)
+      if (!sameCheckout(realpathSync.native(process.cwd()), cwd))
+        throw Error('Run worker from the assigned worktree root')
+      const active = s.begin({
+        kind: 'worker', assignmentId: delegation.assignmentId, parentThread: delegation.parent,
+        parentId: delegation.task.id, models: delegation.task.models, role: delegation.role,
+        readOnly: verificationRole(delegation.role), goal: delegation.goal, cwd,
+      })
+      return { thread, active }
+    }
     if (!worker && delegation && !delegation.takeover)
       throw Error('Use worker, not begin, in a delegated task')
     const parent = delegation?.task
@@ -250,7 +243,7 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
           parentThread: id,
           parentId: sourceId,
           assignmentId: delegation?.assignmentId,
-          readOnly: access === 'read-only',
+          readOnly: verificationRole(role) || access === 'read-only',
         }
       : {}
     if (worker && (id === thread || !matchesAssignment(delegation, { ...binding, role, cwd: rootPath })))
@@ -315,7 +308,9 @@ async function main() {
     }
     return
   }
-  const thread = args[0] === '--thread' ? args.splice(0, 2)[1] : process.env.T3CODE_THREAD_ID
+  const current = process.env.T3CODE_THREAD_ID
+  const thread = args[0] === '--thread' ? args.splice(0, 2)[1] : current
+  if (current && thread !== current) throw Error('Mismatched T3 thread')
   if (args[0] === 'attest') {
     const s = session(thread)
     const { attest } = await import('./guard.mjs')

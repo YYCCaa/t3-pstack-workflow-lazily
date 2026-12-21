@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
-import { matchesAssignment } from './continuity.mjs'
+import { desktopRoleAllowed, verificationRole } from './t3.mjs'
+import { linkedCheckout, matchesAssignment } from './continuity.mjs'
 import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
 
 const duration = 5 * 60_000
@@ -153,9 +154,9 @@ const destructive =
   /(?:^|[\s;|&("'/\\])(?:rm|rmdir|del|erase|remove-item|rd|unlink|clear-content|remove-itemproperty|truncate|format-volume|dropdb|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete|replace)|(?:npm|pnpm|yarn|cargo|dotnet)\s+publish|(?:vercel|netlify|wrangler|flyctl|fly)\s+(?:deploy|publish)|deploy|git(?:\.exe)?\s+(?:clean|reset\s+--hard|branch\s+-(?:d|D)|checkout\s+-f|restore)|gh\s+(?:repo|release|branch)\s+delete|drop\s+(?:database|table)|delete\s+from)\b/i
 const changedTool =
   /(?:^|_)(?:delete|destroy|deploy|publish|send_message|send_email|force_push|remove|drop)(?:_|$)/i
-const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file|web_search)$/i
+const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file)$/i
 
-const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__)?t3_submit_output$/i
+const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?t3_submit_output$/i
 const coordination = /^(?:mcp__t3[-_]code(?:_direct)?__)?(?:delegate_task|task_status|task_cancel|t3_thread_(?:read|wait|send)|orchestrator_capabilities|update_plan|spawn_agent|wait_agent|send_message)$/i
 
 export const modules = [
@@ -169,19 +170,6 @@ export const modules = [
 ]
 const hooks = dirname(fileURLToPath(import.meta.url))
 
-function trustedCli(path) {
-  try {
-    if (!isAbsolute(path) || basename(path) !== 'continuity.mjs') return false
-    const real = realpathSync.native(path)
-    if (basename(real) !== 'continuity.mjs') return false
-    const dir = dirname(real)
-    const same = (name) => readFileSync(join(dir, name)).equals(readFileSync(join(hooks, name)))
-    return modules.every(same)
-  } catch {
-    return false
-  }
-}
-
 // One word that Bash, PowerShell and cmd all read as literal text. Quotes may hold prose, but no
 // expansion, no early closing quote (including PowerShell's curly ones) and no line break.
 const word = String.raw`"[^"$\x60\r\n\u201c-\u201e]*(?<!\\)"|'[^'"$\x60;&|<>()\r\n\u2018-\u201e]*'|[\w.:/\\=+%,-]+`
@@ -191,15 +179,6 @@ function words(command) {
   const text = command.trim()
   if (!oneCommand.test(text) || /%[a-z_][^%]*%/i.test(text)) return []
   return text.match(new RegExp(word, 'g')).map((w) => w.replace(/^(["'])(.*)\1$/, '$2'))
-}
-
-function continuityVerb([exe, ...rest], thread) {
-  if (!/^node(?:\.exe)?$/i.test(exe)) return
-  if (rest[0] === '--no-warnings') rest.shift()
-  if (!trustedCli(rest.shift())) return
-  if (rest[0] === '--thread' && rest.splice(0, 2)[1] !== thread) return
-  if (['status', 'worker', 'save', 'park', 'handoff', 'finish', 'ack', 'attest'].includes(rest[0]))
-    return rest[0]
 }
 
 function inspects([exe, ...rest]) {
@@ -241,16 +220,53 @@ function targets(tool, args, shell, cwd) {
   return files.map((file) => resolve(cwd, file))
 }
 
-const cliCommand = `node "${join(hooks, 'continuity.mjs')}"`
+const cliPath = join(hooks, 'continuity.mjs')
+const cliCommand = `node "${cliPath}"`
 
-function refuseUnregistered({ unknown, stale, parent, task, brief }) {
+const shellOptions = new Set([
+  'command', 'CommandLine', 'cmd', 'workdir', 'Cwd', 'cwd', 'timeout', 'description',
+  'yield_time_ms', 'max_output_tokens', 'login', 'tty', 'sandbox_permissions', 'justification',
+  'SafeToAutoRun', 'WaitMsBeforeAsync', 'Explanation', 'IsBackground', 'run_in_background',
+])
+
+function continuityVerb(cmd, args, thread, task, assigned) {
+  if (!/^node(?:\.exe)? +(?:--no-warnings +)?"/i.test(cmd) ||
+      /[\x00-\x1f!\u2018-\u201f]/.test(cmd) ||
+      Object.keys(args).some(key => !shellOptions.has(key)) ||
+      ['command', 'CommandLine', 'cmd'].filter(key => key in args).length !== 1) return
+  const [, ...rest] = words(cmd)
+  if (rest[0] === '--no-warnings') rest.shift()
+  const path = rest.shift()
+  if (!path || !sameCheckout(process.platform === 'win32' ? path.replaceAll('/', '\\') : path, cliPath)) return
+  if (rest[0] === '--thread' && rest.splice(0, 2)[1] !== thread) return
+  const [verb, ...values] = rest
+  if ((!task || task.readOnly || verificationRole(task.role)) &&
+      (rest.some(value => /[%;&|<>^]/.test(value)) || cmd.includes("'"))) return
+  if (verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
+  if (verb === 'status' && !values.length) return verb
+  if (!task || values[0] !== task.id) return
+  if (verb === 'finish' && values.length === 1) return verb
+  if (verb === 'attest' && task.role === 'verifier' && values.length === 7) return verb
+  if (verb === 'ack' && task.kind === 'main' && values.length === 3) return verb
+  if (['save', 'park', 'handoff'].includes(verb) && values.length >= 3 && values.length <= 5) return verb
+}
+
+function delegationInput(tool, args) {
+  if (/^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?delegate_task$/i.test(tool)) return args
+  if (tool !== 'call_mcp_tool' || (args.ToolName ?? args.toolName ?? args.tool_name) !== 'delegate_task') return
+  const input = args.Arguments ?? args.arguments ?? args.args
+  return (typeof input === 'string' ? JSON.parse(input) : input) ?? {}
+}
+
+function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
   if (unknown) throw Error('T3 cannot confirm this delegated assignment. Return to the parent')
   if (stale)
     throw Error('This Poteto assignment was cancelled or replaced. Stop and report to the parent')
+  if (desktop) throw Error(`Register this delegated Poteto worker first. Run alone: ${cliCommand} worker`)
   throw Error(
     'Register this delegated Poteto worker first. Run alone: ' +
       `${cliCommand} worker "${parent}" "${task.id}" "${brief?.role ?? 'ROLE'}" "short goal" "ABSOLUTE_CHECKOUT_PATH". ` +
-      'Until then only file reads and simple inspection commands work',
+      'Until then only native file reads and reporting work',
   )
 }
 
@@ -261,23 +277,33 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   if (!task && !assigned) return
   const tool = input.tool_name ?? input.toolCall?.name
   const args = input.tool_input ?? input.toolCall?.args ?? {}
-  if (!tool) throw Error('Missing tool identity')
+  if (typeof tool !== 'string' || !tool || (input.toolCall && (input.tool_name || input.tool_input)))
+    throw Error('Missing or ambiguous tool identity')
+  const desktopRoot = assigned?.desktop && linkedCheckout(assigned)
   const shell = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i.test(tool)
   const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
   if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
-  const argv = words(cmd)
-  const verb = shell ? continuityVerb(argv, s.thread) : undefined
-  const reads = readTool.test(tool) || (shell && inspects(argv))
+  const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned) : undefined
+  const workerRoot = desktopRoot || (task?.kind === 'worker' && task.cwd)
+  if (workerRoot && (verb || desktopRoot)) {
+    const allowed = verb || !task ? sameCheckout : within
+    for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
+      if (path === undefined) continue
+      if (!isAbsolute(path) || !allowed(workerRoot, realpathSync.native(path)))
+        throw Error('Run from the assigned worktree root')
+    }
+  }
   if (!task || (task.kind === 'main' && assigned?.parent)) {
-    if (assigned?.unknown) refuseUnregistered(assigned)
-    if (reads || replyTool.test(tool) || ['worker', 'status'].includes(verb)) return
+    if (replyTool.test(tool)) return
+    if (assigned?.unknown || assigned?.stale) refuseUnregistered(assigned)
+    if (readTool.test(tool) || verb === 'worker') return
     refuseUnregistered(assigned)
   }
   const revoked =
     !s.live(task) ||
     task.reason === 'handoff' ||
     (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
-  if (/^(?:status|save|park|handoff|finish)$/.test(verb)) {
+  if (['status', 'finish'].includes(verb) || (!revoked && ['save', 'park', 'handoff', 'worker'].includes(verb))) {
     if (!revoked && !isNested) s.admit(task.id)
     return
   }
@@ -285,16 +311,24 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     if (replyTool.test(tool)) return
     throw Error('Worker revoked or awaiting acknowledgement')
   }
-  const inspection = reads || replyTool.test(tool) || verb === 'attest'
-  if (task.readOnly && !inspection) throw Error('This worker registered its checkout as read-only')
+  const verifier = task.kind === 'worker' && verificationRole(task.role)
+  const inspection = readTool.test(tool) || replyTool.test(tool) || verb === 'attest' ||
+    (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
+  if ((task.readOnly || verifier) && !inspection)
+    throw Error('This worker is read-only. Use native reads and report results. Request the Windows Worker Sandbox for tests and MXC artifact({name,text}).')
   if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
     throw Error('Stale checkout generation. Return to the parent')
-  if (/^(?:mcp__t3[-_]code(?:_direct)?__)?delegate_task$/i.test(tool)) {
+  if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))
+    throw Error('Return delegation to the Poteto parent')
+  const delegation = delegationInput(tool, args)
+  if (delegation) {
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
-    if (args.isolation !== 'worktree') throw Error('Poteto requires isolation: "worktree" on delegate_task')
-    if (args.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
+    if (delegation.isolation !== 'worktree') throw Error('Poteto requires isolation: "worktree" on delegate_task')
+    if (delegation.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
+    if (!desktopRoleAllowed(delegation.role) || !delegation.clientRequestId?.trim())
+      throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
   }
-  const write = !inspection && !verb && !coordination.test(tool)
+  const write = !inspection && !verb && !delegation && !coordination.test(tool)
   const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())
   if (write || (task.kind === 'worker' && !readTool.test(tool) && !verb))
     for (const path of targets(tool, args, shell, cwd).map(realTarget)) {

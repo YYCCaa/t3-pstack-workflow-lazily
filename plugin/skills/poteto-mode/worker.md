@@ -19,7 +19,9 @@ The enrolled worker's `checkpoint` tool saves `.audit/poteto/<worker-record-id>/
 
 Respect hook denials. Refer blocked or irreversible operations to the parent with the exact operation and target. Never generate an approval. A verifier's verdict applies only to the head and base it checked.
 
-For a default T3 delegation from an active Poteto parent, the provider hook registers your assigned linked worktree automatically. Stay in that checkout. Find hooks/continuity.mjs two directories above this worker folder. Use `node "<absolute CLI path>" status` for your worker ID, pinned model assignments and progress. If T3CODE_THREAD_ID is absent, insert `--thread "your child thread ID"` before the command. Never start a main task or run manual worker registration. Stop if the assignment is missing, revoked or bound to another checkout. Return any further delegation to the parent.
+For a desktop T3 delegation, first run `node "<absolute CLI path>" worker` alone with no extra arguments from your assigned worktree root. Use the local provider's `hooks/continuity.mjs` two directories above this worker folder. If the hook supplies a different path, use that exact command. If T3CODE_THREAD_ID is absent, insert `--thread "your child thread ID"` before the command. Registration returns your worker ID and pinned models. Repeating it returns the same ID. On recovery run `status`. Never start a main task. Stop if your assignment is missing, revoked or bound to another checkout. Return further delegation to the parent.
+
+Desktop reviewers, auditors, testers and verifiers can use native file reads, report results and run the standalone lifecycle commands. Ask the parent for the Windows Worker Sandbox to run tests or create verification files with MXC `artifact({name,text})`. Never substitute a shell inspection, patch or direct file write.
 
 At milestones, run `save ID "done" "next" "checks and file paths"` with the same CLI. Save new progress and a concrete next action. Use plain double-quoted text without `$` or backticks. Avoid secrets, transcripts and raw tool output.
 

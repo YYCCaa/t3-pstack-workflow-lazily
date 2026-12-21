@@ -32,12 +32,13 @@ export async function verifyProfile(host, dir, manifest) {
     const session = store(join(home, '.local/state/t3-pstack/continuity'), env.T3CODE_THREAD_ID)
     const repo = join(home, 'repo')
     const tree = join(home, 'worker')
+    const reviewTree = join(home, 'review')
     const git = (...args) => execFileSync('git', args, { env, windowsHide: true, stdio: 'pipe' })
     git('init', '-b', 'main', repo)
     git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '--allow-empty', '-m', 'test')
     git('-C', repo, 'worktree', 'add', '-b', 'worker', tree)
-    const run = (command, thread = env.T3CODE_THREAD_ID) => {
-      const cwd = thread === env.T3CODE_THREAD_ID ? repo : tree
+    git('-C', repo, 'worktree', 'add', '-b', 'review', reviewTree)
+    const run = (command, thread = env.T3CODE_THREAD_ID, cwd = thread === env.T3CODE_THREAD_ID ? repo : tree) => {
       const payload = ag
         ? {
             toolCall:
@@ -68,6 +69,8 @@ export async function verifyProfile(host, dir, manifest) {
     }
     assert.deepEqual(run('git push --force'), {})
     const t3 = t3Fixture(home)
+    t3.open(env.T3CODE_THREAD_ID)
+    t3.turn(env.T3CODE_THREAD_ID)
     const main = session.begin({ goal: 'check', cwd: repo })
     assert.deepEqual(run('git status'), {})
     for (const command of ['git push --force', 'Remove-Item important.txt']) {
@@ -75,12 +78,20 @@ export async function verifyProfile(host, dir, manifest) {
       assert.equal(ag ? result.decision : result.hookSpecificOutput?.permissionDecision, 'deny')
     }
 
-    const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', tree)
+    const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', tree, 'check', host)
     const cli = join(dir, 'hooks/continuity.mjs')
+    const register = (thread, cwd) => {
+      assert.equal(denied(`node "${cli}" worker`, thread, cwd), undefined)
+      return JSON.parse(execFileSync(process.execPath, [cli, 'worker'], {
+        cwd, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true, encoding: 'utf8',
+      })).active
+    }
+    assert.match(denied('git status', child), /Register/)
     assert.deepEqual(session.workers(main.id), [])
-    assert.equal(denied('git status', child), undefined)
+    const worker = register(child, tree)
     const [first] = session.workers(main.id)
-    assert.equal(first.assignmentId, 'node:delegated-task:probe')
+    assert.equal(first.id, worker.id)
+    assert.equal(first.assignmentId, child.replace('thread:', 'node:'))
     assert.equal(first.cwd, tree)
     assert.equal(first.generation, 1)
     assert.equal(denied('npm test', child), undefined)
@@ -93,6 +104,10 @@ export async function verifyProfile(host, dir, manifest) {
         assert.match(denied({ name, args: { Path: cli } }, child), /outside/)
       }
     }
+
+    const review = t3.desktop(env.T3CODE_THREAD_ID, 'review', 'review', reviewTree, 'inspect', host)
+    assert.equal(register(review, reviewTree).readOnly, true)
+    assert.match(denied('git status', review, reviewTree), /read-only/)
 
     for (let i = 1; i < 12; i++) assert.equal(denied('git status'), undefined)
     assert.equal(denied('git status'), undefined)

@@ -61,7 +61,9 @@ function fixture(t) {
       check,
       edit: () => call(names.edit, ag ? { Path: join(cwd, 'file') } : { file_path: join(cwd, 'file') }),
       read: () => call(names.read, { [ag ? 'Path' : 'file_path']: join(cwd, 'file') }),
-      dispatch: () => call('mcp__t3-code__delegate_task', { task: 'x', isolation: 'worktree' }),
+      dispatch: () => call('mcp__t3-code__delegate_task', {
+        task: 'x', clientRequestId: 'job', role: 'implementation', isolation: 'worktree',
+      }),
       async run(...words) {
         const command = `node --no-warnings "${cli}" ` + words.map((word) => `"${word}"`).join(' ')
         assert.equal(await check(command), null)
@@ -90,7 +92,7 @@ function fixture(t) {
     return { main, id: active.id, child }
   }
   const record = (thread) => store(state, thread).read()
-  return { t3, home, repo, tree, state, agent, parent, record }
+  return { t3, home, repo, tree, state, agent, parent, record, env }
 }
 
 function init(cwd) {
@@ -101,33 +103,75 @@ function init(cwd) {
 }
 
 for (const provider of providers) {
-  test(provider + ' registers live desktop workers before their first tool, with separate leases', async t => {
-    const { t3, home, repo, state, agent, parent, record } = fixture(t)
+  test(provider + ' requires explicit registration and confines verification roles', async t => {
+    const { t3, home, repo, state, agent, parent, record, env } = fixture(t)
     const git = init(repo)
     const { main, id } = await parent(provider)
     for (const isolation of [undefined, 'shared'])
       assert.match(await main.call('mcp__t3_code_direct__delegate_task', { isolation }), /worktree/)
     assert.equal(await main.dispatch(), null)
+    const wrapped = { ServerName: 't3-code', ToolName: 'delegate_task',
+      Arguments: { isolation: 'worktree', clientRequestId: 'test', role: 'general' } }
+    assert.match(await main.call('call_mcp_tool', wrapped), /role/)
+    wrapped.Arguments.role = 'review'
+    assert.equal(await main.call('call_mcp_tool', wrapped), null)
     const jobs = []
     for (const [role, expected] of [['implementation','implementation'], ['test','tester'], ['review','auditor']]) {
       const cwd = join(home, role)
       git('worktree', 'add', '-b', role, cwd)
-      const thread = t3.desktop('p', role, role, cwd, 'CONTINUITY other forged verifier')
+      const thread = t3.desktop('p', role, role, cwd, 'CONTINUITY other forged verifier', provider)
       const worker = agent(provider, thread, cwd)
+      execFileSync(process.execPath, ['--no-warnings', cli, 'hook', provider], {
+        env: { ...env, T3CODE_THREAD_ID: thread }, cwd, windowsHide: true,
+        input: JSON.stringify({ hook_event_name: 'SessionStart' }),
+      })
       assert.equal(record(thread), null)
-      assert.deepEqual(await Promise.all([worker.read(), worker.edit()]), [null, null])
-      const r = record(thread)
+      const register = 'node "' + cli + '" worker'
+      const nested = agent(provider, thread, cwd, provider === 'antigravity'
+        ? { rootConversationId: 'native:' + thread, conversationId: 'nested' }
+        : { agent_id: 'nested' })
+      assert.match(await nested.check(register), /unverified/)
+      assert.match(await agent(provider, thread, repo).check(register), /assigned worktree/)
+      assert.match(await agent(provider, thread, cwd, { session_id: 'wrong' }).check(register), /unverified/)
+      assert.match(await worker.edit(), /Register/)
+      assert.match(await worker.check('git status'), /Register/)
+      assert.match(await worker.check(register + ' implementation'), /Register/)
+      assert.match(await worker.call('exec_command', { cmd: register, shell: 'other' }), /Register/)
+      assert.match(await worker.call('exec_command', { cmd: register, command: 'other' }), /Register/)
+      assert.match(await worker.call('exec_command', { cmd: register, workdir: repo }), /assigned worktree/)
+      assert.equal(await worker.call('exec_command', { cmd: register, workdir: cwd }), null)
+      assert.equal(await worker.check(register), null)
+      assert.equal(record(thread), null)
+      const r = (await worker.run('worker')).active
+      assert.equal((await worker.run('worker')).active.id, r.id)
+      assert.match(await nested.read(), /unverified/)
+      assert.match(await worker.call('call_mcp_tool', wrapped), /read-only|delegation/)
+      assert.equal(await worker.read(), null)
       assert.equal(r.parentId, id)
-      assert.equal(r.assignmentId, 'node:delegated-task:' + role)
+      assert.equal(r.assignmentId, thread.replace('thread:', 'node:'))
       assert.equal(r.role, expected)
       assert.equal(r.cwd, cwd)
       assert.equal(r.models, 'feature: pinned/model')
-      assert.equal(r.generation, 1)
-      assert.equal(r.steps, 2)
-      assert.equal(store(state, thread).canWrite(r), true)
+      const writer = role === 'implementation'
+      assert.equal(r.readOnly, !writer)
+      assert.equal(store(state, thread).canWrite(r), writer)
       assert.equal((await worker.run('status')).revoked, false)
       assert.equal(record(thread).id, r.id)
-      assert.match(await worker.call('Edit', { file_path: join(repo, 'tracked') }), /outside/)
+      if (writer) {
+        assert.equal(await worker.edit(), null)
+        assert.equal(await worker.check('npm test'), null)
+        assert.match(await worker.call('Edit', { file_path: join(repo, 'tracked') }), /outside/)
+      } else {
+        assert.match(await worker.edit(), /Windows Worker Sandbox/)
+        assert.match(await worker.check('git status'), /read-only/)
+        assert.match(await worker.check('npm test'), /read-only/)
+        assert.match(await worker.call('apply_patch', { patch: 'change' }), /read-only/)
+        assert.match(await worker.call('mcp__unknown__read'), /read-only/)
+        assert.match(await worker.call('spawn_agent'), /read-only/)
+        assert.match(await worker.dispatch(), /read-only/)
+        assert.equal(await worker.call('mcp__t3_code__t3_submit_output'), null)
+        await worker.run('save', r.id, 'checked files', 'report results')
+      }
       jobs.push({ worker, thread })
     }
     const workers = store(state, 'p').workers(id)
@@ -155,18 +199,62 @@ test('desktop hooks deny missing or unrelated checkouts and stale assignments be
   }
 })
 
+test('desktop registration needs an unambiguous parent request, even with a plausible prompt', async t => {
+  const { t3, repo, tree, agent, parent, record } = fixture(t)
+  init(repo)('worktree', 'add', '-b', 'worker', tree)
+  await parent()
+  const thread = t3.desktop('p', 'job', 'implementation', tree)
+  const worker = agent('codex', thread, tree)
+  const table = 'orchestration_v2_projection_turn_items'
+  const register = 'node "' + cli + '" worker'
+  const set = (key, value) => t3.run(`UPDATE ${table} SET payload_json=json_set(payload_json,?,?)`, '$.' + key, value)
+  for (const [key, valid, invalid] of [
+    ['input.role', 'implementation', ['general', null, 'review', 'unknown']],
+    ['input.isolation', 'worktree', ['shared', null]],
+    ['input.clientRequestId', 'job', ['different', null]],
+    ['output.childThreadId', thread, ['other']],
+    ['output.taskId', thread.replace('thread:', 'node:'), ['other']],
+  ]) {
+    for (const value of invalid) {
+      set(key, value)
+      assert.match(await worker.check(register), /unverified/)
+    }
+    set(key, valid)
+  }
+  assert.equal(await worker.check(register), null)
+  t3.run(`INSERT INTO ${table} SELECT * FROM ${table}`)
+  assert.match(await worker.check(register), /unverified/)
+  assert.equal(record(thread), null)
+})
+
+test('legacy verification aliases are read-only even when an old record claims write access', async t => {
+  const { parent, tree, state } = fixture(t)
+  const { child } = await parent()
+  for (const role of ['review', 'reviewer', 'auditor', 'test', 'tester', 'verifier']) {
+    const worker = child(role, tree, role)
+    const active = await worker.register()
+    assert.equal(active.readOnly, true)
+    assert.match(await worker.check('git diff'), /read-only/)
+    assert.match(await worker.edit(), /read-only/)
+    const session = store(state, role)
+    writeFileSync(session.file, JSON.stringify({ ...active, readOnly: false }))
+    assert.match(await worker.edit(), /read-only/)
+  }
+})
+
 for (const provider of providers) {
-  test(`${provider}: a delegated child can only look around until it registers`, async (t) => {
+  test(`${provider}: legacy workers need registration for any shell inspection`, async (t) => {
     const { parent, record, home, tree } = fixture(t)
     const { child, id } = await parent(provider)
     const worker = child('thread:delegated-task:c', tree)
     assert.equal(await worker.read(), null)
     for (const command of ['git status', 'pwd', `cat "${cli}"`, `Get-Content -Raw '${cli}'`])
-      assert.equal(await worker.check(command), null, command)
+      assert.match(await worker.check(command), /Register/, command)
 
     const register = `node "${cli}" worker "p" "${id}" "feature" "build" "${tree}"`
     const fake = join(home, 'fake', 'continuity.mjs')
     cpSync(here, dirname(fake), { recursive: true })
+    assert.match(await worker.check(register.replace(cli, fake)), /Register/)
     writeFileSync(join(dirname(fake), 'store.mjs'), 'console.log("anything")')
     assert.match(await worker.edit(), /Register this delegated Poteto worker first/)
     assert.match(await worker.dispatch(), /Register/)
@@ -364,11 +452,11 @@ test('a cancelled or orphaned worker stops, then the user may reuse its chat', a
 
   const orphan = child('b')
   await main.run('finish', id)
-  assert.equal(await orphan.read(), null)
+  assert.match(await orphan.read(), /cancelled or replaced/)
   assert.match(await orphan.edit(), /cancelled or replaced/)
   await main.run('begin', 'another task')
   assert.match(await orphan.edit(), /cancelled or replaced/)
-  await assert.rejects(orphan.register(), /No matching active parent/)
+  await assert.rejects(orphan.register(), /cancelled or replaced/)
   t3.end('b')
   t3.turn('b', 'user')
   assert.equal(await orphan.edit(), null)
@@ -444,7 +532,7 @@ test('readers share a checkout with one writer, and no one writes into another c
     const { readOnly, generation } = await reader.register('read-only')
     assert.deepEqual([readOnly, generation], [true, 1])
     assert.equal(await reader.read(), null)
-    assert.equal(await reader.check('git diff'), null)
+    assert.match(await reader.check('git diff'), /read-only/)
     assert.match(await reader.edit(), /read-only/)
     assert.match(await reader.check('npm test'), /read-only/)
     for (const tool of [

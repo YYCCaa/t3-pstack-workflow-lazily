@@ -11,12 +11,15 @@ installation. It does not deploy this snapshot.
   `profiles/`. Both omit `skills/poteto-mode/agents/openai.yaml`.
 - `licenses/` contains the upstream licenses and notices.
 
-## Automatic worker registration
+## Worker registration
 
 On the ordinary T3 Code desktop connection, an active Poteto parent uses local
-`delegate_task` calls with `isolation: "worktree"`. Codex, Claude and Antigravity
-hooks verify the T3 assignment and the linked Git checkout before admitting a
-worker tool. The parent can inspect active workers with `continuity.mjs status`.
+`delegate_task` calls with a named role, a unique `clientRequestId` and
+`isolation: "worktree"`. Each desktop worker first runs
+`node "<absolute plugin root>/hooks/continuity.mjs" worker` alone in its assigned
+checkout. Codex, Claude and Antigravity hooks verify the parent request and
+linked Git worktree. Review and test roles are read-only. The parent can
+inspect active workers with `continuity.mjs status`.
 Ordinary chats remain outside Poteto. See [registration](continuity/README.md#registration)
 for the distinction between checkout ownership and MXC process isolation.
 

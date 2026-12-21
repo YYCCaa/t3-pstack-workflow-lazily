@@ -69,6 +69,48 @@ export function identifyTool(input, thread = process.env.T3CODE_THREAD_ID, file)
   return { ...info, nested: child }
 }
 
+const roles = new Map([
+  ['implementation', 'implementation'], ['research', 'research'], ['design', 'design'],
+  ['review', 'auditor'], ['test', 'tester'], ['reviewer', 'reviewer'],
+  ['auditor', 'auditor'], ['tester', 'tester'], ['verifier', 'verifier'],
+])
+export const verificationRole = role => /^(?:review|reviewer|audit|auditor|test|tester|verify|verifier|verification)$/i.test(role)
+export const desktopRoleAllowed = role => roles.has(role)
+
+// T3 0.1.16 prepends a sentence for named roles. A general task can supply
+// that same sentence, so authorize only the parent's actual tool input.
+function desktopRole(all, row) {
+  const request = /^node:delegated-task:command%3Amcp%3A[^%]+%3Adelegate-task%3A(.+)$/.exec(row.assignmentId)
+  if (!request) return
+  const requestId = decodeURIComponent(request[1])
+  const calls = all(
+    `SELECT i.payload_json, i.status FROM ${table}turn_items i
+      JOIN ${table}threads t ON t.thread_id=i.thread_id AND t.archived_at IS NULL AND t.deleted_at IS NULL
+      WHERE i.thread_id=? AND i.type='dynamic_tool' AND i.status IN ('running','completed')
+        AND (SELECT status FROM ${table}runs WHERE thread_id=i.thread_id ORDER BY ordinal DESC LIMIT 1)
+          IN ('running','completed')
+        AND json_extract(i.payload_json,'$.toolName') IN
+          ('t3-code-direct.delegate_task','mcp__t3-code__delegate_task','t3-code.delegate_task')
+        AND (json_extract(i.payload_json,'$.input.clientRequestId')=? OR
+          instr(coalesce(json_extract(i.payload_json,'$.output.content'),
+            json_extract(i.payload_json,'$.output')),?)>0)
+      LIMIT 2`,
+    row.parent, requestId, JSON.stringify(row.assignmentId),
+  )
+  if (calls.length !== 1) return
+  const { input, output } = JSON.parse(calls[0].payload_json)
+  if (input?.clientRequestId !== requestId || input.isolation !== 'worktree' || input.target?.environmentId)
+    return
+  if (output == null && calls[0].status !== 'running') return
+  if (output != null) {
+    const raw = output.content ?? output
+    const result = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (result.taskId !== row.assignmentId || result.childThreadId !== row.child) return
+  }
+  if (row.prompt?.split(/\r?\n/, 1)[0] !== 'Act as the ' + input.role + ' sub-agent for this task.') return
+  return roles.get(input.role)
+}
+
 export function assignment(thread, file = dbFile) {
   const unknown = thread.startsWith('thread:delegated-task:') ? { unknown: true } : null
   try {
@@ -104,15 +146,13 @@ export function assignment(thread, file = dbFile) {
       const match =
         lines.length === 1 && /^CONTINUITY[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]*$/.exec(lines[0])
       const startedAt = Date.parse(row.started)
-      // T3 v0.1.16 stores the role in the generated opening sentence. It is a
-      // label only. Neither the lease nor any special verifier rights come from it.
-      const role = /^Act as the (implementation|review|test|research|design) sub-agent for this task\.\r?\n/.exec(row.prompt ?? '')?.[1]
       const desktop = row.assignmentId.startsWith('node:delegated-task:')
+      const role = desktop && desktopRole(all, row)
       return {
         assignmentId: row.assignmentId,
         ...(desktop ? {
-          automatic: true,
-          role: role === 'review' ? 'auditor' : role === 'test' ? 'tester' : role ?? 'general',
+          desktop: true,
+          role,
           goal: row.title?.trim() || 'T3 delegated task',
         } : {}),
         parent: row.parent,
@@ -122,7 +162,7 @@ export function assignment(thread, file = dbFile) {
         active:
           !!row.assignmentId &&
           !!row.child &&
-          (!desktop || thread === 'thread:' + row.assignmentId.slice('node:'.length)) &&
+          (!desktop || (!!role && thread === 'thread:' + row.assignmentId.slice('node:'.length))) &&
           Number.isFinite(startedAt) &&
           row.status === 'running' &&
           !row.completed &&

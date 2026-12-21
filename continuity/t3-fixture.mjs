@@ -22,6 +22,7 @@ export function t3Fixture(home) {
     runs: 'run_id PRIMARY KEY, thread_id, ordinal, status, requested_at, completed_at, payload_json',
     messages: 'message_id PRIMARY KEY, thread_id, payload_json',
     nodes: 'node_id PRIMARY KEY, thread_id, kind, status',
+    turn_items: 'thread_id, type, status, payload_json',
     subagents:
       'subagent_id PRIMARY KEY, thread_id, child_thread_id, origin, status, started_at, completed_at, updated_at, completion_delivery_state, payload_json',
   }))
@@ -87,11 +88,22 @@ export function t3Fixture(home) {
     }
   }
 
-  function desktop(parent, key, role, worktreePath, task = 'Check the assigned files') {
-    const child = 'thread:delegated-task:' + key
+  function desktop(parent, key, role, worktreePath, task = 'Check the assigned files', provider = 'codex') {
+    const suffix = 'delegated-task:' + encodeURIComponent('command:mcp:fixture:delegate-task:' + key)
+    const child = 'thread:' + suffix
+    const taskId = 'node:' + suffix
     delegate(parent, child, 'Act as the ' + role + ' sub-agent for this task.\n\n' + task)
-    run(`UPDATE ${prefix}subagents SET subagent_id=? WHERE child_thread_id=?`, 'node:delegated-task:' + key, child)
+    run(`UPDATE ${prefix}subagents SET subagent_id=? WHERE child_thread_id=?`, taskId, child)
     run(`UPDATE ${prefix}threads SET payload_json=? WHERE thread_id=?`, JSON.stringify({ worktreePath }), child)
+    const result = { taskId, childThreadId: child }
+    const [toolName, output] = {
+      codex: ['t3-code-direct.delegate_task', result],
+      claude: ['mcp__t3-code__delegate_task', { content: JSON.stringify(result) }],
+      antigravity: ['t3-code.delegate_task', JSON.stringify(result)],
+    }[provider]
+    const input = { clientRequestId: key, role, isolation: 'worktree', task }
+    run(`INSERT INTO ${prefix}turn_items VALUES (?,'dynamic_tool','completed',?)`,
+      parent, JSON.stringify({ toolName, input, output }))
     return child
   }
 

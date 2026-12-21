@@ -97,7 +97,6 @@ export function workload(a, argv, { stdin, signal, timeoutMs = 30000 } = {}) {
   return execute({ ...policy(a, false), command: argv.map(quote).join(' '), timeoutMs }, stdin, signal)
 }
 
-// Only this fixed program gets a writable artifact mount. All worker input is data.
 function createArtifact() {
   const fs = require('node:fs')
   const { file, text } = JSON.parse(fs.readFileSync(0, 'utf8'))
@@ -105,7 +104,7 @@ function createArtifact() {
   if (fs.readFileSync(file, 'utf8') !== text) throw Error('Artifact verification failed')
 }
 
-export async function artifactFile(directory, name, text, signal) {
+export async function createArtifactExclusive(directory, name, text, signal) {
   const runtime = dirname(process.execPath)
   const request = container(runtime, { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: 'NUL' }, [runtime], [directory])
   const command = [process.execPath, '-e', '(' + createArtifact.toString() + ')()'].map(quote).join(' ')

@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pinDirectory } from './handles.mjs'
-import { artifactFile } from './mxc.mjs'
+import { createArtifactExclusive } from './mxc.mjs'
 import { checkedRoot } from './worktree.mjs'
 
 const device = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i
@@ -20,9 +20,8 @@ export function reserveArtifacts(project, base) {
   return open(project, base, false)
 }
 
-// The desktop hook verifies the active assignment before each independent CLI call.
-export function openDesktopArtifacts(project, record) {
-  return open(checkedRoot(project), artifactBase(record), true)
+export function openDesktopArtifacts(project, verifiedRecord) {
+  return open(checkedRoot(project), artifactBase(verifiedRecord), true)
 }
 
 function open(project, base, reopen) {
@@ -33,7 +32,7 @@ function open(project, base, reopen) {
   const release = () => { while (locks.length) locks.pop()() }
   let directory = project
   try {
-    locks.push(pinDirectory(directory))
+    locks.push(pinDirectory(project, { projectRoot: true }))
     for (const [index, name] of parts.entries()) {
       directory = join(directory, name)
       try { mkdirSync(directory) } catch (err) {
@@ -52,7 +51,7 @@ function open(project, base, reopen) {
       if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,95}$/i.test(name) ||
           name.endsWith('.') || device.test(name) || typeof text !== 'string' || !text.isWellFormed())
         throw Error('Invalid artifact')
-      await artifactFile(directory, name, text, signal)
+      await createArtifactExclusive(directory, name, text, signal)
       return { path: base + name }
     },
   }

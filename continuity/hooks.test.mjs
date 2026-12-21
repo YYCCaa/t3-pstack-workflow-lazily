@@ -331,6 +331,7 @@ test('desktop registration needs an unambiguous parent request, even with a plau
   assert.equal(await worker.check(register), null)
   const other = t3.turn('p')
   for (const change of [
+    "payload_json=json_set(payload_json,'$.toolName','t3-code.delegate_task')",
     "payload_json=json_set(payload_json,'$.input.clientRequestId','other')",
     "payload_json=json_set(payload_json,'$.input.isolation','shared')",
     "payload_json=json_set(payload_json,'$.input.target.environmentId','remote')",

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import { isDeepStrictEqual } from 'node:util'
 
 export const dbFile = join(
   process.env.T3CODE_HOME || join(homedir(), '.t3'),
@@ -84,29 +85,34 @@ function desktopRole(all, row) {
   if (!request) return
   const requestId = decodeURIComponent(request[1])
   const calls = all(
-    `SELECT i.payload_json, i.status FROM ${table}turn_items i
+    `SELECT i.payload_json, i.status, i.run_id,
+        coalesce(json_extract(i.payload_json,'$.output.content'), json_extract(i.payload_json,'$.output')) AS result
+      FROM ${table}turn_items i
       JOIN ${table}threads t ON t.thread_id=i.thread_id AND t.archived_at IS NULL AND t.deleted_at IS NULL
-      WHERE i.thread_id=? AND i.type='dynamic_tool' AND i.status IN ('running','completed')
-        AND (SELECT status FROM ${table}runs WHERE thread_id=i.thread_id ORDER BY ordinal DESC LIMIT 1)
-          IN ('running','completed')
+      JOIN ${table}runs r ON r.thread_id=i.thread_id AND r.run_id=? AND r.status IN ('running','completed')
+      WHERE i.thread_id=? AND i.type='dynamic_tool'
         AND json_extract(i.payload_json,'$.toolName') IN
           ('t3-code-direct.delegate_task','mcp__t3-code__delegate_task','t3-code.delegate_task')
         AND (json_extract(i.payload_json,'$.input.clientRequestId')=? OR
-          instr(coalesce(json_extract(i.payload_json,'$.output.content'),
-            json_extract(i.payload_json,'$.output')),?)>0)
-      LIMIT 2`,
-    row.parent, requestId, JSON.stringify(row.assignmentId),
+          instr(result,?)>0 OR instr(result,?)>0)`,
+    row.dispatchRun, row.parent, requestId, JSON.stringify(row.assignmentId), JSON.stringify(row.child),
   )
-  if (calls.length !== 1) return
-  const { input, output } = JSON.parse(calls[0].payload_json)
-  if (input?.clientRequestId !== requestId || input.isolation !== 'worktree' || input.target?.environmentId)
-    return
-  if (output == null && calls[0].status !== 'running') return
-  if (output != null) {
-    const raw = output.content ?? output
-    const result = typeof raw === 'string' ? JSON.parse(raw) : raw
+  let original
+  for (const call of calls) {
+    if (call.run_id !== row.dispatchRun || !['running', 'completed'].includes(call.status)) return
+    const payload = JSON.parse(call.payload_json)
+    original ??= payload
+    if (payload.toolName !== original.toolName || !isDeepStrictEqual(payload.input, original.input)) return
+    if (call.result == null) {
+      if (calls.length !== 1 || call.status !== 'running') return
+      continue
+    }
+    const result = JSON.parse(call.result)
     if (result.taskId !== row.assignmentId || result.childThreadId !== row.child) return
   }
+  const input = original?.input
+  if (input?.clientRequestId !== requestId || input.isolation !== 'worktree' || input.target?.environmentId)
+    return
   if (row.prompt?.split(/\r?\n/, 1)[0] !== 'Act as the ' + input.role + ' sub-agent for this task.') return
   return roles.get(input.role)
 }
@@ -116,7 +122,8 @@ export function assignment(thread, file = dbFile) {
   try {
     return query(file, (all) => {
       const [row] = all(
-        `SELECT s.subagent_id AS assignmentId, s.thread_id AS parent, s.status, s.started_at AS started,
+        `SELECT s.subagent_id AS assignmentId, s.thread_id AS parent, s.run_id AS dispatchRun,
+          s.status, s.started_at AS started,
           s.completed_at AS completed, json_extract(s.payload_json,'$.prompt') AS prompt,
           json_extract(s.payload_json,'$.title') AS title,
           t.thread_id AS child, json_extract(t.payload_json,'$.worktreePath') AS worktreePath,

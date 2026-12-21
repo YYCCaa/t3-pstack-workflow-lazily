@@ -92,29 +92,34 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
   const { SystemRoot, PATH, PATHEXT, TEMP, TMP, ComSpec, ProgramFiles } = process.env
-  const env = { SystemRoot, PATH, PATHEXT, TEMP, TMP, ComSpec, ProgramFiles, USERPROFILE: home, HOME: home,
+  const setupEnv = { SystemRoot, PATH, PATHEXT, TEMP, TMP, ComSpec, ProgramFiles, USERPROFILE: home, HOME: home,
     LOCALAPPDATA: join(home, 'AppData/Local'), APPDATA: join(home, 'AppData/Roaming') }
-  if (bundled) env.PATH = PATH.split(';').filter(dir => !existsSync(join(dir, 'node.exe'))).join(';')
-  const plugins = install(home, env, bundled)
-  const t3 = t3Fixture(join(home, '.t3'))
-  const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, windowsHide: true, encoding: 'utf8' })
+  if (bundled) setupEnv.PATH = PATH.split(';').filter(dir => !existsSync(join(dir, 'node.exe'))).join(';')
+  const plugins = install(home, setupEnv, bundled)
   const file = 'src/test file.mjs'
   const source = Buffer.from('throw Error("never execute this source")\n')
   for (const [host, provider, role, folder] of [
     ['antigravity', 'codex', 'review', 'auditor'],
+    ['antigravity', 'codex', 'test', 'tester'],
+    ['codex', 'claude', 'review', 'auditor'],
     ['codex', 'claude', 'test', 'tester'],
     ['claude', 'antigravity', 'review', 'auditor'],
+    ['claude', 'antigravity', 'test', 'tester'],
   ]) await t.test(host + ' delegates ' + role + ' to ' + provider, () => {
-    const repo = join(home, 'project-' + provider)
+    const key = provider + '-' + role
+    const env = { ...setupEnv, T3CODE_HOME: join(home, '.t3-' + key) }
+    const t3 = t3Fixture(env.T3CODE_HOME)
+    const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, windowsHide: true, encoding: 'utf8' })
+    const repo = join(home, 'project-' + key)
     git(home, 'init', '-b', 'base', repo)
     git(repo, 'config', 'core.autocrlf', 'false')
     mkdirSync(join(repo, 'src'))
     writeFileSync(join(repo, file), source)
     git(repo, 'add', file)
     git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'base')
-    const tree = join(home, provider)
-    git(repo, 'worktree', 'add', '-b', provider, tree)
-    const parent = 'parent-' + host
+    const tree = join(home, key)
+    git(repo, 'worktree', 'add', '-b', key, tree)
+    const parent = 'parent-' + key
     t3.open(parent)
     t3.turn(parent)
     const main = (...args) => JSON.parse(execFileSync(plugins.node,
@@ -122,7 +127,7 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
       { cwd: repo, env: { ...env, T3CODE_THREAD_ID: parent }, windowsHide: true, stdio: 'pipe' }))
     const { active } = main('begin', 'Inspect sources')
     const guide = join(plugins[host], 'skills/poteto-mode/worker.md')
-    const thread = t3.desktop(parent, provider, role, tree, 'Read ' + guide, host)
+    const thread = t3.desktop(parent, key, role, tree, 'Read ' + guide, host)
     const { hook, check, prefix, run } = worker(provider, plugins, thread, tree, env)
     const denial = check(prefix + 'read "' + file + '"')
     assert.match(denial, /Register/)
@@ -143,6 +148,9 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     assert.equal(record.role, folder)
     assert.equal(record.parentId, active.id)
     assert.equal(record.cwd, tree)
+    t3.end(parent)
+    t3.run(`INSERT INTO orchestration_v2_projection_turn_items
+      SELECT thread_id, ?, type, status, payload_json, 2 FROM orchestration_v2_projection_turn_items`, t3.turn(parent))
     assert.equal(JSON.parse(run(['worker'])).active.id, record.id)
     assert.equal(main('status').workers[0].id, record.id)
     assert.equal(JSON.parse(run(['status'])).revoked, false)

@@ -380,6 +380,11 @@ for (const provider of providers) {
     const live = () => assignment(thread, t3.file)?.active === true
     t3.run(`INSERT INTO ${table} SELECT thread_id, run_id, type, status, payload_json, 2 FROM ${table}`)
     assert.equal(live(), true)
+    for (const id of ['node:delegated-task:', 'thread:delegated-task:']) {
+      t3.run(`UPDATE ${table} SET payload_json=replace(payload_json, ?, 'other:') WHERE ordinal=2`, id)
+      assert.equal(live(), false, id)
+      t3.run(`UPDATE ${table} SET payload_json=(SELECT payload_json FROM ${table} WHERE ordinal=1) WHERE ordinal=2`)
+    }
     for (const status of ['failed', 'interrupted', 'running', 'completed']) {
       t3.run(`UPDATE ${table} SET status=?, payload_json=json_remove(payload_json,'$.output') WHERE ordinal=1`, status)
       assert.equal(live(), false, status)
@@ -420,6 +425,7 @@ test('desktop registration needs an unambiguous parent request, even with a plau
   const other = t3.turn('p')
   for (const change of [
     "payload_json=json_set(payload_json,'$.toolName','t3-code.delegate_task')",
+    "payload_json=json_set(payload_json,'$.toolName','unknown')",
     "payload_json=json_set(payload_json,'$.input.clientRequestId','other')",
     "payload_json=json_set(payload_json,'$.input.isolation','shared')",
     "payload_json=json_set(payload_json,'$.input.target.environmentId','remote')",
@@ -444,7 +450,7 @@ test('desktop registration needs an unambiguous parent request, even with a plau
     WHERE ordinal=2`, thread)
   assert.match(await worker.check(register), /unverified/)
   t3.run(`DELETE FROM ${table} WHERE rowid=2`)
-  t3.run(`UPDATE ${table} SET status='running', payload_json=json_remove(payload_json,'$.output')`)
+  t3.run(`UPDATE ${table} SET status='running', payload_json=json_remove(payload_json,'$.output','$.startedAt')`)
   assert.equal(await worker.check(register), null)
   t3.run(`INSERT INTO ${table} SELECT * FROM ${table}`)
   assert.match(await worker.check(register), /unverified/)

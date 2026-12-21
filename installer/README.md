@@ -64,9 +64,10 @@ parent must run `node "<absolute plugin root>/hooks/continuity.mjs" worker`
 alone in its assigned worktree. Use the worker's own provider plugin.
 If Node is missing from PATH, copy the hook's [registration command](../continuity/README.md#registration)
 with the bundled Node executable. Desktop hooks check ownership but do not
-isolate arbitrary processes. Desktop verifiers can inspect files and
+isolate arbitrary processes. Desktop verifiers can read checkout files and
 [submit single-line reports](../continuity/README.md#desktop-verification-artifacts)
-of up to 4096 UTF-8 bytes. Run tests in the protected environment.
+of up to 4096 UTF-8 bytes. They cannot run `git diff` or other shell commands.
+Use **Windows Worker Sandbox** for Git inspection and test commands.
 
 Both paths use MXC to create a new file in the original repository.
 The returned path is relative to that root.
@@ -156,6 +157,7 @@ With `--catalog`, it compares the signed-in desktop and protected catalogs
 and checks the isolated policy for every instance and model. Scripted tester
 and auditor sessions verify the path and contents of each report.
 
-The desktop test exercises installed hooks for all three providers with Node
-on PATH and with bundled Node. It checks registration, guide and checkout
-reads, rejected edits, and create-only reports in the parent repository.
+The desktop test runs both `review` and `test` workers for each provider
+with Node on PATH and with bundled Node. Each case checks registration and
+retries, guide and checkout reads, rejected edits, and create-only reports
+in the parent repository.

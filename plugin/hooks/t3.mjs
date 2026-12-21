@@ -85,32 +85,37 @@ function desktopRole(all, row) {
   if (!request) return
   const requestId = decodeURIComponent(request[1])
   const calls = all(
-    `SELECT i.payload_json, i.status, i.run_id,
+    `SELECT i.payload_json, i.status, i.run_id, r.status AS runStatus,
+        json_extract(i.payload_json,'$.toolName') IN
+          ('t3-code-direct.delegate_task','mcp__t3-code__delegate_task','t3-code.delegate_task') AS delegation,
         coalesce(json_extract(i.payload_json,'$.output.content'), json_extract(i.payload_json,'$.output')) AS result
       FROM ${table}turn_items i
       JOIN ${table}threads t ON t.thread_id=i.thread_id AND t.archived_at IS NULL AND t.deleted_at IS NULL
-      JOIN ${table}runs r ON r.thread_id=i.thread_id AND r.run_id=? AND r.status IN ('running','completed')
+      LEFT JOIN ${table}runs r ON r.thread_id=i.thread_id AND r.run_id=i.run_id
       WHERE i.thread_id=? AND i.type='dynamic_tool'
-        AND json_extract(i.payload_json,'$.toolName') IN
-          ('t3-code-direct.delegate_task','mcp__t3-code__delegate_task','t3-code.delegate_task')
         AND (json_extract(i.payload_json,'$.input.clientRequestId')=? OR
-          instr(result,?)>0 OR instr(result,?)>0)`,
-    row.dispatchRun, row.parent, requestId, JSON.stringify(row.assignmentId), JSON.stringify(row.child),
+          (delegation AND (instr(result,?)>0 OR instr(result,?)>0)))
+      ORDER BY r.ordinal, i.ordinal`,
+    row.parent, requestId, JSON.stringify(row.assignmentId), JSON.stringify(row.child),
   )
-  let original
+  const first = calls[0]
+  if (!first?.delegation || first.run_id !== row.dispatchRun || !['running', 'completed'].includes(first.runStatus)) return
+  const original = JSON.parse(first.payload_json)
+  const starting = calls.length === 1 && first.status === 'running' && first.result == null
+  if ((!starting || original.startedAt != null) && !(Date.parse(original.startedAt) <= Date.parse(row.started))) return
   for (const call of calls) {
-    if (call.run_id !== row.dispatchRun || !['running', 'completed'].includes(call.status)) return
-    const payload = JSON.parse(call.payload_json)
-    original ??= payload
-    if (payload.toolName !== original.toolName || !isDeepStrictEqual(payload.input, original.input)) return
-    if (call.result == null) {
-      if (calls.length !== 1 || call.status !== 'running') return
-      continue
+    if (call !== first) {
+      if (!call.runStatus) return
+      const payload = JSON.parse(call.payload_json)
+      if (payload.toolName !== original.toolName || !isDeepStrictEqual(payload.input, original.input)) return
+      if (call.result == null && ['pending', 'running', 'failed', 'interrupted'].includes(call.status)) continue
     }
+    if (starting) continue
+    if (!['running', 'completed'].includes(call.status) || call.result == null) return
     const result = JSON.parse(call.result)
     if (result.taskId !== row.assignmentId || result.childThreadId !== row.child) return
   }
-  const input = original?.input
+  const input = original.input
   if (input?.clientRequestId !== requestId || input.isolation !== 'worktree' || input.target?.environmentId)
     return
   if (row.prompt?.split(/\r?\n/, 1)[0] !== 'Act as the ' + input.role + ' sub-agent for this task.') return

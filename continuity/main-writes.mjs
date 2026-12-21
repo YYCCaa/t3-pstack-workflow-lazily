@@ -19,6 +19,10 @@ const worker = (task) => [
 const edits = {
   [mode + 'SKILL.md']: [
     [
+      /^On Codex, read this file whole.*$/m,
+      'Read this file in full. On desktop, the main chat reads the needed playbooks and skills before `begin`. During an active desktop task use native reads or run `node "<absolute plugin root>/hooks/continuity.mjs" guide skill` alone to reread this file.',
+    ],
+    [
       /Copy its steps into .*?never write one file\./,
       "Copy its steps into the session's task tool first, such as `update_plan` on Codex. Without one, the main chat uses `" +
         audit +
@@ -34,6 +38,14 @@ const edits = {
     [/full tool access/, 'only the tools granted for the role'],
   ],
   [skill('show-me-your-work')]: [
+    [
+      /Copy `references\/decision-log-template\.tsv` .*Columns:/,
+      'Start each new log with the header from `references/decision-log-template.tsv`.',
+    ],
+    [
+      /Use the helper `scripts\/log\.sh/,
+      'In an active desktop Poteto main chat, use the installed continuity CLI with `audit decisions.tsv "row"` for the header and subsequent rows. Use literal `\\t` between fields and `\\n` between rows. Skip the shell helpers.\n\nOutside Poteto, use the helper `scripts/log.sh',
+    ],
     [
       /By default the log/,
       main +
@@ -91,10 +103,9 @@ const edits = {
     [
       /^(# .+)$/m,
       '$1\n\n' +
-        main +
-        'saves captures only under `' +
+        'On desktop, the active Poteto main chat delegates captures and records their paths with `audit evidence/name.txt "capture path"` under `' +
         audit +
-        'evidence/`. Replace example output paths accordingly. Delegate any run that writes elsewhere.',
+        'evidence/`. Enrolled sessions use only advertised tools and the same evidence directory. Delegate any run that writes elsewhere.',
     ],
   ],
   [book('hillclimb')]: [
@@ -128,9 +139,9 @@ const edits = {
   [book('prototype')]: [
     [
       /Build throwaway in an isolated scratch dir/,
-      'Keep disposable main probes under `' +
+      'On desktop, use `audit scratch/name.txt "notes"` for main chat drafts under `' +
         audit +
-        'scratch/`. Delegate any deliverable or build that writes elsewhere to a worker in its own checkout',
+        'scratch/`. Delegate prototype builds and probes to a worker in its own checkout',
     ],
   ],
   [book('multi-phase-plan')]: [

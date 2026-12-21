@@ -14,11 +14,24 @@ Include the goal after the command. The main chat reads `skills/poteto-mode/SKIL
 
 Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. Only a brief that explicitly names agents the worker may start sends it to `dispatch.md`. Its own checkpoints still follow `worker.md`.
 
-## Main chat writes
+## Active desktop main chat
 
-During Poteto the main chat uses the session task tool for todos. Its only project writes go under `.audit/poteto/<active-main-record-id>/`. Keep `plan.md`, `decisions.tsv`, `resume.md`, `evidence/` and `scratch/` there. Ignore `/.audit/poteto/` before use and keep it out of the index. The host stores continuity records separately. Workers handle production edits, reviewer copies, builds that write elsewhere and deliverables outside the audit directory. Use controlled Git operations and retain the existing approval and verification gates.
+Read the needed skills, playbooks and model guidance before `begin`. While the main record is active, the pre-tool hook denies calls by default. It blocks arbitrary shell commands, patches, edits, unknown tools and provider-native delegation. Use native reads, safe T3 coordination and [named worktree workers](#registration) for production changes and deliverables. Ordinary desktop chats without an active main record keep their existing behavior.
 
-This installer changes workflow instructions. It does not enable filesystem containment. The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.
+Run each command alone from the project root using the installed provider's absolute plugin path. The [guide and file reads](#desktop-reads) also work here. Substitute actual revisions for `BASE` and `HEAD`. Test filenames are optional.
+
+```text
+node "<absolute plugin root>/hooks/continuity.mjs" read "src/file.mjs"
+node "<absolute plugin root>/hooks/continuity.mjs" verify git status
+node "<absolute plugin root>/hooks/continuity.mjs" verify git diff BASE HEAD
+node "<absolute plugin root>/hooks/continuity.mjs" verify node --test test/example.test.mjs
+node "<absolute plugin root>/hooks/continuity.mjs" audit plan.md "Read the diff\nRun the tests"
+node "<absolute plugin root>/hooks/continuity.mjs" audit decisions.tsv "ts\tphase\tdecision\twhy\tevidence\tresult"
+```
+
+Both `verify` and `audit` require the installed local Windows MXC runtime. Keep `/.audit/poteto/` ignored and untracked. The CLI selects `.audit/poteto/<active-main-record-id>/` automatically and returns JSON with a `path` field. It appends to `decisions.tsv` and replaces `plan.md`, `resume.md`, `evidence/name.txt` or `scratch/name.txt`. Use literal `\n` and `\t` for newlines and tabs. Each call accepts up to 4096 UTF-8 bytes of plain text with the same punctuation restrictions as [verification artifacts](#desktop-verification-artifacts). Report failures without falling back to shell writes. Lifecycle commands and private checkpoints remain separate.
+
+The hook checks calls the provider reports. MXC isolates the selected commands. It does not isolate the whole desktop session. The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.
 
 ## What carries over
 
@@ -42,7 +55,7 @@ The agent parks an unfinished task before yielding. Recovery hooks prompt it to 
 
 ## The gate
 
-Every tool call in a Poteto thread passes one check in the pre-tool hook. It combines the T3 identity, the current assignment and the checkout lease.
+The pre-tool hook checks the T3 identity, current assignment and checkout lease for calls it receives.
 
 ```text
 tool call -> T3 thread
@@ -51,6 +64,7 @@ tool call -> T3 thread
    |-- delegated local T3 child ------------> verify assignment and require registration
    |-- status save park handoff finish ----> pass, if it is the whole command
    |-- cancelled, handed off, orphaned ----> stop
+   |-- active desktop main ----------------> allow only recognized main operations
    |-- write without the current lease ----> stop
    '-- destructive ------------------------> verify or approve
 ```
@@ -73,9 +87,9 @@ The hook matches the parent tool input to T3's assignment, child thread, provide
 
 The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked.
 
-### Desktop verifier reads
+### Desktop reads
 
-Without a native file reader, run each command alone after registration. The first three print the installed worker instructions, persona and skill.
+An active desktop main chat or registered verifier can run each command alone without a native file reader. The first three print the installed worker instructions, persona and skill.
 
 ```text
 node "<absolute plugin root>/hooks/continuity.mjs" guide worker
@@ -110,7 +124,7 @@ Run the command alone. Use a simple filename like `report.txt` and up to 4096 UT
 
 ### Windows sandbox registration
 
-The [Windows sandbox implementation](../sandbox/README.md) uses a separate host-only registration API before provider launch. The default desktop hook provides registration and checkout ownership. MXC process containment requires the sandbox backend.
+The [Windows sandbox implementation](../sandbox/README.md) uses a separate host-only registration API before provider launch. Desktop hooks check registration, checkout ownership and tool access. Use the sandbox backend for general command isolation.
 
 `store(root, childThread).registerSandbox(assignment)` expects an authenticated dispatcher to verify the linked worktree and supply its canonical path. The method trusts its caller. It has no CLI command.
 
@@ -146,7 +160,7 @@ You can save progress at milestones even when native usage is unavailable. A sav
 
 ## Protected operations
 
-The pre-tool hook runs for a recognized thread with an active Poteto record. It checks common destructive commands, named deployment and messaging tools, patch deletions, worktree removal, forced pushes and merges. A blocked request shows a code. Review the full command, repository and target. To authorize one retry, reply in the parent thread with exactly `approve pstack CODE` within five minutes. A changed request replaces the pending code. Approval cannot override a failed Git check.
+The pre-tool hook runs for a recognized thread with an active Poteto record. It checks common destructive commands, named deployment and messaging tools, patch deletions, worktree removal, forced pushes and merges. If a request shows an approval code, review the full command, repository and target. To authorize one retry, reply in the parent thread with exactly `approve pstack CODE` within five minutes. A changed request replaces the pending code. Approval cannot override a failed Git check or enable a blocked main tool.
 
 Desktop workers cannot start provider-native subagents.
 

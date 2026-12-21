@@ -39,6 +39,17 @@ profile. The desktop uses the new runtime immediately. The separate backend
 uses the new release at its next login start. An unknown task or listener
 blocks installation before publication.
 
+### Active Poteto tasks on desktop
+
+Keep `/.audit/poteto/` ignored and untracked. Read the guides you need before
+`begin`. While a main task is active, provider hooks block arbitrary shell
+commands, patches, edits, unknown tools and provider-native delegation.
+Use native reads, safe T3 coordination and named worktree workers. The
+[desktop main commands](../continuity/README.md#active-desktop-main-chat)
+use the installed local MXC runtime for `verify` and `audit` without pairing.
+The hooks cover calls reported by the provider. They do not isolate the
+entire desktop session. Ordinary chats and enrolled sessions are unchanged.
+
 ### Optional separate backend
 
 For host-managed sessions and arbitrary sandbox commands, choose

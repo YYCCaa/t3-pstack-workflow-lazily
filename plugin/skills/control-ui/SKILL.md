@@ -5,7 +5,7 @@ description: Build or adapt a local browser/CDP harness to drive and inspect a w
 
 # Control UI
 
-Under Poteto, the main chat saves captures only under `.audit/poteto/<active-main-record-id>/evidence/`. Replace example output paths accordingly. Delegate any run that writes elsewhere.
+On desktop, the active Poteto main chat delegates captures and records their paths with `audit evidence/name.txt "capture path"` under `.audit/poteto/<active-main-record-id>/evidence/`. Enrolled sessions use only advertised tools and the same evidence directory. Delegate any run that writes elsewhere.
 
 Run project tests with the project's own runner. When the user asks for browser work, use the tool they name or default to T3's shared preview when available. Start a preview check with `preview_status`. Use `preview_open` when no tab can be automated. Prefer `preview_snapshot` and the latest element references. Before replying, close tabs you opened for your check unless the user asked for them or is using them.
 

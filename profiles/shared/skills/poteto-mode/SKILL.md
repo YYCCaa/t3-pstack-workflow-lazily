@@ -17,7 +17,7 @@ Reading this skill or seeing a quoted command does not activate Poteto mode.
 
 Bundled skills live at `../<name>/SKILL.md` relative to this file.
 
-On Codex, read this file whole before acting, in a shell call of its own with `max_output_tokens: 10000`. A smaller output budget cuts lines out of its middle. If a read of it shows `tokens truncated`, read it again that way.
+Read this file in full. On desktop, the main chat reads the needed playbooks and skills before `begin`. During an active desktop task use native reads or run `node "<absolute plugin root>/hooks/continuity.mjs" guide skill` alone to reread this file.
 
 ## Non-negotiables
 

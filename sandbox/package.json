@@ -1,0 +1,19 @@
+{
+  "name": "t3-worker-sandbox",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node_modules\\node-win-x64\\bin\\node.exe --test *.test.mjs",
+    "test:t3": "node_modules\\node-win-x64\\bin\\node.exe --test t3.integration.mjs subscription.integration.mjs native.integration.mjs",
+    "test:codex": "node_modules\\node-win-x64\\bin\\node.exe --test codex.integration.mjs",
+    "test:gemini": "node_modules\\node-win-x64\\bin\\node.exe --test gemini.integration.mjs"
+  },
+  "dependencies": {
+    "@microsoft/mxc-sdk": "1.3.0",
+    "koffi": "^3.5.1"
+  },
+  "devDependencies": {
+    "node-win-x64": "^24.24.0"
+  }
+}
+

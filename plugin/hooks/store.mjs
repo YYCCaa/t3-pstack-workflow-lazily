@@ -16,21 +16,17 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 
 const lifetime = 7 * 24 * 60 * 60 * 1000
 const progress = { done: '', next: '', evidence: '', workers: '', steps: 0 }
-export const limits = { worker: 10, main: 12 }
 const editable = new Set([
   ...Object.keys(progress),
-  'sinceSave',
   'branch',
   'head',
   'reason',
-  'rotationRequested',
 ])
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 function validField(key, value) {
-  if (['steps', 'sinceSave', 'generation'].includes(key))
+  if (['steps', 'generation'].includes(key))
     return Number.isSafeInteger(value) && value >= 0
-  if (key === 'rotationRequested') return typeof value === 'boolean'
   return typeof value === 'string' && value.length <= 16384 && !value.includes('\0')
 }
 
@@ -42,6 +38,7 @@ function valid(record) {
     ['main', 'worker'].includes(record.kind) &&
     Number.isSafeInteger(record.createdAt) &&
     record.createdAt > 0 &&
+    (record.highContext === undefined || typeof record.highContext === 'boolean') &&
     Number.isSafeInteger(record.updatedAt) &&
     record.updatedAt >= record.createdAt &&
     ['goal', 'models', 'role', 'cwd', ...Object.keys(progress)].every((key) =>
@@ -126,6 +123,8 @@ function readRecord(file) {
     if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return null
     const record = JSON.parse(readFileSync(file, 'utf8'))
     if (!valid(record)) return null
+    delete record.sinceSave
+    delete record.rotationRequested
     if (record.reason !== 'handoff' && Date.now() - record.updatedAt >= lifetime) return null
     return record
   } catch (error) {
@@ -441,10 +440,8 @@ export function store(root, threadId, stopped = () => false) {
             const { done, next } = progress
             if (![done, next].every(v => validField('text', v) && v.trim()) ||
               (done === r.done && next === r.next)) throw Error('Expected fresh progress')
-            Object.assign(r, { done, next, sinceSave: 0 })
+            Object.assign(r, { done, next })
           } else if (operation === 'tool') {
-            if ((r.sinceSave ?? 0) >= limits.worker) throw Error('Checkpoint due')
-            r.sinceSave = (r.sinceSave ?? 0) + 1
             r.steps++
           } else throw Error('Unknown sandbox operation')
         }
@@ -461,16 +458,22 @@ export function store(root, threadId, stopped = () => false) {
         return save(current)
       })
     },
-    admit(id, { write = false, checkpoint = false } = {}) {
+    setHighContext(id, high, { branch, head }) {
+      return change((current) => {
+        active(current, id)
+        if (!!current.highContext === high) return false
+        if (head) Object.assign(current, { branch, head })
+        save({ ...current, highContext: high, updatedAt: Date.now() })
+        return true
+      })
+    },
+    admit(id, { write = false } = {}) {
       return change((current) => {
         active(current, id)
         if (write && !canWrite(current)) throw Error('Checkout ownership changed')
-        const used = current.sinceSave ?? 0
-        if (!checkpoint && used >= limits[current.kind]) throw Error('Checkpoint due')
         return save({
           ...current,
           steps: current.steps + 1,
-          sinceSave: checkpoint ? used : used + 1,
           updatedAt: Date.now(),
         })
       })
@@ -498,7 +501,8 @@ export function store(root, threadId, stopped = () => false) {
           cwd,
           readOnly,
           generation,
-          ...(sandbox ? { assignmentId, sandbox } : {}),
+          ...(assignmentId ? { assignmentId } : {}),
+          ...(sandbox ? { sandbox } : {}),
         }))
     },
     acknowledge(parentId, childThread, childId) {

@@ -103,7 +103,10 @@ if ($launch -or $Action -eq 'Watch') {
                 if ($inventory | Where-Object { $_.driver -eq 'antigravity' -and $_.status -eq 'authenticated' -and $_.models.Count }) { break }
                 throw 'Antigravity has no authenticated models. Inspect the provider sign-in.'
             } catch {
-                if ($Action -ne 'Watch') { throw }
+                if ($Action -ne 'Watch') {
+                    Write-Warning 'Antigravity models are unavailable. Check provider sign-in and connectivity.'
+                    break
+                }
                 "$(Get-Date -AsUTC -Format o) Antigravity refresh unavailable" | Add-Content "$ProfileDir\worker-startup.log"
             }
         }

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { launch, trust } from './codex.mjs'
 
@@ -150,6 +150,38 @@ function plugin(source, target) {
   renameSync(source, target)
 }
 
+function variable(instance, name) {
+  const fields = instance.environment?.filter(v => v.name.toUpperCase() === name) ?? []
+  if (fields.length > 1) throw Error('Duplicate environment variable ' + name)
+  const [field] = fields
+  if (field?.sensitive || field?.secret || field?.valueRedacted) throw Error('Cannot merge private ' + name)
+  return field
+}
+
+function accountHome(key, instance, adapter) {
+  const codex = instance.driver === 'codex'
+  const name = codex ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'
+  const source = variable(instance, name)
+  const target = variable(adapter, name)
+  for (const field of [source, target]) {
+    if (field && !field.value?.trim()) throw Error('Missing ' + name + ' for ' + key)
+  }
+  function directory(value) {
+    const path = value.trim().replace(/^~(?=[\\/]|$)/, () => home)
+    if (!isAbsolute(path)) throw Error('Expected an absolute path for ' + name + ' in ' + key)
+    return resolve(path)
+  }
+  const configured = instance.config?.homePath?.trim()
+  const selected = source?.value ?? (configured ? undefined : process.env[name])
+  const dir = directory(configured || selected || join(home, codex ? '.codex' : '.claude'))
+  for (const value of [source?.value, adapter.config?.homePath, target?.value]) {
+    if (value && relative(dir, directory(value))) throw Error('Conflicting ' + name + ' for ' + key)
+  }
+  if (configured) (adapter.config ??= {}).homePath = dir
+  if (selected && !target) (adapter.environment ??= []).push({ name, value: dir, sensitive: false })
+  return dir
+}
+
 async function providers() {
   const settingsPath = join(desktop, 'settings.json')
   const settings = config(settingsPath)
@@ -170,28 +202,23 @@ async function providers() {
   for (const [key, instance] of Object.entries(instances)) {
     const { driver } = instance
     if (!drivers.includes(driver) || instance.enabled === false) continue
-    const variable = name => {
-      const field = instance.environment?.findLast(v => v.name === name)
-      if (field?.sensitive || field?.secret || field?.valueRedacted) throw Error('Cannot merge private ' + name)
-      return field
-    }
     const options = instance.config || {}
     const adapter = protectedInstances[key] ??= { driver }
     if (adapter.driver !== driver) throw Error('Different protected driver for ' + key)
-    for (const field of ['binaryPath', 'homePath']) {
-      if (options[field]) (adapter.config ??= {})[field] ??= options[field]
-    }
+    if (options.binaryPath) (adapter.config ??= {}).binaryPath ??= options.binaryPath
     enrolled[key] ??= { driver, verified: true }
     if (enrolled[key].driver !== driver || !enrolled[key].verified) throw Error('Check enrollment for ' + key)
     if (driver === 'claudeAgent') {
+      accountHome(key, instance, adapter)
       const name = 'CLAUDE_CODE_PLUGIN_DIRS'
-      const env = variable(name)
+      const env = variable(instance, name)
       const dirs = (env?.value || process.env[name] || '').split(';').filter(Boolean)
       if (!dirs.includes(claude)) dirs.push(claude)
       if (env) env.value = dirs.join(';')
       else (instance.environment ??= []).push({ name, value: dirs.join(';'), sensitive: false })
     }
     if (driver === 'antigravity') {
+      if (options.homePath) (adapter.config ??= {}).homePath ??= options.homePath
       instance.enabled = true
       adapter.enabled ??= true
       const dir = join('providers/antigravity', hash(key))
@@ -208,13 +235,16 @@ async function providers() {
       link(join(sandbox, dir), profileDir)
     }
     if (driver === 'codex') {
-      const override = variable('T3CODE_CODEX_LAUNCH_ARGS')
+      const dir = accountHome(key, instance, adapter)
+      adapter.config ??= {}
+      if (adapter.config.setupMode === 'managed') throw Error('Check protected Codex setup mode for ' + key)
+      adapter.config.setupMode = 'existing'
+      const override = variable(instance, 'T3CODE_CODEX_LAUNCH_ARGS')
       const args = override?.value?.trim() ? override : options
       const field = args === override ? 'value' : 'launchArgs'
       if (!args[field]?.trim().endsWith(launch)) args[field] = [args[field], launch].filter(Boolean).join(' ')
       options.setupMode = 'existing'
       instance.config = options
-      const dir = resolve(options.homePath || variable('CODEX_HOME')?.value || process.env.CODEX_HOME || join(home, '.codex'))
       if (codexHomes.has(dir)) continue
       codexHomes.add(dir)
       const temp = resolve(randomUUID())

@@ -22,7 +22,7 @@ export function t3Fixture(home) {
     runs: 'run_id PRIMARY KEY, thread_id, ordinal, status, requested_at, completed_at, payload_json',
     messages: 'message_id PRIMARY KEY, thread_id, payload_json',
     nodes: 'node_id PRIMARY KEY, thread_id, kind, status',
-    turn_items: 'thread_id, run_id, type, status, payload_json',
+    turn_items: 'thread_id, run_id, type, status, payload_json, ordinal',
     subagents:
       'subagent_id PRIMARY KEY, thread_id, child_thread_id, origin, status, started_at, completed_at, updated_at, completion_delivery_state, payload_json, run_id',
   }))
@@ -106,7 +106,8 @@ export function t3Fixture(home) {
     }[provider]
     const input = { clientRequestId: key, role, isolation: 'worktree', task }
     run(`INSERT INTO ${prefix}turn_items
-      SELECT thread_id, run_id, 'dynamic_tool', 'completed', ? FROM ${prefix}subagents WHERE subagent_id=?`,
+      SELECT thread_id, run_id, 'dynamic_tool', 'completed', json_set(?, '$.startedAt', started_at), 1
+      FROM ${prefix}subagents WHERE subagent_id=?`,
       JSON.stringify({ toolName, input, output }), taskId)
     return child
   }

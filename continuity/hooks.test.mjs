@@ -21,6 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { store } from './store.mjs'
+import { assignment } from './t3.mjs'
 import { t3Fixture } from './t3-fixture.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -333,28 +334,63 @@ for (const provider of providers) {
       t3.run(`UPDATE ${runs} SET status=? WHERE thread_id='p' AND run_id<>?`, status, next)
     dispatch('completed')
     assert.equal(await worker.edit(), null)
-    for (const status of ['interrupted', 'failed', 'rolled_back']) {
+    for (const status of ['interrupted', 'failed', 'cancelled', 'rolled_back']) {
       dispatch(status)
       assert.match(await worker.edit(), /Inactive/, status)
     }
   })
 
-  test(provider + ' accepts identical desktop retries and denies a later role conflict', async t => {
-    const { t3, repo, tree, agent, parent } = fixture(t)
-    init(repo)('worktree', 'add', '-b', 'worker', tree)
-    await parent(provider)
+  for (const later of [false, true]) {
+    const when = later ? 'a later run' : 'the same run'
+    test(provider + ' keeps registration through desktop retries in ' + when, async t => {
+      const { t3, repo, tree, agent, parent } = fixture(t)
+      init(repo)('worktree', 'add', '-b', 'worker', tree)
+      await parent(provider)
+      const thread = t3.desktop('p', 'job', 'review', tree, 'inspect', provider)
+      const worker = agent(provider, thread, tree)
+      const table = 'orchestration_v2_projection_turn_items'
+      const { active } = await worker.run('worker')
+      assert.equal(active.role, 'auditor')
+      assert.equal(active.readOnly, true)
+      t3.run(`INSERT INTO ${table} SELECT thread_id, run_id, type, status, payload_json, 2 FROM ${table}`)
+      if (later) {
+        t3.end('p')
+        t3.run(`UPDATE ${table} SET run_id=? WHERE ordinal=2`, t3.turn('p'))
+      }
+      assert.equal((await worker.run('worker')).active.id, active.id)
+      for (const status of ['pending', 'running', 'failed', 'interrupted']) {
+        t3.run(`UPDATE ${table} SET status=?, payload_json=json_remove(payload_json,'$.output') WHERE ordinal=2`, status)
+        assert.equal(await worker.read(), null, status)
+      }
+      t3.run(`UPDATE ${table} SET status='completed',
+        payload_json=(SELECT payload_json FROM ${table} WHERE ordinal=1) WHERE ordinal=2`)
+      assert.equal((await worker.run('worker')).active.id, active.id)
+      t3.run(`UPDATE ${table} SET payload_json=json_set(payload_json,'$.input.role','implementation')
+        WHERE ordinal=2`)
+      assert.match(await worker.read(), /Inactive/)
+    })
+  }
+
+  test(provider + ' never authorizes desktop registration from a retry alone', t => {
+    const { t3, tree } = fixture(t)
+    t3.open('p')
+    t3.turn('p')
     const thread = t3.desktop('p', 'job', 'review', tree, 'inspect', provider)
-    const worker = agent(provider, thread, tree)
     const table = 'orchestration_v2_projection_turn_items'
-    t3.run(`INSERT INTO ${table} SELECT * FROM ${table}`)
-    const { active } = await worker.run('worker')
-    assert.equal(active.role, 'auditor')
-    assert.equal(active.readOnly, true)
-    t3.run(`INSERT INTO ${table} SELECT * FROM ${table} LIMIT 1`)
-    assert.equal((await worker.run('worker')).active.id, active.id)
-    t3.run(`UPDATE ${table} SET payload_json=json_set(payload_json,'$.input.role','implementation')
-      WHERE rowid=3`)
-    assert.match(await worker.read(), /Inactive/)
+    const live = () => assignment(thread, t3.file)?.active === true
+    t3.run(`INSERT INTO ${table} SELECT thread_id, run_id, type, status, payload_json, 2 FROM ${table}`)
+    assert.equal(live(), true)
+    for (const status of ['failed', 'interrupted', 'running', 'completed']) {
+      t3.run(`UPDATE ${table} SET status=?, payload_json=json_remove(payload_json,'$.output') WHERE ordinal=1`, status)
+      assert.equal(live(), false, status)
+    }
+    t3.run(`UPDATE ${table} SET payload_json=json_set(payload_json,'$.output','malformed') WHERE ordinal=1`)
+    assert.equal(live(), false)
+    t3.run(`DELETE FROM ${table} WHERE ordinal=1`)
+    t3.run(`UPDATE ${table} SET payload_json=json_set(payload_json,'$.startedAt','2099-01-01T00:00:00.000Z')`)
+    assert.equal(live(), false)
+    t3.run(`UPDATE ${table} SET run_id=?, payload_json=json_remove(payload_json,'$.startedAt')`, t3.turn('p'))
+    assert.equal(live(), false)
   })
 }
 
@@ -392,7 +428,9 @@ test('desktop registration needs an unambiguous parent request, even with a plau
     "payload_json=json_set(payload_json,'$.output.taskId','other')",
     "payload_json=json_set(payload_json,'$.input.clientRequestId','other','$.output.taskId','other')",
     "payload_json=json_remove(payload_json,'$.output')",
+    "payload_json=json_set(payload_json,'$.output','{}')",
     "status='interrupted'",
+    "run_id='missing'",
     "run_id=NULL",
   ]) {
     t3.run(`INSERT INTO ${table} SELECT * FROM ${table}`)
@@ -400,7 +438,10 @@ test('desktop registration needs an unambiguous parent request, even with a plau
     assert.match(await worker.check(register), /unverified/, change)
     t3.run(`DELETE FROM ${table} WHERE rowid=2`)
   }
-  t3.run(`INSERT INTO ${table} SELECT thread_id, ?, type, status, payload_json FROM ${table}`, other)
+  t3.run(`INSERT INTO ${table} SELECT thread_id, ?, type, status, payload_json, 2 FROM ${table}`, other)
+  assert.equal(await worker.check(register), null)
+  t3.run(`UPDATE ${table} SET run_id=(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?)
+    WHERE ordinal=2`, thread)
   assert.match(await worker.check(register), /unverified/)
   t3.run(`DELETE FROM ${table} WHERE rowid=2`)
   t3.run(`UPDATE ${table} SET status='running', payload_json=json_remove(payload_json,'$.output')`)

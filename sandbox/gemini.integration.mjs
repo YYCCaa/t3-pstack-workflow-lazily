@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { toolRegistry } from './registry.mjs'
 import { geminiContainer, geminiTurn } from './gemini.mjs'
-import { fixture } from './fixture.mjs'
+import { fixture, testerLayout } from './fixture.mjs'
 import { checkIsolation } from './isolation.mjs'
 
 const server = process.env.T3_MXC_SERVER_ROOT || resolve('../.audit/t3-0.1.16/apps/server')
@@ -17,7 +17,7 @@ const read = { functionCall: { name: 'read', args: { path: 'tracked' } } }
 function turn(options, call) {
   return geminiTurn({
     model, prompt: 'offline fixture', signal: AbortSignal.timeout(45000),
-    tools: toolRegistry(z, { role: 'tester', sessionId: 'worker', call }), ...options,
+    tools: toolRegistry(z, { role: 'tester', layout: testerLayout, sessionId: 'worker', call }), ...options,
   })
 }
 
@@ -31,7 +31,8 @@ for (const selected of [model, 'gemini-3.1-pro-preview']) {
         assert.equal(body.model, selected)
         assert.deepEqual(body.tools.map(t => Object.keys(t)), [['functionDeclarations']])
         assert.deepEqual(body.tools[0].functionDeclarations.map(t => t.name).sort(),
-          ['checkpoint', 'digest', 'edit', 'patch', 'read', 'shell'])
+          ['artifact', 'checkpoint', 'digest', 'read', 'shell'])
+        assert.ok(body.tools[0].functionDeclarations.find(t => t.name === 'artifact').description.includes(testerLayout.artifactBase))
         assert.match(JSON.stringify(body.contents), /offline fixture/)
         if (++requests === 1) return geminiEvents(selected, read)
         const response = body.contents.at(-1).parts[0].functionResponse

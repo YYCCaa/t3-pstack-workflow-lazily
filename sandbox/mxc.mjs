@@ -11,7 +11,7 @@ function quote(word) {
 function policy(a, commit) {
   const home = commit ? a.commitScratch : a.scratch
   const main = a.role === 'main'
-  if (main && commit) throw Error('Commit unavailable')
+  if (commit && a.role !== 'implementation') throw Error('Commit unavailable')
   const readonlyPaths = main ? [gitRoot, dirname(process.execPath), a.cwd, a.empty] : [gitRoot, a.empty, join(a.commonDir, 'objects'), join(a.commonDir, 'refs'),
     join(a.commonDir, 'HEAD'), join(a.commonDir, 'config'), join(a.commonDir, 'info'), a.gitDir]
   const readwritePaths = [home]
@@ -22,8 +22,11 @@ function policy(a, commit) {
     readonlyPaths.push(a.cwd)
     readwritePaths.push(a.gitDir, join(a.commonDir, 'objects'), a.refDir, a.logDir)
   } else {
-    readonlyPaths.push(dirname(process.execPath), join(a.cwd, '.git'), ...a.tools, ...a.evidence)
-    readwritePaths.push(a.cwd)
+    readonlyPaths.push(dirname(process.execPath), ...a.tools, ...a.evidence)
+    if (a.role === 'implementation') {
+      readonlyPaths.push(join(a.cwd, '.git'))
+      readwritePaths.push(a.cwd)
+    } else readonlyPaths.push(a.cwd)
   }
   const environment = {
     SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
@@ -43,11 +46,15 @@ function policy(a, commit) {
     GIT_AUTHOR_NAME: 'T3 Worker', GIT_AUTHOR_EMAIL: 'worker@localhost',
     GIT_COMMITTER_NAME: 'T3 Worker', GIT_COMMITTER_EMAIL: 'worker@localhost',
   })
+  return container(a.cwd, environment, readonlyPaths, readwritePaths)
+}
+
+function container(workingDirectory, environment, readonlyPaths, readwritePaths) {
   return {
     containment: { type: 'processcontainer' },
     network: { ingress: { default: 'deny', hostLoopback: 'deny' }, egress: { default: 'deny' } },
     ui: { disable: false, clipboard: 'none', allowInputInjection: false },
-    workingDirectory: a.cwd, environment, inheritDefaultEnvironment: false,
+    workingDirectory, environment, inheritDefaultEnvironment: false,
     filesystem: { readonlyPaths: readonlyPaths.filter(p => !readwritePaths.includes(p)), readwritePaths },
   }
 }
@@ -56,6 +63,7 @@ async function execute(request, stdin, signal) {
   signal?.throwIfAborted()
   const check = await probe(request)
   if (check.tier !== 'base-container' || check.warnings.length) throw Error('MXC policy unavailable')
+  signal?.throwIfAborted()
   const proc = await spawn(request)
   const stop = () => proc.kill()
   const chunks = [[], []]
@@ -87,6 +95,23 @@ async function execute(request, stdin, signal) {
 
 export function workload(a, argv, { stdin, signal, timeoutMs = 30000 } = {}) {
   return execute({ ...policy(a, false), command: argv.map(quote).join(' '), timeoutMs }, stdin, signal)
+}
+
+// Only this fixed program gets a writable artifact mount. All worker input is data.
+function createArtifact() {
+  const fs = require('node:fs')
+  const { file, text } = JSON.parse(fs.readFileSync(0, 'utf8'))
+  fs.writeFileSync(file, text, { flag: 'wx', flush: true })
+  if (fs.readFileSync(file, 'utf8') !== text) throw Error('Artifact verification failed')
+}
+
+export async function artifactFile(directory, name, text, signal) {
+  const runtime = dirname(process.execPath)
+  const request = container(runtime, { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: 'NUL' }, [runtime], [directory])
+  const command = [process.execPath, '-e', '(' + createArtifact.toString() + ')()'].map(quote).join(' ')
+  const result = await execute({ ...request, command, timeoutMs: 30000 },
+    JSON.stringify({ file: join(directory, name), text }), signal)
+  if (result.exitCode || result.stderr) throw Error('Artifact creation failed')
 }
 
 // Only this fixed program gets the project record mount. Never run worker commands here.

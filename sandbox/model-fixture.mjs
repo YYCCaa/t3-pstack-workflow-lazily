@@ -59,9 +59,16 @@ export async function modelFixture(cwd, selection) {
   ]
   const calls = process.env.T3_TEST_GAME ? [
     ['shell', { argv: [process.execPath, '-e',
-      'const f=require("fs").openSync("game.log","w");' +
+      'const f=require("fs").openSync(process.env.USERPROFILE+"/game.log","w");' +
       'const p=require("child_process").spawnSync(process.execPath,process.argv.slice(1),{stdio:["ignore",f,f]});' +
       'process.exitCode=p.status??1', ...JSON.parse(process.env.T3_TEST_GAME)] }],
+  ] : role !== 'implementation' ? [
+    ['artifact', { name: 'result.txt', text: 'verified' }],
+    ['artifact', { name: 'result.txt', text: 'overwrite' }],
+    ['shell', { argv: [process.execPath, '-e', 'require("fs").writeFileSync("tracked", "bad")'] }],
+    ['shell', { argv: [process.execPath, '-e', 'require("fs").writeFileSync("local-file", "bad")'] }],
+    ['shell', { argv: [process.execPath, '-e',
+      'require("fs").writeFileSync(process.argv[1], "bad")', join(cwd, 'tracked')] }],
   ] : [
     ['edit', { path: 'tracked', text: 'local' }],
     ['patch', { path: 'tracked', before: 'local', after: 'patched' }],
@@ -126,7 +133,7 @@ export async function modelFixture(cwd, selection) {
       const names = (tools[0]?.functionDeclarations ?? tools).map(t => t.name)
       const prompt = JSON.stringify(messages ?? request.input ?? request.contents)
       const isParent = prompt.includes('sandbox-parent-turn')
-      const active = names.includes(native ? 'edit' : 'mcp__sandbox__edit') &&
+      const active = names.includes(native ? 'read' : 'mcp__sandbox__read') &&
         (isParent || prompt.includes('sandbox-fixture-turn'))
       const turn = isParent ? parent : state
       let next

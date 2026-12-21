@@ -8,8 +8,10 @@ import { tool, verifyContainment } from './tools.mjs'
 import { checkpointFile, commitGit, workload } from './mxc.mjs'
 import { checkpointLayout } from './audit.mjs'
 import { auditDirectory, saveCheckpoint } from './checkpoint.mjs'
+import { artifactBase, reserveArtifacts } from './artifacts.mjs'
 
 const uuid = () => randomUUID().replaceAll('-', '')
+const policyVersion = 'mxc-2'
 
 export function host({ root, registry, authorize, enabled, check, transcript, onRegistered, onPublished }) {
   checkedRoot(root)
@@ -19,7 +21,8 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
     'CREATE TABLE IF NOT EXISTS events (ts INTEGER, id TEXT, version TEXT, op TEXT, reason TEXT)')
   const running = new Map()
   const instance = uuid()
-  const read = (id) => JSON.parse(db.prepare('SELECT data FROM jobs WHERE id=?').get(id)?.data ?? 'null')
+  const jobData = id => db.prepare('SELECT data FROM jobs WHERE id=?').get(id)?.data
+  const read = id => JSON.parse(jobData(id) ?? 'null')
   const event = (a, op, reason) => db.prepare('INSERT INTO events VALUES (?,?,?,?,?)')
     .run(Date.now(), a.assignmentId, a.policyVersion, op, reason)
   function save(a, status) {
@@ -48,23 +51,32 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
     const { a, controller } = s
     controller.signal.throwIfAborted()
     parent(a, s.bound || operation !== 'verify')
-    const stored = read(a.assignmentId)
-    if (stored?.status !== 'active' || stored.instance !== instance || running.get(a.assignmentId) !== s)
+    if (a.status !== 'active' || running.get(a.assignmentId) !== s || jobData(a.assignmentId) !== JSON.stringify(a))
       throw Error('Stale session')
-    return worker(a).sandboxCall(a, operation, progress)
+    const record = worker(a).sandboxCall(a, operation, progress)
+    if (record.role !== a.role || record.cwd !== a.cwd || record.thread !== a.childThread ||
+        record.parentThread !== a.parentThread || record.parentId !== a.parentId || record.goal !== a.goal ||
+        (a.artifactBase && artifactBase(record) !== a.artifactBase)) throw Error('Stale registration')
+    return record
   }
   async function call(s, input) {
     const { a, controller } = s
     const request = structuredClone(input)
     const op = request.op
-    if (s.busy) throw Error('Assignment busy')
+    const adding = op === 'artifact'
+    if (!adding && s.busy) throw Error('Assignment busy')
     const checkpoint = op === 'checkpoint'
     let record
+    s.bound = true
     try { record = current(s, checkpoint ? 'verify' : 'tool') } catch (err) {
       event(a, 'admission', 'stale ownership')
       throw err
     }
     const execute = async () => {
+      if (adding) {
+        if (!s.artifacts) throw Error('Unavailable tool')
+        return s.artifacts.add(request, controller.signal)
+      }
       if (checkpoint || (op === 'read' && request.path === s.layout.file)) {
         s.audit ??= auditDirectory(s.project, a.empty, s.layout)
         s.audit.validate()
@@ -112,11 +124,13 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
       }
       return tool(a, request, controller.signal)
     }
+    const pending = execute()
+    if (adding) s.adds.add(pending)
+    else s.busy = pending
     try {
-      s.busy = execute()
-      const result = await s.busy
+      const result = await pending
       current(s)
-      event(a, ['shell','edit','read','patch','digest','commit','transcript','checkpoint'].includes(op) ? op : 'unknown',
+      event(a, ['shell','edit','read','patch','digest','commit','transcript','checkpoint','artifact'].includes(op) ? op : 'unknown',
         !result?.exitCode ? 'ok' : /\b(EPERM|EACCES)\b/.test(result.stderr) ? 'filesystem denied' :
           /\bENOENT\b/.test(result.stderr) ? 'unavailable tool' : 'workload error')
       return result
@@ -124,7 +138,8 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
       event(a, 'tool', error.message.startsWith('Unavailable') ? 'unavailable tool' : 'denied or failed')
       throw error
     } finally {
-      s.busy = null
+      if (adding) s.adds.delete(pending)
+      else s.busy = null
     }
   }
 
@@ -142,7 +157,8 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
       clearInterval(s.watch)
       await Promise.all([...running.values()].filter(c => c.a.parentThread === s.a.childThread)
         .map(c => stop(c.a.assignmentId)))
-      await Promise.allSettled([s.busy, s.start])
+      await Promise.allSettled([s.busy, s.start, ...s.adds])
+      s.artifacts?.release()
       const { a } = s
       try {
         if (a.gitDir && readFileSync(join(a.refDir, 'run'), 'utf8').trim() !== a.expectedTip) {
@@ -187,29 +203,42 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
     save(a, 'prepared')
     const record = worker(a).registerSandbox(a)
     a.recordId = record.id
-    s.layout = Object.freeze(checkpointLayout(record.id))
+    const layout = checkpointLayout(record.id)
+    if (a.role !== 'implementation') {
+      a.artifactBase = artifactBase(record)
+      layout.artifactBase = a.artifactBase
+    }
+    s.layout = Object.freeze(layout)
     save(a, 'registered')
     await onRegistered?.(structuredClone(a))
     controller.signal.throwIfAborted()
     await verifyContainment(a, controller.signal)
     controller.signal.throwIfAborted()
     parent(a)
-    if (read(a.assignmentId).status !== 'registered') throw Error('Reservation changed')
+    if (jobData(a.assignmentId) !== JSON.stringify(a)) throw Error('Reservation changed')
     worker(a).sandboxCall(a, 'activate')
     save(a, 'active')
+    current(s)
+    if (a.artifactBase) s.artifacts = reserveArtifacts(s.project, a.artifactBase)
     s.watch = setInterval(() => {
       try { current(s) } catch {
         stop(a.assignmentId).catch(() => event(a, 'stop', 'reconciliation required'))
       }
     }, 500).unref()
     return Object.freeze({ assignmentId: a.assignmentId, childThread: a.childThread, cwd: a.cwd, signal: controller.signal, layout: s.layout,
+      role: a.role,
+      workspace() {
+        current(s)
+        return { worktreePath: a.cwd, branch: a.ref.slice(11) }
+      },
       generation: a.generation, bind() { current(s, 'verify'); parent(a, true); s.bound = true },
       call: input => call(s, input) })
   }
 
   async function dispatch(owner, request) {
     const { parentThread, parentId } = owner
-    const { clientRequestId, role, goal, previous = null } = request
+    const { clientRequestId, goal, previous = null } = request
+    const role = request.role === 'reviewer' ? 'auditor' : request.role
     if (!clientRequestId?.trim() || !goal?.trim() || !['implementation', 'tester', 'auditor'].includes(role))
       throw Error('Invalid dispatch')
     const key = JSON.stringify([parentId, clientRequestId])
@@ -217,7 +246,7 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
       owner.tools ?? [], owner.evidence ?? [], owner.childThread, owner.assignmentId, owner.canDelegate,
       owner.instanceId, owner.model, owner.isolation, owner.driver, owner.parentSessionId])
     let a = JSON.parse(db.prepare('SELECT data FROM jobs WHERE key=?').get(key)?.data ?? 'null')
-    if (a && a.spec !== spec) throw Error('Changed dispatch')
+    if (a && (a.spec !== spec || a.policyVersion !== policyVersion)) throw Error('Changed dispatch')
     if (!a) {
       const prior = previous && read(previous)
       if (previous && (!prior || prior.status !== 'stopped' || prior.parentId !== parentId ||
@@ -227,7 +256,7 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
         childThread: owner.childThread ?? 'sandbox:' + uuid(), role, goal, spec, previous,
         instanceId: owner.instanceId, model: owner.model, driver: owner.driver, parentSessionId: owner.parentSessionId,
         workerId: prior?.workerId ?? uuid(), generation: (prior?.generation ?? 0) + 1,
-        base: owner.base, expectedTip: owner.base, policyVersion: 'mxc-1', canDelegate: owner.canDelegate === true,
+        base: owner.base, expectedTip: owner.base, policyVersion, canDelegate: owner.canDelegate === true,
         allowedPaths: [...(owner.allowedPaths ?? [])], tools: [...(owner.tools ?? [])],
         evidence: [...(owner.evidence ?? [])], status: 'reserved' }
       parent(a)
@@ -246,13 +275,14 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
     Object.assign(a, { instance, pid: process.pid })
     if (!db.prepare('UPDATE jobs SET data=? WHERE id=? AND data=?')
       .run(JSON.stringify(a), a.assignmentId, old).changes) throw Error('Concurrent dispatch')
-    const s = { a, controller: new AbortController() }
+    const s = { a, controller: new AbortController(), adds: new Set() }
     running.set(a.assignmentId, s)
     s.start = start(s)
     try {
       return await s.start
     } catch (err) {
       if (!s.stopping) {
+        s.artifacts?.release()
         save(a, 'failed')
         const r = worker(a).read()
         if (r?.assignmentId === a.assignmentId && r.sandbox) worker(a).finish(r.id)

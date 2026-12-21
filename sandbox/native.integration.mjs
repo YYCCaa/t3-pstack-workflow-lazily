@@ -143,7 +143,7 @@ for (const driver of Object.keys(models)) {
   })
 }
 
-test('native worker roles get separate tools, history and writable worktrees', async t => {
+test('native verifiers add artifacts and only implementations edit the worktree', async t => {
   const { api, open, requests, script, repo, registry, audit } = setup(t)
   const main = await open('codex')
   script.push({ text: 'main-only-answer' })
@@ -152,19 +152,29 @@ test('native worker roles get separate tools, history and writable worktrees', a
     ['antigravity', 'test', []], ['codex', 'implementation', ['commit']], ['antigravity', 'review', ['transcript']],
   ]) {
     const input = await open(driver, role)
-    script.push(role === 'review' ? { name: 'transcript', args: {} } :
-      { name: 'edit', args: { path: 'tracked', text: role } },
+    const implementation = role === 'implementation'
+    if (role === 'review') script.push({ name: 'transcript', args: {} })
+    script.push(implementation ? { name: 'edit', args: { path: 'tracked', text: role } } :
+      { name: 'artifact', args: { name: 'notes.txt', text: role } },
       { name: 'checkpoint', args: { done: role, next: 'return results' } }, { text: 'Done' })
     assert.equal(await api.turn({ ...input, prompt: 'worker-question' }), 'Done')
     const body = requests.at(-1).body
-    assert.deepEqual(names(body), [...baseTools, ...extra].sort())
+    const tools = implementation ? baseTools : ['artifact', 'checkpoint', 'digest', 'read', 'shell']
+    assert.deepEqual(names(body), [...tools, ...extra].sort())
     const path = '.audit/poteto/' + store(registry, input.threadId).read().id + '/checkpoint.json'
     assert.ok(JSON.stringify(body).includes(path))
     assert.ok(!JSON.stringify(body).includes(audit))
     assert.equal(JSON.parse(readFileSync(join(repo, path), 'utf8')).done, role)
     assert.doesNotMatch(JSON.stringify(body), /main-only-answer|first-private-question|delegate_task/)
     if (role === 'review') assert.match(JSON.stringify(body), /scoped-audit-text/)
-    else assert.equal(readFileSync(join(input.cwd, 'tracked'), 'utf8'), role)
+    assert.equal(readFileSync(join(input.cwd, 'tracked'), 'utf8'), implementation ? role : 'original')
+    if (!implementation) {
+      const record = store(registry, input.threadId).read()
+      const stamp = new Date(record.createdAt).toISOString().replaceAll(':', '-')
+      const output = [record.role, record.id, 'inspect', stamp, 'notes.txt'].join('/')
+      assert.ok(JSON.stringify(body).includes(output))
+      assert.equal(readFileSync(join(repo, output), 'utf8'), role)
+    }
     assert.equal(readFileSync(join(repo, 'tracked'), 'utf8'), 'original')
   }
 })

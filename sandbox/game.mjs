@@ -29,7 +29,7 @@ const directory = join(audit, workerId)
 mkdirSync(directory, { recursive: true })
 const dotnet = 'C:\\Program Files\\dotnet'
 const a = { ...prepare({ repo: realpathSync.native(repo), directory, workerId, base }),
-  directory, tools: [dotnet, dirname(engine)], evidence: [feed, driver],
+  role: 'tester', directory, tools: [dotnet, dirname(engine)], evidence: [feed, driver],
   scratch: join(directory, 'runtime'), commitScratch: join(directory, 'commit') }
 for (const path of [a.scratch, a.commitScratch]) mkdirSync(path, { recursive: true })
 console.log({ workerId, base })

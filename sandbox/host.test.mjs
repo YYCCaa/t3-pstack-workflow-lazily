@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { existsSync, readFileSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs'
+import { existsSync, readFileSync, mkdirSync, writeFileSync, symlinkSync, renameSync } from 'node:fs'
+import { gitExe } from './worktree.mjs'
 import { store } from '../continuity/store.mjs'
 import { host } from './host.mjs'
 import { mainSession } from './main.mjs'
@@ -24,12 +25,116 @@ function setup(t, options = {}) {
 }
 
 const job = { clientRequestId: 'one', role: 'tester', goal: 'test' }
+test('every tool requires a running T3 binding and an active worker record', async t => {
+  let projected = false
+  const { service, owner, repo, config } = setup(t, {
+    authorize: (_thread, _parent, _id, _child, bound) => !bound || projected,
+  })
+  const s = await service.dispatch(owner, job)
+  const add = () => s.call({ op: 'artifact', name: 'blocked', text: 'blocked' })
+  await assert.rejects(add(), /revoked/)
+  await assert.rejects(s.call({ op: 'checkpoint', done: 'attempt', next: 'check' }), /revoked/)
+  projected = true
+  s.bind()
+  const worker = store(config.registry, s.childThread)
+  worker.finish(worker.read().id)
+  await assert.rejects(add(), /Stale/)
+  await assert.rejects(s.call({ op: 'read', path: 'tracked' }), /Stale/)
+  assert.equal(existsSync(join(repo, s.layout.artifactBase, 'blocked')), false)
+  assert.equal(existsSync(join(repo, s.layout.file)), false)
+})
+
+test('concurrent verification workers add new files exclusively under the original project', async t => {
+  const { service, owner, repo } = setup(t)
+  const roles = ['tester', 'auditor', 'reviewer']
+  const sessions = await Promise.all(roles.map(role => service.dispatch(owner,
+    { role, clientRequestId: role, goal: '../Check: ../CRASH <> on boot?' })))
+  const artifact = { op: 'artifact', name: 'result.txt', text: 'passed \u2713' }
+  const results = await Promise.all(sessions.map(s => s.call(artifact)))
+  assert.equal(new Set(results.map(r => r.path)).size, sessions.length)
+  for (const [i, s] of sessions.entries()) {
+    const record = service.read(s.assignmentId)
+    const path = results[i].path
+    assert.equal(record.role, i ? 'auditor' : 'tester')
+    assert.ok(path.startsWith(record.role + '/' + record.recordId + '/check-crash-on-boot/'))
+    assert.match(path, /\/\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\/result\.txt$/)
+    assert.equal(path, s.layout.artifactBase + artifact.name)
+    assert.equal(readFileSync(join(repo, path), 'utf8'), artifact.text)
+    assert.equal(existsSync(join(s.cwd, path)), false)
+  }
+  const [s] = sessions
+  const add = (name, text = 'new') => s.call({ op: 'artifact', name, text })
+  const same = await Promise.allSettled([add('a.txt', 'first'), add('A.TXT', 'second'), add('b.txt')])
+  assert.equal(same.filter(r => r.status === 'fulfilled').length, 2)
+  assert.equal(same[2].status, 'fulfilled')
+  const dir = join(repo, s.layout.artifactBase)
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), same[0].status === 'fulfilled' ? 'first' : 'second')
+  await assert.rejects(add('result.txt'))
+  assert.equal(readFileSync(join(dir, 'result.txt'), 'utf8'), artifact.text)
+  for (const bad of ['..', './a', '../a', '..\\a', 'sub/leaf', 'C:\\a', 'a:stream', 'NUL.txt', 'COM1',
+    'aux', 'name.', 'name ', '.git', 'a\0b', 'LONGNA~1', 'a'.repeat(97)])
+    await assert.rejects(add(bad), /Invalid artifact/)
+  assert.throws(() => renameSync(dir, dir + '-moved'))
+  assert.equal(readFileSync(join(repo, 'tracked'), 'utf8'), 'original')
+  await service.stop(s.assignmentId)
+  await assert.rejects(add('late'))
+  assert.equal(existsSync(join(dir, 'late')), false)
+  const replacement = await service.dispatch(owner, { ...job, clientRequestId: 'new', previous: s.assignmentId })
+  assert.notEqual(replacement.layout.artifactBase, s.layout.artifactBase)
+  await replacement.call(artifact)
+})
+
+test('verifier source, Git and artifacts stay read-only even to arbitrary nested code', async t => {
+  const { service, owner, repo } = setup(t)
+  const s = await service.dispatch(owner, job)
+  const { path } = await s.call({ op: 'artifact', name: 'report', text: 'saved' })
+  const file = join(repo, path)
+  const source = join(s.cwd, 'tracked')
+  for (const op of ['edit', 'patch', 'commit'])
+    await assert.rejects(s.call({ op, path: 'tracked', text: 'bad', before: 'original', after: 'bad' }), /unavailable/i)
+  const shell = (...argv) => s.call({ op: 'shell', argv })
+  const code = `
+    const fs = require('node:fs'), assert = require('node:assert/strict')
+    assert.equal(fs.readFileSync('tracked', 'utf8'), 'original')
+    fs.writeFileSync(process.env.TEMP + '/positive', 'ok')
+    for (const file of process.argv.slice(1)) {
+      for (const fn of [() => fs.writeFileSync(file, 'bad'), () => fs.appendFileSync(file, 'bad'),
+          () => fs.unlinkSync(file), () => fs.renameSync(file, file + '-moved'),
+          () => fs.writeFileSync(file + ':stream', 'bad'), () => fs.writeFileSync(file + '-new', 'bad')])
+        assert.throws(fn, err => ['EPERM', 'EACCES'].includes(err.code))
+    }
+    console.log('checked')
+  `
+  const probe = await shell(process.execPath, '-e', 'require("child_process").execFileSync(process.execPath,' +
+    '["-e", ...process.argv.slice(1)], {stdio:"inherit"})', code, source, file, join(repo, 'tracked'))
+  assert.equal(probe.exitCode, 0, probe.stderr)
+  assert.equal(probe.stdout.trim(), 'checked')
+  assert.equal((await shell(gitExe, 'rev-parse', 'HEAD')).stdout.trim(), owner.base)
+  assert.notEqual((await shell(gitExe, 'config', '--file', 'new-config', 'test.x', 'bad')).exitCode, 0)
+  assert.equal(existsSync(join(s.cwd, 'new-config')), false)
+  assert.equal(readFileSync(source, 'utf8'), 'original')
+  assert.equal(readFileSync(file, 'utf8'), 'saved')
+  assert.equal(readFileSync(join(repo, 'tracked'), 'utf8'), 'original')
+})
+
+test('verification admission rejects a redirected role directory and a pre-existing assignment', async t => {
+  const { service, owner, repo, config } = setup(t, {
+    onRegistered(a) {
+      if (a.role === 'auditor') mkdirSync(join(repo, 'auditor', a.recordId), { recursive: true })
+    },
+  })
+  symlinkSync(config.root, join(repo, 'tester'), 'junction')
+  await assert.rejects(service.dispatch(owner, job), /reparse|handle|lock/)
+  await assert.rejects(service.dispatch(owner, { ...job, role: 'auditor', clientRequestId: 'other' }), { code: 'EEXIST' })
+})
+
 test('concurrent MXC checkpoints stay in the project and grant no parent or sibling shell writes', async t => {
   const { service, owner, parent, repo, config } = setup(t)
   const main = await mainSession({ ...config, authorizeMain: () => true },
     'main', parent.read(), new AbortController().signal)
   const tester = await service.dispatch(owner, job)
   const writer = await service.dispatch(owner, { ...job, role: 'implementation', clientRequestId: 'two' })
+  await assert.rejects(writer.call({ op: 'artifact', name: 'unexpected', text: 'bad' }), /Unavailable/)
   const sessions = [main, tester, writer]
   const roles = ['main', 'tester', 'implementation']
   const ids = [owner.parentId, ...[tester, writer].map(s => service.read(s.assignmentId).recordId)]
@@ -91,6 +196,7 @@ test('a failed checkpoint leaves progress intact and never follows a junction', 
 
 test('duplicates share admission, tools stay contained and handoff preserves edits', async t => {
   const { service, owner, parent, repo } = setup(t)
+  const job = { clientRequestId: 'one', role: 'implementation', goal: 'edit' }
   const [first, retry] = await Promise.all([service.dispatch(owner, job), service.dispatch(owner, job)])
   assert.equal(first, retry)
   await assert.rejects(service.dispatch(owner, { ...job, goal: 'different' }), /Changed/)
@@ -220,6 +326,9 @@ test('an auditor gets only its scoped transcript and snapshot, then stops with i
     evidence: [snapshot] }
   const child = await service.dispatch(scoped, { ...job, role: 'auditor' })
   assert.notEqual(child.cwd, parent.cwd)
+  const { path } = await child.call({ op: 'artifact', name: 'nested.txt', text: 'audit' })
+  assert.equal(readFileSync(join(repo, path), 'utf8'), 'audit')
+  assert.equal(existsSync(join(parent.cwd, path)), false)
   const result = await child.call({ op: 'transcript', thread: 'unrelated' })
   assert.equal(result, 'only:' + child.assignmentId)
   const command = 'const fs=require("fs");const b=fs.readFileSync(process.argv[1]);' +

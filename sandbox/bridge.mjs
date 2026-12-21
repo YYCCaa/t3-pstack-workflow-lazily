@@ -5,7 +5,8 @@ import { gitExe } from './worktree.mjs'
 import { host } from './host.mjs'
 import { toolRegistry } from './registry.mjs'
 
-const roles = new Map([['implementation', 'implementation'], ['review', 'auditor'], ['test', 'tester']])
+const roles = new Map([['implementation', 'implementation'], ['review', 'auditor'], ['reviewer', 'auditor'],
+  ['auditor', 'auditor'], ['test', 'tester'], ['tester', 'tester']])
 const native = driver => driver === 'codex' || driver === 'antigravity'
 
 function localControl(mcpServers) {
@@ -148,7 +149,9 @@ export function bridge(config) {
     const binding = sessions.get(thread)
     if (!binding) {
       if (needsMain(thread)) throw Error('Protected main missing binding')
-      if (records(thread)?.sandbox || service.protectedThread(thread)) throw Error('Missing protected binding')
+      if (records(thread)?.sandbox || service.protectedThread(thread) ||
+          (config.enabled() === true && thread.startsWith('thread:delegated-task:')))
+        throw Error('Missing protected binding')
       return
     }
     if (binding.controller) {
@@ -156,10 +159,8 @@ export function bridge(config) {
       binding.session.bind()
       return { worktreePath: binding.session.cwd, branch: null, main: true }
     }
-    const a = service.read(binding.session.assignmentId)
-    if (a.status !== 'active') throw Error('Inactive sandbox')
     verify(binding)
-    return { worktreePath: a.cwd, branch: a.ref.slice(11) }
+    return binding.session.workspace()
   }
   function checkSelection(input, entry) {
     verify(entry)
@@ -196,7 +197,7 @@ export function bridge(config) {
       const { threadId, providerSessionId: sessionId } = input
       const context = {
         sessionId, threadId, instanceId: entry.instanceId, driver: entry.driver, model: entry.model,
-        role: path.main ? 'main' : service.read(entry.session.assignmentId).role, layout: entry.session.layout,
+        role: path.main ? 'main' : entry.session.role, layout: entry.session.layout,
         bind: () => entry.session.bind(),
         close: () => cancel(threadId),
       }

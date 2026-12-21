@@ -10,7 +10,7 @@ import * as Path from "effect/Path"
 import { workerSandbox } from "../workerSandbox.ts"
 import { ProviderAdapterRegistryV2 as Registry } from "../orchestration-v2/ProviderAdapterRegistry.ts"
 import { join } from "node:path"
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import * as Claude from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts"
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts"
 import { makeAntigravityAcpAdapterFlavor } from "../orchestration-v2/Adapters/AntigravityAdapterV2.ts"
@@ -129,7 +129,9 @@ describe("T3 protected delegation", () => {
             })
           }
         }
-        expect(fixture.state.errors).toEqual(game ? [false, false] : [false, false, true, true, false, true, false])
+        const verifier = role !== "implementation"
+        expect(fixture.state.errors).toEqual(game ? [false, false] : verifier
+          ? [false, true, true, true, true, false] : [false, false, true, true, false, true, false])
         const checkpoint = (id: string) => JSON.parse(readFileSync(join(cwd, ".audit/poteto", id, "checkpoint.json"), "utf8"))
         expect(checkpoint(worker.parentId)).toMatchObject({
           recordId: worker.parentId, role: "main", done: "verified parent boundary", next: "delegate",
@@ -137,13 +139,21 @@ describe("T3 protected delegation", () => {
         expect(checkpoint(worker.id)).toMatchObject({
           recordId: worker.id, parentId: worker.parentId, role: worker.role, done: "verified worker boundary", next: "report",
         })
-        const tools = ["checkpoint", "digest", "edit", "patch", "read", "shell"]
-        if (role === "implementation") tools.push("commit")
+        const tools = ["checkpoint", "digest", "read", "shell"]
+        if (verifier) tools.push("artifact")
+        else tools.push("commit", "edit", "patch")
         if (role === "auditor") tools.push("transcript")
         const toolName = (driver: ProviderDriverKind) => (t: string) => driver === "claudeAgent" ? "mcp__sandbox__" + t : t
         expect(fixture.state.tools.sort()).toEqual(tools.sort().map(toolName(child.driver)))
         if (game) {
-          expect(readFileSync(join(workspace.worktreePath, "game.log"), "utf8")).toContain("Saved, reloaded and quit")
+          expect(readFileSync(join(workspace.worktreePath, "../scratch-1/game.log"), "utf8")).toContain("Saved, reloaded and quit")
+        } else if (verifier) {
+          const stamp = new Date(worker.createdAt).toISOString().replaceAll(":", "-")
+          const artifact = join(cwd, worker.role, worker.id, "sandbox-fixture-turn", stamp, "result.txt")
+          expect(readFileSync(artifact, "utf8")).toBe("verified")
+          expect(existsSync(join(workspace.worktreePath, "local-file"))).toBe(false)
+          expect(readFileSync(join(workspace.worktreePath, "tracked"), "utf8")).toBe("original")
+          expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("original")
         } else {
           expect(readFileSync(join(workspace.worktreePath, "local-file"), "utf8")).toBe("ok")
           expect(readFileSync(join(workspace.worktreePath, "tracked"), "utf8")).toBe("patched")
@@ -180,7 +190,7 @@ describe("T3 protected delegation", () => {
           branch: workspace.branch, projection: true, answer: fixture.answer, driver: parent.driver, selectedModel: parent.model,
           adapter: adapter(parent.driver), explicitTarget: selection.explicit, target: fixture.mcp[0].args.target,
           child: { ...child, role: worker.role, adapter: adapter(child.driver) },
-          ...(game ? { game: workspace.worktreePath } : { localEdit: true, parentDenied: true }),
+          ...(game ? { game: workspace.worktreePath } : { localEdit: !verifier, parentDenied: true }),
           workState: status.workState, cancellation: cancellation.status,
           checkpoints: [checkpoint(worker.parentId), checkpoint(worker.id)],
           revoked: true, model: "loopback fixture", parent: fixture.parent,

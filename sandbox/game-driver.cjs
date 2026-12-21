@@ -4,6 +4,9 @@ const { spawnSync, spawn } = require('node:child_process')
 const [engine, dotnet, feed] = process.argv.slice(2)
 const env = process.env
 fs.mkdirSync(env.TEMP, { recursive: true })
+const build = join(env.USERPROFILE, 'game')
+fs.cpSync(process.cwd(), build, { recursive: true, filter: path => !path.endsWith('\\.git') })
+process.chdir(build)
 Object.assign(env, {
   DOTNET_ROOT: dotnet, GODOT_BIN: engine, GODOT4_BIN: engine,
   ProgramFiles: dirname(dotnet), 'ProgramFiles(x86)': 'C:\\Program Files (x86)',

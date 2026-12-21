@@ -2,7 +2,11 @@
 
 # edit-pstack
 
-This repository tracks the deployed t3-pstack 3.1.2 files. The existing
+[Install or upgrade T3 pstack on Windows](installer/README.md) with
+`T3-Pstack-Setup.exe`. The installer includes the protected Windows backend
+and uses your existing GPT, Claude, and Gemini sign-ins in T3 Code.
+
+This repository tracks the t3-pstack 3.1.2 files. The separate
 [`continuity/`](continuity/) installer builds its overlay from the manual
 installation. It does not deploy this snapshot.
 
@@ -11,12 +15,23 @@ installation. It does not deploy this snapshot.
   `profiles/`. Both omit `skills/poteto-mode/agents/openai.yaml`.
 - `licenses/` contains the upstream licenses and notices.
 
-## Automatic worker registration
+## Worker registration
 
-On the ordinary T3 Code desktop connection, an active Poteto parent uses local
-`delegate_task` calls with `isolation: "worktree"`. Codex, Claude and Antigravity
-hooks verify the T3 assignment and the linked Git checkout before admitting a
-worker tool. The parent can inspect active workers with `continuity.mjs status`.
+In **Windows Worker Sandbox**, the host registers workers automatically
+before launch. MXC isolates their commands. Reviewers and testers can
+[create verification reports](sandbox/README.md#save-verification-artifacts)
+in the original project.
+
+Open T3 Code normally after setup. Local projects need no pairing or environment
+switch. Ordinary chats and active Poteto parents use local
+`delegate_task` calls with a named role, a unique `clientRequestId` and
+`isolation: "worktree"`. Each desktop worker first runs
+`node "<absolute plugin root>/hooks/continuity.mjs" worker` alone in its assigned
+checkout. Codex, Claude and Antigravity hooks verify the parent request and
+linked Git worktree. Review and test roles are read-only. A Poteto parent can
+inspect active workers with `continuity.mjs status`. Registered reviewers and
+testers can [add verification artifacts](continuity/README.md#desktop-verification-artifacts)
+and [run Git checks and Node tests](continuity/README.md#desktop-checks) through the installed MXC runtime.
 Ordinary chats remain outside Poteto. See [registration](continuity/README.md#registration)
 for the distinction between checkout ownership and MXC process isolation.
 

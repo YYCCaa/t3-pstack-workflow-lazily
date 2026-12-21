@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import { toolRegistry } from './registry.mjs'
 import { codexContainer, codexTurn } from './codex.mjs'
 import { checkIsolation } from './isolation.mjs'
-import { fixture } from './fixture.mjs'
+import { fixture, testerLayout } from './fixture.mjs'
 
 const server = process.env.T3_MXC_SERVER_ROOT || resolve('../.audit/t3-0.1.16/apps/server')
 const { z } = createRequire(resolve(server, 'package.json'))('zod')
@@ -16,7 +16,7 @@ const model = 'gpt-5.4'
 test('installed Codex exposes only registry tools and returns their result to Responses', async () => {
   const calls = []
   const tools = toolRegistry(z, {
-    role: 'tester', sessionId: 'worker',
+    role: 'tester', layout: testerLayout, sessionId: 'worker',
     async call(id, request) {
       calls.push({ id, request })
       return 'private-result'
@@ -27,7 +27,8 @@ test('installed Codex exposes only registry tools and returns their result to Re
     prompt: 'offline fixture', model, tools, signal: AbortSignal.timeout(45000),
     respond(body) {
       assert.equal(body.model, model)
-      assert.deepEqual(body.tools.map(t => t.name).sort(), ['checkpoint', 'digest', 'edit', 'patch', 'read', 'shell'])
+      assert.deepEqual(body.tools.map(t => t.name).sort(), ['artifact', 'checkpoint', 'digest', 'read', 'shell'])
+      assert.ok(body.tools.find(t => t.name === 'artifact').description.includes(testerLayout.artifactBase))
       assert.ok(body.tools.every(t => t.type === 'function'))
       if (++requests === 1) {
         assert.match(JSON.stringify(body.input), /offline fixture/)
@@ -55,7 +56,7 @@ test('forged native and MCP calls cannot write to a host checkout or dispatch to
   ]
   let calls = 0
   let index = 0
-  const tools = toolRegistry(z, { role: 'tester', call: () => { calls++ } })
+  const tools = toolRegistry(z, { role: 'tester', layout: testerLayout, call: () => { calls++ } })
   const answer = await codexTurn({
     model, tools, prompt: 'offline denial fixture', signal: AbortSignal.timeout(30000),
     respond(body) {
@@ -81,7 +82,7 @@ test('aborting a pending model request stops the turn and signals the host', asy
   const reason = Error('cancel')
   let received
   await assert.rejects(codexTurn({
-    model, tools: toolRegistry(z, { role: 'tester' }), prompt: 'offline cancellation',
+    model, tools: toolRegistry(z, { role: 'tester', layout: testerLayout }), prompt: 'offline cancellation',
     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
     respond(_, signal) {
       received = signal

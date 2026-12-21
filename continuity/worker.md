@@ -6,7 +6,15 @@ The enrolled worker's `checkpoint` tool saves `.audit/poteto/<worker-record-id>/
 
 Respect hook denials. Refer blocked or irreversible operations to the parent with the exact operation and target. Never generate an approval. A verifier's verdict applies only to the head and base it checked.
 
-For a default T3 delegation from an active Poteto parent, the provider hook registers your assigned linked worktree automatically. Stay in that checkout. Find hooks/continuity.mjs two directories above this worker folder. Use `node "<absolute CLI path>" status` for your worker ID, pinned model assignments and progress. If T3CODE_THREAD_ID is absent, insert `--thread "your child thread ID"` before the command. Never start a main task or run manual worker registration. Stop if the assignment is missing, revoked or bound to another checkout. Return any further delegation to the parent.
+For a desktop T3 delegation, first run `node "<absolute CLI path>" worker` alone with no extra arguments from your assigned worktree root. Use the local provider's `hooks/continuity.mjs` two directories above this worker folder. If the hook supplies a different path, use that exact command. If T3CODE_THREAD_ID is absent, insert `--thread "your child thread ID"` before the command. Registration returns your worker ID and pinned models. Repeating it returns the same ID. On recovery run `status`. Never start a main task. Stop if your assignment is missing, revoked or bound to another checkout. Return further delegation to the parent.
+
+If Node is off PATH, use the exact quoted executable and CLI paths from the hook for every call. Start the command with `&` in PowerShell. Omit `&` in Bash.
+
+Desktop reviewers, auditors, testers and verifiers can use native reads, report results and run standalone continuity commands. Without native reads, use `guide worker`, `guide agent` and `guide skill` with the same CLI for the installed instructions. Run `node "<absolute CLI path>" read "src/file.mjs"` alone to inspect a regular file in your assigned checkout. Use a relative path without links or Git metadata.
+
+Run `node "<absolute CLI path>" artifact report.txt "Checks passed"` alone to add a new file through the installed Windows Worker Sandbox. Use a simple filename and up to 4096 UTF-8 bytes of plain text without shell punctuation. Report the returned path. If MXC is unavailable, report the block. Never substitute a shell inspection, patch or direct file write. In an enrolled session use the advertised `artifact({name,text})` tool.
+
+On the ordinary T3 desktop use the same CLI with `verify git diff BASE HEAD`, `verify git show HEAD` or `verify node --test`. Substitute actual revisions. You may list checkout-relative test files after `--test`. The installed MXC runtime runs these commands without network access, with a read-only checkout and private temporary storage. Never ask the operator to pair a backend for these commands.
 
 At milestones, run `save ID "done" "next" "checks and file paths"` with the same CLI. Save new progress and a concrete next action. Use plain double-quoted text without `$` or backticks. Avoid secrets, transcripts and raw tool output.
 

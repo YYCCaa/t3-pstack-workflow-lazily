@@ -17,13 +17,14 @@ export function t3Fixture(home) {
     }
   }
   for (const [name, columns] of Object.entries({
-    threads: 'thread_id PRIMARY KEY, active_provider_thread_id, archived_at, deleted_at, payload_json',
+    threads: 'thread_id PRIMARY KEY, active_provider_thread_id, archived_at, deleted_at, payload_json, project_id',
     provider_threads: 'provider_thread_id PRIMARY KEY, thread_id, status, payload_json',
     runs: 'run_id PRIMARY KEY, thread_id, ordinal, status, requested_at, completed_at, payload_json',
     messages: 'message_id PRIMARY KEY, thread_id, payload_json',
     nodes: 'node_id PRIMARY KEY, thread_id, kind, status',
+    turn_items: 'thread_id, run_id, type, status, payload_json, ordinal',
     subagents:
-      'subagent_id PRIMARY KEY, thread_id, child_thread_id, origin, status, started_at, completed_at, updated_at, completion_delivery_state, payload_json',
+      'subagent_id PRIMARY KEY, thread_id, child_thread_id, origin, status, started_at, completed_at, updated_at, completion_delivery_state, payload_json, run_id',
   }))
     run(`CREATE TABLE ${prefix}${name}(${columns})`)
 
@@ -48,11 +49,12 @@ export function t3Fixture(home) {
       JSON.stringify({ userMessageId: 'm' + id }),
     )
     run(`UPDATE ${prefix}provider_threads SET status='active' WHERE thread_id=?`, thread)
+    return 'r' + id
   }
 
   function open(thread, usedTokens = 0) {
     run(
-      `INSERT OR IGNORE INTO ${prefix}threads VALUES (?,?,NULL,NULL,?)`,
+      `INSERT OR IGNORE INTO ${prefix}threads(thread_id,active_provider_thread_id,archived_at,deleted_at,payload_json) VALUES (?,?,NULL,NULL,?)`,
       thread,
       'p:' + thread,
       JSON.stringify({ worktreePath: null }),
@@ -69,10 +71,17 @@ export function t3Fixture(home) {
     )
   }
 
+  function project(thread, cwd) {
+    run('CREATE TABLE IF NOT EXISTS projection_projects(project_id PRIMARY KEY, workspace_root, archived_at, deleted_at)')
+    run('INSERT INTO projection_projects VALUES (?,?,NULL,NULL)', thread, cwd)
+    run(`UPDATE ${prefix}threads SET project_id=?, payload_json=json_set(payload_json,'$.createdBy','user') WHERE thread_id=?`, thread, thread)
+  }
+
   function delegate(parent, child, prompt = '', origin = 'app_owned') {
     const started = now()
     run(
-      `INSERT INTO ${prefix}subagents VALUES (?,?,?,?,'running',?,NULL,?,NULL,?)`,
+      `INSERT INTO ${prefix}subagents VALUES (?,?,?,?,'running',?,NULL,?,NULL,?,
+        (SELECT run_id FROM ${prefix}runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1))`,
       's' + ++serial,
       parent,
       child,
@@ -80,6 +89,7 @@ export function t3Fixture(home) {
       started,
       started,
       JSON.stringify({ prompt }),
+      parent,
     )
     if (origin === 'app_owned') {
       open(child)
@@ -87,11 +97,24 @@ export function t3Fixture(home) {
     }
   }
 
-  function desktop(parent, key, role, worktreePath, task = 'Check the assigned files') {
-    const child = 'thread:delegated-task:' + key
+  function desktop(parent, key, role, worktreePath, task = 'Check the assigned files', provider = 'codex') {
+    const suffix = 'delegated-task:' + encodeURIComponent('command:mcp:fixture:delegate-task:' + key)
+    const child = 'thread:' + suffix
+    const taskId = 'node:' + suffix
     delegate(parent, child, 'Act as the ' + role + ' sub-agent for this task.\n\n' + task)
-    run(`UPDATE ${prefix}subagents SET subagent_id=? WHERE child_thread_id=?`, 'node:delegated-task:' + key, child)
+    run(`UPDATE ${prefix}subagents SET subagent_id=? WHERE child_thread_id=?`, taskId, child)
     run(`UPDATE ${prefix}threads SET payload_json=? WHERE thread_id=?`, JSON.stringify({ worktreePath }), child)
+    const result = { taskId, childThreadId: child }
+    const [toolName, output] = {
+      codex: ['t3-code-direct.delegate_task', result],
+      claude: ['mcp__t3-code__delegate_task', { content: JSON.stringify(result) }],
+      antigravity: ['t3-code.delegate_task', JSON.stringify(result)],
+    }[provider]
+    const input = { clientRequestId: key, role, isolation: 'worktree', task }
+    run(`INSERT INTO ${prefix}turn_items
+      SELECT thread_id, run_id, 'dynamic_tool', 'completed', json_set(?, '$.startedAt', started_at), 1
+      FROM ${prefix}subagents WHERE subagent_id=?`,
+      JSON.stringify({ toolName, input, output }), taskId)
     return child
   }
 
@@ -111,5 +134,5 @@ export function t3Fixture(home) {
       thread,
     )
   }
-  return { file, run, open, turn, delegate, desktop, end }
+  return { file, run, open, project, turn, delegate, desktop, end }
 }

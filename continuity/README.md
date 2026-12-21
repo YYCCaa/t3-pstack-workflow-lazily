@@ -47,8 +47,8 @@ Every tool call in a Poteto thread passes one check in the pre-tool hook. It com
 ```text
 tool call -> T3 thread
    |
-   |-- no record, not a Poteto child ------> pass, unrelated chat
-   |-- delegated Poteto child ------------> verify assignment and register before the call
+   |-- no record, not a local T3 child ------> pass, unrelated chat
+   |-- delegated local T3 child ------------> verify assignment and require registration
    |-- status save park handoff finish ----> pass, if it is the whole command
    |-- cancelled, handed off, orphaned ----> stop
    |-- write without the current lease ----> stop
@@ -57,9 +57,56 @@ tool call -> T3 thread
 
 ### Registration
 
-An active Poteto main task dispatches local T3 workers with `delegate_task` and `isolation: "worktree"`. The hook registers a worker when T3 exposes its running assignment at session start or prompt submission. It repeats the check before admitting the first tool, including reads. The brief needs no registration line or CLI command. Parent `status` lists the worker ID, T3 assignment, role, checkout and generation.
+After Windows setup, ordinary local T3 chats and Poteto main tasks dispatch workers with `delegate_task`, an explicit role, a unique `clientRequestId` and `isolation: "worktree"`. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone in the assigned worktree before other tools. Use the CLI path for the worker's own provider. Registration takes no arguments and returns the same ID on retry. In Poteto mode, parent `status` lists the worker ID, T3 assignment, role, checkout and generation.
 
-The hook checks T3's local assignment, child thread, provider, run and parent record. It verifies the linked Git worktree against the parent repository and acquires one exclusive lease per worker. The generated role label grants no special permissions. Shared checkouts, stale assignments and mismatched leases are denied. A later user turn in a completed child chat returns it to ordinary use. Provider-native agents and remote hosts are outside this registration path.
+If Node is off PATH, use the exact executable and CLI paths from the hook's registration message. Keep the same command prefix for each subsequent call.
+
+```powershell
+& "<absolute path to node.exe>" "<absolute plugin root>/hooks/continuity.mjs" worker
+```
+
+```bash
+"<absolute path to node.exe>" "<absolute plugin root>/hooks/continuity.mjs" worker
+```
+
+The hook matches the parent tool input to T3's assignment, child thread, provider and run. It checks the active Poteto parent record when present. Otherwise it verifies the user-created parent thread and project root in T3. Ordinary registration leaves the parent outside Poteto mode. It verifies the linked Git worktree against the parent repository. Only writers acquire a write lease. Missing or conflicting roles, shared checkouts, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
+
+The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked.
+
+### Desktop verifier reads
+
+Without a native file reader, run each command alone after registration. The first three print the installed worker instructions, persona and skill.
+
+```text
+node "<absolute plugin root>/hooks/continuity.mjs" guide worker
+node "<absolute plugin root>/hooks/continuity.mjs" guide agent
+node "<absolute plugin root>/hooks/continuity.mjs" guide skill
+node "<absolute plugin root>/hooks/continuity.mjs" read "src/file.mjs"
+```
+
+`read` prints a single regular file from the assigned checkout. Use a relative path. Links, junctions, Git metadata, device names, alternate data streams and shell commands are blocked.
+
+### Desktop checks
+
+After Windows setup, a registered review or test worker can run these standalone commands in the original desktop environment. Use the same executable and plugin path as registration.
+
+```text
+node "<absolute plugin root>/hooks/continuity.mjs" verify git diff origin/main HEAD
+node "<absolute plugin root>/hooks/continuity.mjs" verify git show HEAD
+node "<absolute plugin root>/hooks/continuity.mjs" verify node --test
+```
+
+Supported Git commands are `diff`, `show`, `status`, `log`, `rev-parse` and `ls-files`. Use simple literal arguments. Node accepts optional relative test filenames. MXC mounts the checkout and Git data read-only, blocks networking and discards the private scratch directory after each command. Checkouts with links or unsupported files fail closed. Pairing is unnecessary.
+
+### Desktop verification artifacts
+
+From the assigned worktree root, a registered T3 review or test worker can add one new text file per command.
+
+```text
+node "<absolute plugin root>/hooks/continuity.mjs" artifact report.txt "Checks passed"
+```
+
+Run the command alone. Use a simple filename like `report.txt` and up to 4096 UTF-8 bytes of single-line text. Avoid quotes, shell operators and variable expansion. The CLI rechecks the live assignment and invokes the installed Windows Worker Sandbox release. MXC creates the file under the original project and returns its path. If the runtime is unavailable, report the failure. There is no direct write fallback. Enrolled sessions use the `artifact({name,text})` tool.
 
 ### Windows sandbox registration
 
@@ -101,13 +148,13 @@ You can save progress at milestones even when native usage is unavailable. A sav
 
 The pre-tool hook runs for a recognized thread with an active Poteto record. It checks common destructive commands, named deployment and messaging tools, patch deletions, worktree removal, forced pushes and merges. A blocked request shows a code. Review the full command, repository and target. To authorize one retry, reply in the parent thread with exactly `approve pstack CODE` within five minutes. A changed request replaces the pending code. Approval cannot override a failed Git check.
 
-A provider-native subagent has its host thread's write access.
+Desktop workers cannot start provider-native subagents.
 
 This hook can inspect only the tool names and arguments the provider supplies. It cannot enforce policy inside arbitrary scripts, shell aliases, external terminals or tools the host omits. If neither the environment nor T3 identifies a thread, the hook cannot map a call to a record. Once the thread is known, missing assignment evidence blocks registered workers. The lease check runs before a tool starts. It cannot stop a command that is already running, such as the parent's own background shell. A process with access to your account can change the plugin or its state. Keep host permissions and branch protection enabled.
 
 ### Worker ownership and handoffs
 
-Each writer registers the real checkout root under a lock. A parent can lend its checkout to one worker. Its own edit tools stay blocked until T3 shows that the worker and its children stopped. Append `read-only` to the worker registration for an inspection role. An interrupted parent revokes worker recovery, saves and guarded tool use. Stop any already running processes before replacement.
+Each writer registers the real checkout root under a lock. For older assignments where the parent lent its checkout, its edit tools stay blocked until T3 shows that the worker and its children stopped. T3 supplies the role for desktop registration. An interrupted parent revokes worker recovery, saves and guarded tool use. Stop any already running processes before replacement.
 
 A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the parent thread, run `status` to retrieve pending handoffs. Save the remaining work in the parent checkpoint, confirm the previous writer stopped, then run `ack PARENT_RECORD_ID CHILD_THREAD CHILD_RECORD_ID`. The parent can now assign the checkout to a replacement. `status` also lists unfinished workers. If one died without a handoff, the same `ack` closes its record once T3 shows that it stopped.
 

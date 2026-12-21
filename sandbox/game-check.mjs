@@ -24,10 +24,10 @@ if (server) {
   assert.equal(result.game, join(game, 'checkout'))
   assert.equal(result.revoked, true)
 }
-const log = readFileSync(join(game, server ? 'checkout/game.log' : 'game.log'), 'utf8')
+const log = readFileSync(join(game, server ? 'scratch-1/game.log' : 'game.log'), 'utf8')
 for (const pattern of [/Restored /, /Build succeeded/, /Failed:\s+0,\s+Passed:\s+71/,
   /Test Run Successful/, /Using Device #0/, /Saved, reloaded and quit/]) assert.match(log, pattern)
-const frames = join(game, 'checkout', '.audit')
+const frames = join(game, server ? 'scratch-1' : 'runtime', 'game', '.audit')
 const sessions = readdirSync(frames).filter(name => /^session-\d+$/.test(name))
 assert.equal(sessions.length, 1)
 const session = join(frames, sessions[0])
@@ -46,7 +46,7 @@ const base = execFileSync(gitExe, ['-C', repo, 'rev-parse', 'HEAD'], { encoding:
 const workerId = randomUUID().replaceAll('-', '')
 const directory = join(audit, workerId)
 mkdirSync(directory)
-const a = { ...prepare({ repo, base, workerId, directory }), directory,
+const a = { ...prepare({ repo, base, workerId, directory }), role: 'tester', directory,
   tools: [], evidence: [], scratch: join(directory, 'runtime'), commitScratch: join(directory, 'commit') }
 for (const path of [a.scratch, a.commitScratch]) mkdirSync(path)
 await verifyContainment(a)

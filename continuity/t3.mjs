@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import { isDeepStrictEqual } from 'node:util'
 
 export const dbFile = join(
   process.env.T3CODE_HOME || join(homedir(), '.t3'),
@@ -69,12 +70,77 @@ export function identifyTool(input, thread = process.env.T3CODE_THREAD_ID, file)
   return { ...info, nested: child }
 }
 
+const roles = new Map([
+  ['implementation', 'implementation'], ['research', 'research'], ['design', 'design'],
+  ['review', 'auditor'], ['test', 'tester'], ['reviewer', 'auditor'],
+  ['auditor', 'auditor'], ['tester', 'tester'], ['verifier', 'verifier'],
+])
+export const verificationRole = role => /^(?:review|reviewer|audit|auditor|test|tester|verify|verifier|verification)$/i.test(role)
+export const desktopRoleAllowed = role => roles.has(role)
+
+// T3 0.1.16 prepends a sentence for named roles. A general task can supply
+// that same sentence, so authorize only the parent's actual tool input.
+function desktopRole(all, row) {
+  const request = /^node:delegated-task:command%3Amcp%3A[^%]+%3Adelegate-task%3A(.+)$/.exec(row.assignmentId)
+  if (!request) return
+  const requestId = decodeURIComponent(request[1])
+  const calls = all(
+    `SELECT i.payload_json, i.status, i.run_id, r.status AS runStatus,
+        json_extract(i.payload_json,'$.toolName') IN
+          ('t3-code-direct.delegate_task','mcp__t3-code__delegate_task','t3-code.delegate_task') AS delegation,
+        coalesce(json_extract(i.payload_json,'$.output.content'), json_extract(i.payload_json,'$.output')) AS result
+      FROM ${table}turn_items i
+      JOIN ${table}threads t ON t.thread_id=i.thread_id AND t.archived_at IS NULL AND t.deleted_at IS NULL
+      LEFT JOIN ${table}runs r ON r.thread_id=i.thread_id AND r.run_id=i.run_id
+      WHERE i.thread_id=? AND i.type='dynamic_tool'
+        AND (json_extract(i.payload_json,'$.input.clientRequestId')=? OR
+          (delegation AND (instr(result,?)>0 OR instr(result,?)>0)))
+      ORDER BY r.ordinal, i.ordinal`,
+    row.parent, requestId, JSON.stringify(row.assignmentId), JSON.stringify(row.child),
+  )
+  const first = calls[0]
+  if (!first?.delegation || first.run_id !== row.dispatchRun || !['running', 'completed'].includes(first.runStatus)) return
+  const original = JSON.parse(first.payload_json)
+  const starting = calls.length === 1 && first.status === 'running' && first.result == null
+  if ((!starting || original.startedAt != null) && !(Date.parse(original.startedAt) <= Date.parse(row.started))) return
+  for (const call of calls) {
+    if (call !== first) {
+      if (!call.runStatus) return
+      const payload = JSON.parse(call.payload_json)
+      if (payload.toolName !== original.toolName || !isDeepStrictEqual(payload.input, original.input)) return
+      if (call.result == null && ['pending', 'running', 'failed', 'interrupted'].includes(call.status)) continue
+    }
+    if (starting) continue
+    if (!['running', 'completed'].includes(call.status) || call.result == null) return
+    const result = JSON.parse(call.result)
+    if (result.taskId !== row.assignmentId || result.childThreadId !== row.child) return
+  }
+  const input = original.input
+  if (input?.clientRequestId !== requestId || input.isolation !== 'worktree' || input.target?.environmentId)
+    return
+  if (row.prompt?.split(/\r?\n/, 1)[0] !== 'Act as the ' + input.role + ' sub-agent for this task.') return
+  return roles.get(input.role)
+}
+
+export function desktopProject(thread, file = dbFile) {
+  return query(file, all => all(
+    `SELECT p.workspace_root AS root FROM ${table}threads t
+     JOIN projection_projects p ON p.project_id=t.project_id
+     WHERE t.thread_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL
+       AND p.archived_at IS NULL AND p.deleted_at IS NULL
+       AND json_extract(t.payload_json,'$.createdBy')='user'
+       AND NOT EXISTS(SELECT 1 FROM ${table}subagents WHERE child_thread_id=t.thread_id)`,
+    thread,
+  )[0]?.root)
+}
+
 export function assignment(thread, file = dbFile) {
   const unknown = thread.startsWith('thread:delegated-task:') ? { unknown: true } : null
   try {
     return query(file, (all) => {
       const [row] = all(
-        `SELECT s.subagent_id AS assignmentId, s.thread_id AS parent, s.status, s.started_at AS started,
+        `SELECT s.subagent_id AS assignmentId, s.thread_id AS parent, s.run_id AS dispatchRun,
+          s.status, s.started_at AS started,
           s.completed_at AS completed, json_extract(s.payload_json,'$.prompt') AS prompt,
           json_extract(s.payload_json,'$.title') AS title,
           t.thread_id AS child, json_extract(t.payload_json,'$.worktreePath') AS worktreePath,
@@ -104,15 +170,14 @@ export function assignment(thread, file = dbFile) {
       const match =
         lines.length === 1 && /^CONTINUITY[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)[ \t]*$/.exec(lines[0])
       const startedAt = Date.parse(row.started)
-      // T3 v0.1.16 stores the role in the generated opening sentence. It is a
-      // label only. Neither the lease nor any special verifier rights come from it.
-      const role = /^Act as the (implementation|review|test|research|design) sub-agent for this task\.\r?\n/.exec(row.prompt ?? '')?.[1]
       const desktop = row.assignmentId.startsWith('node:delegated-task:')
+      const role = desktop && desktopRole(all, row)
       return {
         assignmentId: row.assignmentId,
         ...(desktop ? {
-          automatic: true,
-          role: role === 'review' ? 'auditor' : role === 'test' ? 'tester' : role ?? 'general',
+          desktop: true,
+          dispatchRun: row.dispatchRun,
+          role,
           goal: row.title?.trim() || 'T3 delegated task',
         } : {}),
         parent: row.parent,
@@ -122,7 +187,7 @@ export function assignment(thread, file = dbFile) {
         active:
           !!row.assignmentId &&
           !!row.child &&
-          (!desktop || thread === 'thread:' + row.assignmentId.slice('node:'.length)) &&
+          (!desktop || (!!role && thread === 'thread:' + row.assignmentId.slice('node:'.length))) &&
           Number.isFinite(startedAt) &&
           row.status === 'running' &&
           !row.completed &&

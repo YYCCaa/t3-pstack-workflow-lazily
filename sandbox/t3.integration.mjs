@@ -7,9 +7,11 @@ import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { bridge } from './bridge.mjs'
 import { claudeProvider } from './claude.mjs'
+import { subscriptionProvider } from './subscription.mjs'
+import { gpt, gemini, catalog } from './catalog-fixture.mjs'
 import { toolRegistry } from './registry.mjs'
 import { mainAudit } from './audit.mjs'
-import { fixture } from './fixture.mjs'
+import { fixture, testerLayout } from './fixture.mjs'
 import { store } from '../continuity/store.mjs'
 
 const serverRoot = process.env.T3_MXC_SERVER_ROOT || resolve('../.audit/t3-0.1.16/apps/server')
@@ -20,7 +22,8 @@ test('the registry validates requests before calling the host and scopes tools t
   for (const [role, extra] of Object.entries({
     main: ['delegate_task', 'task_status', 'task_cancel'], tester: [], auditor: ['transcript'], implementation: ['commit'],
   })) {
-    const layout = role === 'main' ? mainAudit('active-record') : undefined
+    const verifier = role === 'tester' || role === 'auditor'
+    const layout = role === 'main' ? mainAudit('active-record') : verifier ? testerLayout : undefined
     const tools = toolRegistry(z, { role, layout, sessionId: 'session', call(id, request) {
       calls.push({ id, request })
       if (request.op === 'read' || request.op === 'edit') throw Error('private host details')
@@ -28,7 +31,7 @@ test('the registry validates requests before calling the host and scopes tools t
       return { exitCode: 1 }
     } })
     assert.deepEqual(tools.map(t => t.name).sort(),
-      ['shell', 'read', 'edit', 'patch', 'digest', 'checkpoint', ...extra].sort())
+      ['shell', 'read', ...(verifier ? ['artifact'] : ['edit', 'patch']), 'digest', 'checkpoint', ...extra].sort())
     const invoke = (name, args) => tools.find(t => t.name === name).invoke(args)
     assert.equal((await invoke('shell', { argv: [] })).isError, true)
     assert.equal((await invoke('read', { path: 'tracked', op: 'commit' })).isError, true)
@@ -39,7 +42,7 @@ test('the registry validates requests before calling the host and scopes tools t
     assert.equal((await invoke('shell', { argv: ['test'] })).isError, true)
     assert.deepEqual(calls.pop(), { id: 'session', request: { op: 'shell', argv: ['test'] } })
     assert.deepEqual(calls.pop(), { id: 'session', request: { op: 'read', path: 'tracked' } })
-    const edit = await invoke('edit', { path: 'private-marker', text: 'secret' })
+    const edit = await invoke(verifier ? 'artifact' : 'edit', { path: 'private-marker', text: 'secret' })
     assert.equal(edit.isError, true)
     assert.doesNotMatch(edit.content[0].text, /private|secret/)
     if (role === 'main') {
@@ -51,7 +54,7 @@ test('the registry validates requests before calling the host and scopes tools t
     } else assert.equal(edit.content[0].text, 'Operation refused. Return to the parent.')
     const failed = await invoke('checkpoint', { done: 'inspect', next: 'review' })
     assert.equal(failed.isError, true)
-    if (role === 'main') assert.match(failed.content[0].text, /Checkpoint failed.*checkpoint.*done.*next/)
+    if (layout) assert.match(failed.content[0].text, /Checkpoint failed/)
     else assert.equal(failed.content[0].text, 'Operation refused. Return to the parent.')
     calls.length = 0
   }
@@ -79,6 +82,56 @@ async function connect(server) {
     return JSON.parse(reply.result.content[0].text)
   }
 }
+
+test('each T3 catalog route exposes the registered output path and creates a verifier artifact', async t => {
+  let api
+  t.after(() => api?.close())
+  const { repo, home } = fixture(t)
+  const registry = join(home, 'registry')
+  const root = join(home, 'host')
+  mkdirSync(root)
+  store(registry, 'parent').begin({ goal: 'catalog', cwd: repo })
+  const models = { codex: gpt, antigravity: gemini, claudeAgent: catalog.map(([id]) => id) }
+  const subscription = subscriptionProvider(serverRoot)
+  const claude = await claudeProvider(serverRoot)
+  const providers = new Map(Object.entries(models).map(([driver, ids]) =>
+    [driver, { driver, factory: driver === 'claudeAgent' ? claude : subscription, verified: id => ids.includes(id) }]))
+  api = bridge({ root, registry, providers, enabled: () => true, authorize: () => true, grants: () => ({}) })
+  assert.throws(() => api.workspace('thread:delegated-task:unregistered'), /binding/)
+  for (const [driver, ids] of Object.entries(models)) for (const model of ids) {
+    const id = driver + '-' + model
+    const modelSelection = { instanceId: driver, model }
+    await api.reserve({ ...modelSelection, parentThread: 'parent', requestId: id, commandId: id,
+      goal: 'inspect', role: 'review', isolation: 'worktree' })
+    const threadId = 'thread:delegated-task:' + id
+    const cwd = api.workspace(threadId).worktreePath
+    const input = { threadId, modelSelection, providerSessionId: id, runtimePolicy: { cwd } }
+    api.adapter(input, { driver })
+    const record = store(registry, threadId).read()
+    const stamp = new Date(record.createdAt).toISOString().replaceAll(':', '-')
+    const base = 'auditor/' + record.id + '/inspect/' + stamp + '/'
+    const args = { name: 'route.txt', text: id }
+    if (driver === 'claudeAgent') {
+      const options = api.claude({ ...input, options: { cwd, model } })
+      assert.equal(options.model, model)
+      const call = await connect(options.mcpServers.sandbox.instance)
+      assert.deepEqual(await call('artifact', args), { path: base + args.name })
+    } else {
+      let step = 0
+      const answer = await api.turn({ ...input, cwd, driver, prompt: 'verify', signal: AbortSignal.timeout(30000),
+        generate(prompt) {
+          assert.ok(prompt.includes(base))
+          if (!step++) return { kind: 'tool', text: '', name: 'artifact', arguments: JSON.stringify(args) }
+          assert.ok(prompt.includes(base + args.name))
+          return { kind: 'final', text: id, name: '', arguments: '' }
+        },
+      })
+      assert.equal(answer, id)
+    }
+    assert.equal(readFileSync(join(repo, base, args.name), 'utf8'), id)
+    await api.cancel(threadId)
+  }
+})
 
 test('T3 Claude SDK routes only enrolled tools into an admitted MXC assignment', {timeout:60000}, async t => {
   let api
@@ -140,17 +193,22 @@ test('T3 Claude SDK routes only enrolled tools into an admitted MXC assignment',
     assert.equal(res.exitCode, 0, res.stderr)
     return res.stdout
   }
-  await run('edit', { path: 'tracked', text: 'inside' })
-  await run('patch', { path: 'tracked', before: 'inside', after: 'verified' })
-  assert.equal(await run('read', { path: 'tracked' }), 'verified')
-  await assert.rejects(call('edit', { path: join(repo, 'tracked'), text: 'bad' }), /Expected a checkout file/)
-  await assert.rejects(call('patch', { path: join(repo, 'tracked'), before: 'original', after: 'bad' }), /Expected a checkout file/)
+  assert.ok(options.allowedTools.includes('mcp__sandbox__artifact'))
+  const artifact = { name: 'check.txt', text: 'verified' }
+  const { path } = await call('artifact', artifact)
+  assert.ok(path.startsWith('tester/' + store(registry, threadId).read().id + '/inspect/'))
+  await assert.rejects(call('artifact', { ...artifact, text: 'overwrite' }))
+  assert.equal(readFileSync(join(repo, path), 'utf8'), 'verified')
+  assert.equal(await run('read', { path: 'tracked' }), 'original')
+  await assert.rejects(call('edit', { path: 'tracked', text: 'bad' }))
+  await assert.rejects(call('patch', { path: 'tracked', before: 'original', after: 'bad' }))
   await assert.rejects(call('shell', { argv: [process.execPath,'-e',
     'require("fs").writeFileSync(process.argv[1],"bad")',join(repo, 'tracked')] }), /EPERM/)
   assert.equal(readFileSync(join(repo,'tracked'), 'utf8'), 'original')
   await assert.rejects(call('Bash', { command: 'whoami' }))
   verified = false
   assert.throws(() => api.guard(threadId, 'ps')(threadId))
+  await assert.rejects(call('artifact', { name: 'late', text: 'bad' }))
   await assert.rejects(call('read', { path: 'tracked' }))
   enabled = false
   await assert.rejects(call('read', { path: 'tracked' }))

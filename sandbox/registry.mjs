@@ -48,11 +48,19 @@ export function toolRegistry(z, { role, layout, sessionId, instanceId, model, ca
     tools.push({ name, description, inputSchema, invoke })
   }
   const path = z.string().min(1)
-  const hint = role === 'main' ? ' ' + layout.hint : ''
+  const verifier = ['auditor', 'reviewer', 'tester'].includes(role)
+  const hint = verifier ? ' The checkout and Git are read-only. Use artifact to create evidence.'
+    : role === 'main' ? ' ' + layout.hint : ''
   add('shell', 'Run one executable with an argument list in the private checkout.' + hint, { argv: z.array(z.string()).min(1) })
   add('read', 'Read a checkout file.', { path })
-  add('edit', 'Write a checkout file.' + hint, { path, text: z.string() })
-  add('patch', 'Replace a unique literal match.' + hint, { path, before: z.string().min(1), after: z.string() })
+  if (verifier) {
+    add('artifact', 'Create a new UTF-8 file in the original project under ' + layout.artifactBase +
+      ' Use a new filename of 1-96 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit.' +
+      ' Existing files cannot be changed. Returns the project-relative path.', { name: path, text: z.string() })
+  } else {
+    add('edit', 'Write a checkout file.' + hint, { path, text: z.string() })
+    add('patch', 'Replace a unique literal match.' + hint, { path, before: z.string().min(1), after: z.string() })
+  }
   add('digest', 'Compute a file SHA-256.', { path })
   add('checkpoint', 'Record progress at a milestone.' + (layout ? ' ' + layout.checkpoint : ''),
     { done: z.string(), next: z.string() })

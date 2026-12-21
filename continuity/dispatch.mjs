@@ -73,11 +73,12 @@ export function prepareDispatch(dir) {
     )
   write(shared, common.trimEnd() + '\n')
 
-  // "This file" in the upstream brief means SKILL.md, even after extraction.
-  const brief = 'Start each brief with ' + original.match(kickoff)[1]
+  const brief = 'Start each desktop brief with the standalone worker command from Task continuity. ' +
+    'Then tell the worker to read `<plugin root>/skills/poteto-mode/worker.md` in its own host plugin.'
   const rules = original
     .slice(subagents, reply)
     .replace('**Dispatch on T3.** ', () => '### Dispatch on T3\n\n' + brief + '\n\n')
+    .replace('the worker.md pointer still comes first', 'registration comes first, then the worker.md pointer')
     .replaceAll("this file's absolute path", 'the absolute path to `skills/poteto-mode/SKILL.md`')
   write(dispatch, template('main.md') + '\n\n' + rules + original.slice(models))
 

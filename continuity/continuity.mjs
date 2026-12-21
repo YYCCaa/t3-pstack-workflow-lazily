@@ -1,19 +1,35 @@
-import { readFileSync, existsSync, readdirSync, statSync, realpathSync, lstatSync } from 'node:fs'
+import {
+  closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync,
+  readdirSync, realpathSync, statSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { execFileSync } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { sameCheckout, store, within } from './store.mjs'
-import { assignment, dbFile, identify, stopped } from './t3.mjs'
+import { assignment, dbFile, desktopProject, identify, stopped, verificationRole } from './t3.mjs'
 import { nativeFraction } from './usage.mjs'
 
 const home = homedir()
 const root = join(home, '.local', 'state', 't3-pstack', 'continuity')
-export const session = (thread) => store(root, thread, (id, parent) => stopped(id, dbFile, parent))
+export function session(thread, dir = root, file = dbFile) {
+  return store(dir, thread, (id, parent) => stopped(id, file, parent), record => {
+    const a = assigned(record.thread, dir, file)
+    return a?.plain && !a.stale && a.assignmentId === record.assignmentId &&
+      a.parent === record.parentThread && a.task.id === record.parentId
+  })
+}
+
+export const desktopEnabled = existsSync(join(root, 'desktop-workers'))
+
 const sheet = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 't3-pstack', 'models.md')
 const skill = fileURLToPath(new URL('../skills/poteto-mode/SKILL.md', import.meta.url))
 const dispatch = fileURLToPath(new URL('../skills/poteto-mode/dispatch.md', import.meta.url))
 const worker = fileURLToPath(new URL('../skills/poteto-mode/worker.md', import.meta.url))
+export const guides = new Map([
+  ['worker', worker], ['skill', skill],
+  ['agent', fileURLToPath(new URL('../agents/poteto-agent.md', import.meta.url))],
+])
 const instructions = (r) => (r.kind === 'worker' ? worker : `${skill} and ${dispatch}`)
 
 const hasRecords = (dir) => existsSync(dir) && readdirSync(dir).some((name) => name.endsWith('.json'))
@@ -21,11 +37,17 @@ const hasRecords = (dir) => existsSync(dir) && readdirSync(dir).some((name) => n
 export function assigned(thread, dir = root, file = dbFile) {
   const a = assignment(thread, file)
   if (!a || a.takeover) return a
-  if (a.unknown) return hasRecords(dir) ? a : null
+  if (a.unknown) return desktopEnabled || hasRecords(dir) ? a : null
   const parent = store(dir, a.parent).read()
   const task = parent?.kind === 'main' ? parent : null
-  if (a.automatic && task && !(a.startedAt < task.createdAt)) {
-    return { ...a, task, stale: !a.active || !a.worktreePath || !!task.sandbox }
+  if (a.desktop && parent) {
+    return { ...a, task, stale: !task || !a.active || !a.worktreePath || !!task.sandbox ||
+      a.startedAt < task.createdAt }
+  }
+  if (desktopEnabled && a.desktop) {
+    const cwd = a.active && a.worktreePath && desktopProject(a.parent, file)
+    if (!cwd || !isAbsolute(cwd) || !a.dispatchRun) return { ...a, stale: true }
+    return { ...a, plain: true, task: { id: a.dispatchRun, cwd, models: '' } }
   }
   if (!a.brief && (!task || a.startedAt < task.createdAt)) return null
   const stale = !a.active || !task || a.startedAt < task.createdAt || a.brief?.id !== task.id
@@ -33,10 +55,12 @@ export function assigned(thread, dir = root, file = dbFile) {
 }
 
 export function matchesAssignment(a, worker) {
-  if (a?.automatic) {
-    return !!a.task && !a.stale && !!a.worktreePath && worker.parentThread === a.parent &&
+  if (a?.desktop) {
+    return !!a.task && !a.stale && !!a.worktreePath && !!a.plain === !!worker.plain &&
+      worker.parentThread === a.parent &&
       worker.parentId === a.task.id && worker.assignmentId === a.assignmentId &&
-      worker.role === a.role && !worker.readOnly && sameCheckout(worker.cwd, resolve(a.worktreePath))
+      worker.role === a.role && worker.readOnly === verificationRole(a.role) &&
+      sameCheckout(worker.cwd, resolve(a.worktreePath))
   }
   if (!a?.task || a.stale || !a.brief) return false
   if (
@@ -65,9 +89,10 @@ function gitDirectories(cwd) {
   return paths.map(path => realpathSync.native(path))
 }
 
-function linkedCheckout(delegation) {
+export function linkedCheckout(delegation) {
   const path = delegation.worktreePath
   if (!path || !isAbsolute(path)) throw Error('Poteto requires isolation: "worktree" on delegate_task')
+  if (delegation.stale || !delegation.task) throw Error('Inactive or unverified T3 worker assignment')
   const cwd = realpathSync.native(path)
   const parent = realpathSync.native(delegation.task.cwd)
   const pointer = join(cwd, '.git')
@@ -80,23 +105,6 @@ function linkedCheckout(delegation) {
       !sameCheckout(realpathSync.native(resolve(admin, readFileSync(join(admin, 'gitdir'), 'utf8').trim())), pointer))
     throw Error('Wrong repository or Git worktree binding')
   return cwd
-}
-
-// Session hooks may precede the first projected run. PreToolUse repeats this
-// check synchronously, before even a read can pass the guard.
-export function registerDesktopWorker(s, a) {
-  if (!a?.automatic || !a.task) return
-  if (!a.worktreePath) throw Error('Poteto requires isolation: "worktree" on delegate_task')
-  if (a.stale) throw Error('Inactive T3 worker assignment')
-  const cwd = linkedCheckout(a)
-  const current = s.read()
-  if (current) {
-    if (current.sandbox || !matchesAssignment(a, current) || !s.canWrite(current))
-      throw Error('Worker revoked or awaiting acknowledgement')
-    return
-  }
-  s.begin({ kind: 'worker', assignmentId: a.assignmentId, parentThread: a.parent,
-    parentId: a.task.id, models: a.task.models, role: a.role, goal: a.goal, cwd })
 }
 
 function checkoutRoot(cwd) {
@@ -147,6 +155,7 @@ export function lifecycle(s, event, input, info) {
     s.finish(r.id)
     return ''
   }
+  if (r.plain) return ''
   if (!s.live(r)) return ''
   if (event === 'Stop') {
     if (info.pending === false) s.finish(r.id, true)
@@ -187,10 +196,6 @@ export function hook(provider, input, approve) {
   )
     approve?.(session(info.thread), input.prompt ?? input.lastUserInput)
   const s = info.thread && session(info.thread)
-  if (s && !s.read() && ['SessionStart', 'UserPromptSubmit', 'PreInvocation'].includes(event)) {
-    const a = assigned(info.thread)
-    if (a?.automatic && !a.stale) registerDesktopWorker(s, a)
-  }
   const task = s && s.read()
   if (task?.kind === 'worker' && assignment(info.thread)?.takeover)
     return provider === 'antigravity' ? {} : undefined
@@ -211,7 +216,7 @@ const plain = (...fields) => fields.map((value) => (value ?? '').trim().replace(
 export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile) {
   if (!thread) throw Error('No T3 thread ID. Use --thread with your current T3 parentThreadId.')
   const [action, id, ...values] = args
-  const s = store(dir, thread, (id, parent) => stopped(id, file, parent))
+  const s = session(thread, dir, file)
   if (action === 'status') {
     const active = s.read()
     if (!active) return { thread, active }
@@ -233,7 +238,18 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
     const [sourceId, role, goal, checkout, access] = values
     if (worker && access !== undefined && access !== 'read-only') throw Error('Invalid worker access')
     const delegation = assigned(thread, dir, file)
-    if (worker && delegation?.automatic) throw Error('T3 worker registration is automatic. Use status.')
+    if (worker && delegation?.desktop) {
+      if (args.length !== 1) throw Error('Run worker without arguments for the assigned T3 worktree')
+      const cwd = linkedCheckout(delegation)
+      if (!sameCheckout(realpathSync.native(process.cwd()), cwd))
+        throw Error('Run worker from the assigned worktree root')
+      const active = s.begin({
+        kind: 'worker', plain: delegation.plain, assignmentId: delegation.assignmentId, parentThread: delegation.parent,
+        parentId: delegation.task.id, models: delegation.task.models, role: delegation.role,
+        readOnly: verificationRole(delegation.role), goal: delegation.goal, cwd,
+      })
+      return { thread, active }
+    }
     if (!worker && delegation && !delegation.takeover)
       throw Error('Use worker, not begin, in a delegated task')
     const parent = delegation?.task
@@ -250,7 +266,7 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
           parentThread: id,
           parentId: sourceId,
           assignmentId: delegation?.assignmentId,
-          readOnly: access === 'read-only',
+          readOnly: verificationRole(role) || access === 'read-only',
         }
       : {}
     if (worker && (id === thread || !matchesAssignment(delegation, { ...binding, role, cwd: rootPath })))
@@ -298,6 +314,125 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
   return { saved: id }
 }
 
+export function artifactInput([name, text, ...extra]) {
+  if (extra.length || !/^[a-z0-9][a-z0-9_-]{0,63}\.[a-z0-9]{1,10}$/i.test(name) ||
+      /^(?:con|prn|aux|nul|com\d|lpt\d)\./i.test(name) ||
+      !text?.trim() || Buffer.byteLength(text) > 4096 ||
+      /[\x00-\x1f"'$`!%;&|<>^\u2018-\u201f]/.test(text)) return
+  return { name, text }
+}
+
+export function verificationInput([exe, command, ...args]) {
+  if (!command || args.length > 64 || !args.every(value => /^[a-zA-Z0-9_./=+, -]{1,256}$/.test(value))) return false
+  if (exe === 'node') return command === '--test' && args.every(path => !path.startsWith('-') && readInput([path]))
+  return exe === 'git' && ['diff', 'status', 'log', 'show', 'rev-parse', 'ls-files'].includes(command)
+}
+
+function verificationRuntime(action) {
+  const local = process.env.LOCALAPPDATA
+  const unavailable = Error('Install the Windows Worker Sandbox runtime for verification')
+  if (!local || !isAbsolute(local) || local.startsWith('\\\\')) throw unavailable
+  const install = join(local, 'Programs/T3WorkerSandbox')
+  function installed(path) {
+    if (!existsSync(path) || !lstatSync(path).isFile() || !sameCheckout(realpathSync.native(path), path))
+      throw unavailable
+    return path
+  }
+  const marker = installed(join(install, 'ops/pstack-release.txt'))
+  const id = readFileSync(marker, 'utf8').trim()
+  if (!/^[0-9a-f]{16}$/.test(id)) throw unavailable
+  const root = join(install, 'releases/pstack-' + id)
+  return {
+    node: installed(join(root, 'bin/node.exe')),
+    module: installed(join(root, action === 'verify' ? 'sandbox/desktop.mjs' : 'sandbox/artifacts.mjs')),
+  }
+}
+
+function desktopVerifier(thread) {
+  if (!thread) throw Error('Missing T3 thread ID')
+  const s = session(thread)
+  const record = s.read()
+  const a = assigned(thread)
+  if (!a?.desktop || record?.kind !== 'worker' || record.sandbox || record.thread !== thread ||
+      !record.readOnly || record.reason === 'handoff' ||
+      record.goal !== a.goal || !s.live(record) || !matchesAssignment(a, record))
+    throw Error('Active desktop review or test registration required')
+  if (!sameCheckout(realpathSync.native(process.cwd()), linkedCheckout(a)))
+    throw Error('Run from the assigned worktree root')
+  return { record, project: a.task.cwd }
+}
+
+export function readInput([path, ...extra]) {
+  if (!path || extra.length) return
+  const parts = path.split(/[\\/]/)
+  if (parts.some(part => !/^[\p{L}\p{N}_. @+-]+$/u.test(part) || /^[ ]|[ .]$/.test(part) ||
+      /^\.git$/i.test(part) || /^(?:con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]) *(?:\.|$)/i.test(part))) return
+  return parts
+}
+
+function desktopRead(thread, action, values) {
+  const { record } = desktopVerifier(thread)
+  if (action === 'guide') {
+    if (values.length !== 1 || !guides.has(values[0])) throw Error('Expected guide worker, agent or skill')
+    return process.stdout.write(readFileSync(guides.get(values[0])))
+  }
+  const parts = readInput(values)
+  if (!parts) throw Error('Expected one checkout-relative file path')
+  const invalid = Error('Expected a regular file without links in the assigned checkout')
+  let path = record.cwd
+  let entry
+  for (const part of parts) {
+    path = join(path, part)
+    entry = lstatSync(path, { bigint: true })
+    if (entry.isSymbolicLink() || !sameCheckout(realpathSync.native(path), path)) throw invalid
+  }
+  if (!entry.isFile() || entry.nlink !== 1n) throw invalid
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const file = fstatSync(fd, { bigint: true })
+    if (file.dev !== entry.dev || file.ino !== entry.ino || file.nlink !== 1n || !file.isFile()) throw invalid
+    process.stdout.write(readFileSync(fd))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function desktopVerification(thread, action, values) {
+  const input = action === 'artifact' ? artifactInput(values) : verificationInput(values)
+  if (!input) throw Error(action === 'artifact' ? 'Expected artifact NAME.EXT "short literal text" in a T3 worker' :
+    'Expected verify git diff or verify node --test with literal arguments')
+  const { record, project } = desktopVerifier(thread)
+
+  const runtime = verificationRuntime(action)
+  if (!sameCheckout(process.execPath, runtime.node)) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^NODE_/i.test(key)))
+    const child = spawnSync(runtime.node, [fileURLToPath(import.meta.url), '--thread', thread, action, ...values],
+      { env, stdio: 'inherit', windowsHide: true })
+    if (child.error) throw child.error
+    process.exitCode = child.status ?? 1
+    return
+  }
+  if (action === 'verify') {
+    const { verify } = await import(pathToFileURL(runtime.module))
+    const [cwd, commonDir, gitDir] = gitDirectories(record.cwd)
+    const result = await verify({ cwd, commonDir, gitDir }, values)
+    process.stdout.write(result.stdout)
+    process.stderr.write(result.stderr)
+    process.exitCode = result.exitCode
+    return
+  }
+  const { openDesktopArtifacts } = await import(pathToFileURL(runtime.module))
+  const { id, goal, createdAt } = record
+  const role = record.role === 'verifier' ? 'auditor' : record.role
+  const output = await openDesktopArtifacts(realpathSync.native(project), { role, id, goal, createdAt })
+  try {
+    const { path } = await output.add(input)
+    console.log(JSON.stringify({ path }))
+  } finally {
+    output.release()
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2)
   if (args[0] === 'hook') {
@@ -315,7 +450,11 @@ async function main() {
     }
     return
   }
-  const thread = args[0] === '--thread' ? args.splice(0, 2)[1] : process.env.T3CODE_THREAD_ID
+  const current = process.env.T3CODE_THREAD_ID
+  const thread = args[0] === '--thread' ? args.splice(0, 2)[1] : current
+  if (current && thread !== current) throw Error('Mismatched T3 thread')
+  if (args[0] === 'read' || args[0] === 'guide') return desktopRead(thread, args[0], args.slice(1))
+  if (args[0] === 'artifact' || args[0] === 'verify') return desktopVerification(thread, args[0], args.slice(1))
   if (args[0] === 'attest') {
     const s = session(thread)
     const { attest } = await import('./guard.mjs')

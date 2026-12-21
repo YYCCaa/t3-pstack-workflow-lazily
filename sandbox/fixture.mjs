@@ -5,6 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { gitExe, prepare } from './worktree.mjs'
 
+export const testerLayout = { artifactBase: 'tester/f6b850d2-7809-4f53-a749-273458ce8751/inspect/2026-12-21T00-00-00.000Z/' }
+
 export function fixture(t) {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), 't3 sandbox-'))
   t.after(() => rmSync(home, { force: true, recursive: true, maxRetries: 5 }))
@@ -25,7 +27,7 @@ export function fixture(t) {
     const scratch = join(directory, 'runtime')
     const commitScratch = join(directory, 'commit')
     for (const dir of [scratch, commitScratch]) mkdirSync(dir)
-    return { ...tree, directory, scratch, commitScratch, tools: [], evidence: [] }
+    return { ...tree, role: 'implementation', directory, scratch, commitScratch, tools: [], evidence: [] }
   }
   return { repo, base, home, git, worker }
 }

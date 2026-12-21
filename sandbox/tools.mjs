@@ -74,16 +74,18 @@ export async function verifyContainment(a, signal) {
     return
   }
   for (const path of [a.cwd, a.scratch, a.commitScratch, ...a.evidence]) verifyFiles(path)
-  const marker = '.t3-probe-' + randomUUID()
-  const canary = join(a.directory, marker)
-  writeFileSync(canary, marker, { flag: 'wx' })
+  const verifier = a.role !== 'implementation'
+  const name = '.t3-probe-' + randomUUID()
+  const marker = join(verifier ? a.scratch : a.cwd, name)
+  const canary = join(a.directory, name)
+  writeFileSync(canary, name, { flag: 'wx' })
   const result = await execute(a, {
     op: 'probe', marker, canary,
     readonly: [join(a.cwd, '.git'), join(a.commonDir, 'config'), join(a.gitDir, 'HEAD')],
-    protectedDirs: [a.refDir, a.logDir, join(a.commonDir, 'objects'), a.commitScratch],
+    protectedDirs: [a.refDir, a.logDir, join(a.commonDir, 'objects'), a.commitScratch, ...(verifier ? [a.cwd] : [])],
   }, signal)
-  if (result.exitCode || result.stdout !== 'contained' || readFileSync(canary, 'utf8') !== marker ||
-      existsSync(join(a.cwd, marker))) throw Error('Containment probe failed: ' + result.stderr)
+  if (result.exitCode || result.stdout !== 'contained' || readFileSync(canary, 'utf8') !== name ||
+      existsSync(marker)) throw Error('Containment probe failed: ' + result.stderr)
 }
 
 function accessFailure(stderr) {
@@ -92,6 +94,8 @@ function accessFailure(stderr) {
 }
 
 export async function tool(a, request, signal) {
+  if (a.role !== 'main' && a.role !== 'implementation' && ['edit', 'patch'].includes(request.op))
+    throw Error('Unavailable tool')
   if (!['shell', 'read', 'edit', 'patch', 'digest'].includes(request.op)) throw Error('Unavailable tool')
   const mainWrite = a.role === 'main' && ['edit', 'patch', 'shell'].includes(request.op)
   function denied(reason, result = { exitCode: 1 }) {

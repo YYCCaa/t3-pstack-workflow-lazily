@@ -41,7 +41,7 @@ for (const source of originals()) {
     assert.match(shared, /\[dispatch\.md\]\(dispatch\.md\)/)
     assert.match(agent, /SKILL\.md` in full/)
     assert.match(worker, /handoff ID/)
-    assert.match(worker, /registers your assigned linked worktree automatically/)
+    assert.match(worker, /first run .* worker` alone with no extra arguments/)
     assert.doesNotMatch(worker, /PARENT_RECORD_ID|CONTINUITY /)
     for (const doc of [shared, worker, agent]) assert.match(doc, /Skip `dispatch\.md` unless/)
     const leaf = [shared, worker, agent].join('\n')
@@ -50,7 +50,7 @@ for (const source of originals()) {
       'ack PARENT_RECORD_ID',
       'clientRequestId',
       'isolation: "worktree"',
-      'The T3 hooks register the worker automatically',
+      'as the first tool call',
       '## Models',
       '## Subagents',
     ]) {

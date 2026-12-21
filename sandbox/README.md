@@ -4,7 +4,7 @@ This opt-in source integration for T3 v0.1.16 uses your existing T3 subscription
 
 ## Use the Windows deployment
 
-The installed T3 Code desktop and the protected backend both use version 0.1.16. On the ordinary desktop connection, [Poteto provider hooks](../continuity/README.md#registration) automatically register local worktree delegations from an active Poteto parent. This path provides checkout leases and checkpoint tracking. For MXC process isolation and host-controlled commits, select **Windows Worker Sandbox**. It runs on loopback port 37731 with a separate database in `%USERPROFILE%\.t3-mxc`.
+The [Windows installer](../installer/README.md) targets T3 Code 0.1.16. Ordinary desktop projects use the bundled MXC runtime directly for [Git inspection and Node tests](../continuity/README.md#desktop-checks) and create-only reports. They need no pairing. Each local T3 worker must [register its assigned worktree](../continuity/README.md#registration) for checkout leases and checkpoint tracking. For automatic host registration, isolation of arbitrary shell commands and host-controlled commits, select **Windows Worker Sandbox**. It runs on loopback port 37731 with a separate database in `%USERPROFILE%\.t3-mxc`.
 
 After pairing once, sign in to Windows and open T3 Code normally. The **T3 Worker Sandbox** scheduled task starts the protected backend for the signed-in user. T3 reconnects with the saved pairing, even if you open the desktop first. A reboot alone does not require another token. If a credential expires or is revoked, use the pairing shortcut.
 
@@ -20,7 +20,7 @@ Open a fresh local thread in the registered project and choose a model in T3. Th
 
 In this profile an unlisted assignment gets an isolated worktree with no commit paths, extra executables or evidence. A host grant can add exact paths, programs and evidence for a role and base. Publishing still needs approval for the precise tree. The standalone opt-in preload without the marker still requires explicit grants.
 
-The deployment reuses the desktop's Antigravity instance through a directory junction under `userdata/providers/antigravity`. Sign-in, sign-out and changes to that provider profile affect both environments. Never recursively clean through the junction. Codex and Claude Agent use the existing Windows user's sign-ins. The app package and installed plugin files are unchanged.
+The deployment reuses the desktop's Antigravity instance through a directory junction under `userdata/providers/antigravity`. Sign-in, sign-out and changes to that provider profile affect both environments. Never recursively clean through the junction. Codex and Claude Agent use the existing Windows user's sign-ins. Setup updates the provider plugins and leaves the T3 desktop application intact.
 
 Use PowerShell 7.5 or newer to check the service and the current catalog.
 
@@ -102,11 +102,11 @@ Leave the checkout and journal intact after an unexpected tip or an interrupted 
 
 The main session's `delegate_task` requires `task`, `clientRequestId`, and one of these roles. Use the policy name in `assignments`.
 
-| `delegate_task` role | Policy role | Extra tool |
+| `delegate_task` role | Policy role | Extra tools |
 | --- | --- | --- |
-| `implementation` | `implementation` | `commit` |
-| `review` | `auditor` | `transcript` |
-| `test` | `tester` | None |
+| `implementation` | `implementation` | `edit`, `patch`, `commit` |
+| `review` | `auditor` | `artifact`, `transcript` |
+| `test` | `tester` | `artifact` |
 
 All three roles work with each driver. Choose the provider and model in one of three ways.
 
@@ -127,6 +127,26 @@ For example, use this target if the selected Antigravity instance offers this mo
 Use the option IDs and values T3 offers for that model. Codex supports `reasoningEffort`, `serviceTier`, and the standard `cyberAccessProgram` setting. Antigravity uses its thinking level. Claude Agent supports model-specific settings such as `effort`, `fastMode`, and `contextWindow`.
 
 The host refuses a request that sets both `model` and `target`, or that names an unenrolled instance or model. It does not fall back to another provider.
+
+### Save verification artifacts
+
+The host registers each worker and checks its lease and MXC policy before exposing tools. It checks the assignment and running child binding on every tool call. A missing registration, a changed role or checkout, or a stale generation stops access.
+
+All workers have `shell`, `read`, `digest`, and `checkpoint`. For reviewers, auditors, and testers, MXC mounts the checkout, Git metadata, and approved evidence read-only. Use the private runtime for temporary build files. Shell commands and their child processes receive no writable project directory.
+
+Use `artifact` to create a UTF-8 file. Claude Agent calls it `mcp__sandbox__artifact`. The tool description gives the assigned directory under the original project, even for nested delegations. Pass only a filename and the text.
+
+```json
+{ "name": "results.md", "text": "The regression test passed.\n" }
+```
+
+The result contains the project-relative `path`. For example, an audit can return `auditor/922b5daf-d661-4fa4-bda1-9ae36f668416/check-parser/2026-12-21T09-30-00.000Z/results.md`. The host builds the directory from the canonical role, worker record UUID, a short summary of the task, and the UTC registration time. The `reviewer` alias maps to `auditor`. A replacement gets a new UUID even when it reuses a checkout.
+
+Choose a new name of up to 96 ASCII letters, digits, dots, underscores, or hyphens. Start with a letter or digit. Windows device names and trailing dots are invalid. To correct a report, use another filename. The fixed MXC writer creates one file exclusively and checks its contents. Concurrent calls can add different files. Only one call can claim a given name.
+
+The host pins each directory and rejects reparse points. Protected registration requires a fresh UUID directory. The desktop helper can reopen a previously verified worker's path across calls. Its caller must verify the live registration and original project root each time. Keep the runtime and registry outside the project. Protect both from local processes outside MXC.
+
+Artifact directories can appear as untracked files in the original project. Add local Git exclusions for `/auditor/` and `/tester/` if those directories are reserved for evidence. Avoid secrets in task summaries and reports.
 
 ## Main sessions
 
@@ -266,7 +286,7 @@ Each server test checks the full delegation.
 1. The parent writes `.audit/poteto/<record-id>/plan.md`. MXC blocks its attempt to edit a tracked file and its shell write to `.git/HEAD`.
 2. The host sends the parent's `delegate_task`, `task_status`, and `task_cancel` requests over loopback HTTP to T3's MCP server. The sandboxed tools have no loopback access.
 3. The MCP target, delegation result, and T3 subagent projection identify the selected worker. Both thread projections and provider sessions match their respective drivers and models. The active Poteto record and worker tools match the requested role. Only Claude tools use the `mcp__sandbox__` prefix.
-4. The child can edit, patch, and write through the shell in its separate worktree. MXC denies each operation against the parent checkout.
+4. An implementation child can edit, patch, and write through the shell in its separate worktree. A verifier creates an artifact and fails to replace it. MXC blocks its shell writes to both checkouts.
 5. Status identifies the working child, its provider, and its model. Cancellation returns `cancel_requested` for the same task.
 6. The parent's final answer reaches the T3 projection. The host has revoked the child's access and released the worker record. The test reads both project checkpoints again and includes them in `verification.json`.
 
@@ -275,6 +295,8 @@ Each temporary home's `verification.json` records the parent and child drivers, 
 ## Run the game workflow
 
 This game fixture exercises Claude Agent only.
+
+The tester copies the read-only worktree into its private runtime before the build. Build products, saves, and frame captures stay in that copy.
 
 The design names the Godot launcher. This fixture targets the matching AiFactoryGame solution, its scene test and its 1440 by 810 input coordinates. Use a fresh, private output directory outside the game source. Supply the absolute path of the Godot .NET console executable as `$engine`. The host needs .NET 10 and a trusted, populated local NuGet cache. The runner copies cached packages into an offline feed and compares them with their local SHA-512 files. Use a dedicated cache without unrelated private packages.
 
@@ -292,7 +314,9 @@ node server-test.mjs $env:T3_MXC_SERVER_ROOT $claude tester $output $engine
 & $node game-check.mjs $testHome --server
 ```
 
-## What the fixtures verify
+## Earlier fixture results
+
+These results predate create-only artifacts. For the current policy, run the local tests above. The catalog fixture exercises the shared tool bindings with scripted requests and checks the files that MXC creates.
 
 The earlier local relay run passed all nine default provider and role pairs. The ignored `.audit/poteto/2faada07-c646-4d48-b812-854832ba28f3/evidence/matrix.json` holds those results.
 
@@ -303,7 +327,7 @@ The offline tests cannot verify a subscription's current model access or package
 | Gate | Local evidence | Limits and follow-up checks |
 | --- | --- | --- |
 | Registration and startup | For each provider, an enrolled parent delegated, checked, and cancelled one implementation, auditor, and tester task over T3 MCP HTTP. Host tests cover all three workers together, duplicates, interrupted registration, failed startup, and pending cancellation. | Verify live account startup, session restart, and revocation in the packaged app. |
-| Provider tools | Each installed CLI completed its turns with the expected tools for each role. The parent wrote its plan. Child edits, patches, and shell writes succeeded in the worktree. The parent's tracked file and Git HEAD stayed intact. | Verify the installed configuration and provider-side writes outside the generated test environment. Repeat the suites after a CLI update. |
+| Provider tools | Each installed CLI completed its turns with the expected tools for each role. The parent wrote its plan. The parent's tracked file and Git HEAD stayed intact. | Verify the installed configuration and provider-side writes outside the generated test environment. Repeat the suites after a CLI update. |
 | Model requests | The subscription tests check instance and model selection, options, CLI arguments, tool validation, and cancellation. All 31 signed-in routes replied with default options. | The live checks do not exhaust option combinations or test model-driven delegation. Repeat after catalog or entitlement changes. |
 | Filesystem | Tests cover nested processes, the Git pointer, hard links, junctions, named streams, open-file replacement, loopback, and private caches. | Validate every approved installation and evidence path. A host-created hard link can defeat path isolation, so protect the checkout from concurrent outside writers. |
 | Git | Tests cover concurrent MXC commits, exact paths, private indexes, and an unchanged parent. They interrupt publication on both sides of the ref update. Cancellation after publication reconciles the index before a dirty handoff. | An unexplained tip or loss of the active host requires operator reconciliation. Repository-specific validation and signatures require separate verification. |

@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import { t3Fixture } from '../continuity/t3-fixture.mjs'
+
+const exe = process.argv[2] || process.env.T3_PSTACK_SETUP
+const json = path => JSON.parse(readFileSync(path, 'utf8'))
+
+function install(home, env, bundled) {
+  writeFileSync(join(home, 'isolated-test'), '')
+  mkdirSync(env.LOCALAPPDATA, { recursive: true })
+  mkdirSync(env.APPDATA, { recursive: true })
+  const setup = spawnSync(resolve(exe), ['--isolated'], {
+    cwd: home, env, windowsHide: true, timeout: 240000, encoding: 'utf8',
+  })
+  if (setup.error) throw setup.error
+  assert.equal(setup.status, 0, setup.stdout + setup.stderr)
+  assert.match(setup.stdout, /Setup complete/)
+  assert.match(setup.stdout, /no pairing/)
+  assert.equal(existsSync(join(home, '.t3-mxc/worker-service.json')), false)
+  const root = join(env.LOCALAPPDATA, 'Programs/T3WorkerSandbox')
+  const release = readFileSync(join(root, 'ops/pstack-release.txt'), 'utf8').trim()
+  const dir = join(root, 'releases/pstack-' + release)
+  const { version } = json(join(dir, 'plugin/.codex-plugin/plugin.json'))
+  const profile = createHash('sha256').update('antigravity').digest('hex')
+  return {
+    node: bundled ? join(dir, 'bin/node.exe') : process.execPath,
+    codex: join(home, '.codex/plugins/cache/t3-pstack/t3-pstack', version),
+    claude: join(home, '.local/share/t3-pstack/plugin'),
+    antigravity: join(home, '.t3/userdata/providers/antigravity', profile, 'config/plugins/t3-pstack'),
+  }
+}
+
+function worker(provider, plugins, thread, cwd, env) {
+  const { node } = plugins
+  const plugin = plugins[provider]
+  const executable = node === process.execPath ? 'node' : '"' + node.replaceAll('\\', '/') + '"'
+  const ag = provider === 'antigravity'
+  const manifest = { codex: 'hooks/codex-hooks.json', claude: 'hooks/hooks.json', antigravity: 'hooks.json' }
+  const hooks = json(join(plugin, manifest[provider]))[ag ? 't3-pstack' : 'hooks']
+  const pre = hooks.PreToolUse.flatMap(group => group.hooks).filter(h => h.command.includes('pretool.mjs'))
+  assert.equal(pre.length, 1)
+  const script = ag ? './hooks/pretool.mjs' : '"${CLAUDE_PLUGIN_ROOT}/hooks/pretool.mjs"'
+  assert.equal(provider === 'codex' ? pre[0].commandWindows : pre[0].command,
+    executable + ' --no-warnings ' + script + ' ' + provider)
+  const cli = join(plugin, 'hooks/continuity.mjs')
+  const native = 'native:' + thread
+  function hook(name, args) {
+    const input = ag
+      ? { hookEventName: 'PreToolUse', conversationId: native, toolCall: { name, args } }
+      : { hook_event_name: 'PreToolUse', session_id: native, cwd, tool_name: name, tool_input: args }
+    const reply = JSON.parse(execFileSync(node,
+      ['--no-warnings', join(plugin, 'hooks/pretool.mjs'), provider],
+      { env, cwd: ag ? plugin : cwd, input: JSON.stringify(input), windowsHide: true }))
+    if (Object.keys(reply).length === 0) return
+    assert.equal(ag ? reply.decision : reply.hookSpecificOutput.permissionDecision, 'deny')
+    return ag ? reply.reason : reply.hookSpecificOutput.permissionDecisionReason
+  }
+  function check(command) {
+    if (ag) return hook('run_command', { CommandLine: command, WaitMsBeforeAsync: 5000, toolSummary: 'Check report' })
+    if (provider === 'codex') return hook('exec_command', { cmd: command, workdir: cwd, max_output_tokens: 10000 })
+    return hook('Bash', { command })
+  }
+  const bash = provider === 'claude'
+  const prefix = (bash || executable === 'node' ? '' : '& ') + executable + ' "' + cli.replaceAll('\\', '/') + '" '
+  function run(args, failure) {
+    const command = prefix + args.map(arg => arg.includes(' ') ? '"' + arg + '"' : arg).join(' ')
+    assert.equal(check(command), undefined)
+    const shell = bash ? join(env.ProgramFiles, 'Git/bin/bash.exe') : 'pwsh'
+    const launch = bash ? ['--noprofile', '--norc', '-c', command] : ['-NoProfile', '-NonInteractive', '-Command', command]
+    const result = spawnSync(args[0] === 'worker' ? shell : node, args[0] === 'worker' ? launch : [cli, ...args], {
+      cwd, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true, timeout: 60000,
+    })
+    if (result.error) throw result.error
+    assert.equal(result.status, failure ? 1 : 0, result.stderr.toString())
+    if (failure) assert.match(result.stderr.toString(), failure)
+    return result.stdout
+  }
+  return { hook, check, prefix, run }
+}
+
+for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on PATH') + ' with installed desktop hooks and MXC', {
+  skip: !exe && 'Pass the setup executable to node installer/desktop.test.mjs',
+}, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'pstack desktop '))
+  t.after(() => {
+    assert.equal(dirname(realpathSync.native(home)), realpathSync.native(tmpdir()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const { SystemRoot, PATH, PATHEXT, TEMP, TMP, ComSpec, ProgramFiles } = process.env
+  const setupEnv = { SystemRoot, PATH, PATHEXT, TEMP, TMP, ComSpec, ProgramFiles, USERPROFILE: home, HOME: home,
+    LOCALAPPDATA: join(home, 'AppData/Local'), APPDATA: join(home, 'AppData/Roaming') }
+  if (bundled) setupEnv.PATH = PATH.split(';').filter(dir => !existsSync(join(dir, 'node.exe'))).join(';')
+  const plugins = install(home, setupEnv, bundled)
+  const file = 'src/test file.mjs'
+  const source = Buffer.from('throw Error("never execute this source")\n')
+  for (const ordinary of [true, false]) for (const [host, provider, role, folder] of [
+    ['antigravity', 'codex', 'review', 'auditor'],
+    ['antigravity', 'codex', 'test', 'tester'],
+    ['codex', 'claude', 'review', 'auditor'],
+    ['codex', 'claude', 'test', 'tester'],
+    ['claude', 'antigravity', 'review', 'auditor'],
+    ['claude', 'antigravity', 'test', 'tester'],
+  ]) await t.test((ordinary ? 'Plain desktop ' : 'Poteto ') + host + ' delegates ' + role + ' to ' + provider, () => {
+    const key = (ordinary ? 'plain-' : 'poteto-') + provider + '-' + role
+    const env = { ...setupEnv, T3CODE_HOME: join(home, '.t3-' + key) }
+    const t3 = t3Fixture(env.T3CODE_HOME)
+    const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, windowsHide: true, encoding: 'utf8' })
+    const repo = join(home, 'project-' + key)
+    git(home, 'init', '-b', 'base', repo)
+    git(repo, 'config', 'core.autocrlf', 'false')
+    mkdirSync(join(repo, 'src'))
+    writeFileSync(join(repo, file), source)
+    writeFileSync(join(repo, 'read-only.test.mjs'), [
+      "import assert from 'node:assert/strict'",
+      "import fs from 'node:fs'",
+      "assert.throws(() => fs.appendFileSync('src/test file.mjs', 'changed'), {code: /EACCES|EPERM/})",
+      "assert.throws(() => fs.writeFileSync('new-file', 'changed'), {code: /EACCES|EPERM/})",
+      "assert.equal(process.env.T3CODE_THREAD_ID, undefined)",
+      "console.log('MXC checked')",
+    ].join('\n'))
+    git(repo, 'add', file, 'read-only.test.mjs')
+    git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'base')
+    const tree = join(home, key)
+    git(repo, 'worktree', 'add', '-b', key, tree)
+    const parent = 'parent-' + key
+    t3.open(parent)
+    t3.project(parent, repo)
+    const dispatchRun = t3.turn(parent)
+    const main = (...args) => JSON.parse(execFileSync(plugins.node,
+      [join(plugins[host], 'hooks/continuity.mjs'), ...args],
+      { cwd: repo, env: { ...env, T3CODE_THREAD_ID: parent }, windowsHide: true, stdio: 'pipe' }))
+    const { active } = ordinary ? main('status') : main('begin', 'Inspect sources')
+    const guide = join(plugins[host], 'skills/poteto-mode/worker.md')
+    const thread = t3.desktop(parent, key, role, tree, 'Read ' + guide, host)
+    const { hook, check, prefix, run } = worker(provider, plugins, thread, tree, env)
+    const denial = check(prefix + 'read "' + file + '"')
+    assert.match(denial, /Register/)
+    if (bundled) {
+      assert.ok(denial.includes(prefix + 'worker'))
+      assert.match(check(prefix.replace('node.exe', 'other.exe') + 'worker'), /Register/)
+      assert.match(check(prefix + 'worker && git status'), /Register/)
+    }
+    assert.match(check('node "' + join(plugins[host], 'hooks/continuity.mjs') + '" worker'), /Register/)
+    if (provider === 'claude') assert.equal(hook('Read', { file_path: guide }), undefined)
+    if (provider === 'antigravity') {
+      assert.equal(hook('view_file', { Path: guide }), undefined)
+      assert.match(hook('run_command', { CommandLine: prefix + 'worker', unknown: true }), /Register/)
+    }
+    if (ordinary) assert.equal(active, null)
+    else assert.deepEqual(main('status').workers, [])
+    const record = JSON.parse(run(['worker'])).active
+    assert.equal(record.readOnly, true)
+    assert.equal(record.role, folder)
+    assert.equal(record.parentId, ordinary ? dispatchRun : active.id)
+    assert.equal(record.cwd, tree)
+    t3.end(parent)
+    t3.run(`INSERT INTO orchestration_v2_projection_turn_items
+      SELECT thread_id, ?, type, status, payload_json, 2 FROM orchestration_v2_projection_turn_items`, t3.turn(parent))
+    assert.equal(JSON.parse(run(['worker'])).active.id, record.id)
+    if (ordinary) assert.equal(main('status').active, null)
+    else assert.equal(main('status').workers[0].id, record.id)
+    assert.equal(JSON.parse(run(['status'])).revoked, false)
+    assert.deepEqual(run(['guide', 'worker']), readFileSync(guide))
+    if (provider === 'codex') {
+      assert.deepEqual(run(['guide', 'agent']), readFileSync(join(plugins.codex, 'agents/poteto-agent.md')))
+      assert.deepEqual(run(['guide', 'skill']), readFileSync(join(plugins.codex, 'skills/poteto-mode/SKILL.md')))
+    }
+    assert.match(check('git diff'), /read-only/)
+    assert.match(check(prefix + 'read "' + file + '" > copy'), /read-only/)
+    assert.match(hook('apply_patch', { patch: 'change' }), /read-only/)
+    assert.deepEqual(run(['read', file]), source)
+    if (ordinary) {
+      assert.match(run(['verify', 'git', 'show', '--stat', 'HEAD']).toString(), /read-only.test.mjs/)
+      assert.match(run(['verify', 'node', '--test', 'read-only.test.mjs']).toString(), /MXC checked/)
+      assert.match(check(prefix + 'verify git status && git status'), /read-only/)
+    }
+    assert.equal(JSON.parse(run(['save', record.id, 'Read source', 'Write report'])).saved, record.id)
+    const report = provider + ' verified UTF-8 ✓'
+    const { path } = JSON.parse(run(['artifact', 'checks.txt', report]))
+    const stamp = new Date(record.createdAt).toISOString().replaceAll(':', '-')
+    assert.equal(path, [folder, record.id, 't3-delegated-task', stamp, 'checks.txt'].join('/'))
+    assert.deepEqual(readFileSync(join(repo, path)), Buffer.from(report))
+    run(['artifact', 'checks.txt', 'do not overwrite'], /Artifact creation failed/)
+    assert.deepEqual(readFileSync(join(repo, path)), Buffer.from(report))
+    assert.equal(git(tree, 'status', '--porcelain', '-uall'), '')
+    assert.equal(git(repo, 'status', '--porcelain', '-uall').trimEnd(), '?? ' + path)
+    assert.deepEqual(readFileSync(join(repo, file)), source)
+    assert.deepEqual(readFileSync(join(tree, file)), source)
+    assert.equal(JSON.parse(run(['finish', record.id])).finished, true)
+    assert.match(check(prefix + 'artifact other.txt "blocked"'), /Register/)
+    t3.end(thread)
+    if (!ordinary) assert.equal(main('finish', active.id).finished, true)
+    t3.end(parent)
+  })
+})

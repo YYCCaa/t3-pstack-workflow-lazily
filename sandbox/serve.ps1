@@ -2,7 +2,8 @@ param(
     [ValidateSet('Start','Status','Stop','Pair','Open','Run','Watch')][string]$Action = 'Status',
     [string]$Release = "$env:LOCALAPPDATA\Programs\T3WorkerSandbox\releases\0.1.16-r3",
     [string]$ProfileDir = "$HOME\.t3-mxc",
-    [ValidateRange(1024,65535)][int]$Port = 37731
+    [ValidateRange(1024,65535)][int]$Port = 37731,
+    [switch]$RequireCurrent
 )
 $ErrorActionPreference = 'Stop'
 if ($Action -eq 'Run') {
@@ -34,7 +35,15 @@ function Get-WorkerServer {
         $record = Get-Content -LiteralPath $state -Raw | ConvertFrom-Json
         $proc = Get-Process -Id $record.processId -ErrorAction SilentlyContinue
         if ($proc -and $proc.StartTime.ToUniversalTime().Ticks.ToString() -eq $record.started) {
-            if ($proc.Path -ne $node -or $record.port -ne $Port) { throw 'Release or port mismatch' }
+            if ($record.port -ne $Port) { throw 'Release or port mismatch' }
+            if ($proc.Path -ne $node) {
+                $base = [regex]::Escape("$env:LOCALAPPDATA\Programs\T3WorkerSandbox\releases\")
+                if ($RequireCurrent -or $Action -notin 'Status','Stop','Pair','Open','Start' -or
+                    $proc.Path -notmatch ("^" + $base + '(0\.1\.16-r5|pstack-[a-f0-9]{16})\\bin\\node\.exe$')) {
+                    throw 'Release or port mismatch'
+                }
+                Write-Warning 'The previous backend is still serving this login. The next login starts the new release.'
+            }
             return $proc
         }
     }

@@ -25,7 +25,9 @@ If Node is off PATH, use the exact quoted executable and CLI paths from the hook
 
 Desktop reviewers, auditors, testers and verifiers can use native reads, report results and run standalone continuity commands. Without native reads, use `guide worker`, `guide agent` and `guide skill` with the same CLI for the installed instructions. Run `node "<absolute CLI path>" read "src/file.mjs"` alone to inspect a regular file in your assigned checkout. Use a relative path without links or Git metadata.
 
-Run `node "<absolute CLI path>" artifact report.txt "Checks passed"` alone to add a new file through the installed Windows Worker Sandbox. Use a simple filename and up to 4096 UTF-8 bytes of plain text without shell punctuation. Report the returned path. If MXC is unavailable, report the block. Never substitute a shell inspection, patch or direct file write. Tests require an enrolled sandbox session. In that session use the advertised `artifact({name,text})` tool.
+Run `node "<absolute CLI path>" artifact report.txt "Checks passed"` alone to add a new file through the installed Windows Worker Sandbox. Use a simple filename and up to 4096 UTF-8 bytes of plain text without shell punctuation. Report the returned path. If MXC is unavailable, report the block. Never substitute a shell inspection, patch or direct file write. In an enrolled session use the advertised `artifact({name,text})` tool.
+
+On the ordinary T3 desktop use the same CLI with `verify git diff BASE HEAD`, `verify git show HEAD` or `verify node --test`. Substitute actual revisions. You may list checkout-relative test files after `--test`. The installed MXC runtime runs these commands without network access, with a read-only checkout and private temporary storage. Never ask the operator to pair a backend for these commands.
 
 At milestones, run `save ID "done" "next" "checks and file paths"` with the same CLI. Save new progress and a concrete next action. Use plain double-quoted text without `$` or backticks. Avoid secrets, transcripts and raw tool output.
 

@@ -17,7 +17,7 @@ export function t3Fixture(home) {
     }
   }
   for (const [name, columns] of Object.entries({
-    threads: 'thread_id PRIMARY KEY, active_provider_thread_id, archived_at, deleted_at, payload_json',
+    threads: 'thread_id PRIMARY KEY, active_provider_thread_id, archived_at, deleted_at, payload_json, project_id',
     provider_threads: 'provider_thread_id PRIMARY KEY, thread_id, status, payload_json',
     runs: 'run_id PRIMARY KEY, thread_id, ordinal, status, requested_at, completed_at, payload_json',
     messages: 'message_id PRIMARY KEY, thread_id, payload_json',
@@ -54,7 +54,7 @@ export function t3Fixture(home) {
 
   function open(thread, usedTokens = 0) {
     run(
-      `INSERT OR IGNORE INTO ${prefix}threads VALUES (?,?,NULL,NULL,?)`,
+      `INSERT OR IGNORE INTO ${prefix}threads(thread_id,active_provider_thread_id,archived_at,deleted_at,payload_json) VALUES (?,?,NULL,NULL,?)`,
       thread,
       'p:' + thread,
       JSON.stringify({ worktreePath: null }),
@@ -69,6 +69,12 @@ export function t3Fixture(home) {
         contextUsage: { usedTokens, maxTokens: 100 },
       }),
     )
+  }
+
+  function project(thread, cwd) {
+    run('CREATE TABLE IF NOT EXISTS projection_projects(project_id PRIMARY KEY, workspace_root, archived_at, deleted_at)')
+    run('INSERT INTO projection_projects VALUES (?,?,NULL,NULL)', thread, cwd)
+    run(`UPDATE ${prefix}threads SET project_id=?, payload_json=json_set(payload_json,'$.createdBy','user') WHERE thread_id=?`, thread, thread)
   }
 
   function delegate(parent, child, prompt = '', origin = 'app_owned') {
@@ -128,5 +134,5 @@ export function t3Fixture(home) {
       thread,
     )
   }
-  return { file, run, open, turn, delegate, desktop, end }
+  return { file, run, open, project, turn, delegate, desktop, end }
 }

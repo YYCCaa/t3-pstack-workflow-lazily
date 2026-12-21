@@ -4,7 +4,7 @@ This opt-in source integration for T3 v0.1.16 uses your existing T3 subscription
 
 ## Use the Windows deployment
 
-The [Windows installer](../installer/README.md) targets T3 Code 0.1.16. On the ordinary desktop connection, each delegated Poteto worker must [register its assigned worktree](../continuity/README.md#registration) for checkout leases and checkpoint tracking. For automatic host registration, MXC process isolation, and host-controlled commits, select **Windows Worker Sandbox**. It runs on loopback port 37731 with a separate database in `%USERPROFILE%\.t3-mxc`.
+The [Windows installer](../installer/README.md) targets T3 Code 0.1.16. Ordinary desktop projects use the bundled MXC runtime directly for [Git inspection and Node tests](../continuity/README.md#desktop-checks) and create-only reports. They need no pairing. Each local T3 worker must [register its assigned worktree](../continuity/README.md#registration) for checkout leases and checkpoint tracking. For automatic host registration, isolation of arbitrary shell commands and host-controlled commits, select **Windows Worker Sandbox**. It runs on loopback port 37731 with a separate database in `%USERPROFILE%\.t3-mxc`.
 
 After pairing once, sign in to Windows and open T3 Code normally. The **T3 Worker Sandbox** scheduled task starts the protected backend for the signed-in user. T3 reconnects with the saved pairing, even if you open the desktop first. A reboot alone does not require another token. If a credential expires or is revoked, use the pairing shortcut.
 

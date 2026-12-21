@@ -13,6 +13,7 @@ function Get-ScheduledTask {
 function Disable-ScheduledTask { $fixture.state = 'Disabled' }
 function Get-NetTCPConnection {
     param($OwningProcess)
+    if ($fixture.listener) { return $fixture.listener }
     if ($fixture.busy) { [pscustomobject]@{ LocalPort = 37731 } }
     if ($OwningProcess -eq $PID) { [pscustomobject]@{ LocalAddress = '127.0.0.1' } }
 }
@@ -44,6 +45,27 @@ function Assert-Rejected($action, $expected) {
 foreach ($state in 'Running','Queued') {
     $fixture = @{ state = $state }
     Assert-Rejected Preflight 'login task is active'
+}
+$fixture = @{ state = 'Running'; listener = @{ LocalPort = 37731; LocalAddress = '127.0.0.1'; OwningProcess = 123 } }
+$service = "$HOME\.t3-mxc\worker-service.json"
+$originalState = Get-Content -LiteralPath $service -Raw
+function Get-Process {
+    [pscustomobject]@{ Id = 123; Path = "$root\releases\0.1.16-r5\bin\node.exe"; StartTime = $started }
+}
+$started = Get-Date
+try {
+    @{ processId = 123; started = $started.ToUniversalTime().Ticks.ToString(); port = 37731; requestedStop = $false } |
+        ConvertTo-Json | Set-Content -LiteralPath $service
+    if ((& $setup Preflight) -ne 'StageOnLogin') { throw 'Expected a live upgrade without interruption' }
+    $fixture.listener.OwningProcess = 124
+    Assert-Rejected Preflight 'login task is active'
+    $fixture.listener.OwningProcess = 123
+    $fixture.listener.LocalAddress = '0.0.0.0'
+    Assert-Rejected Preflight 'login task is active'
+    Write-Output 'Existing signed-in backend checked without stopping it.'
+} finally {
+    Remove-Item Function:Get-Process
+    Set-Content -LiteralPath $service -Value $originalState -NoNewline
 }
 $fixture = @{ busy = $true }
 Assert-Rejected Preflight 'Port 37731'

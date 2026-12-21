@@ -122,6 +122,18 @@ function desktopRole(all, row) {
   return roles.get(input.role)
 }
 
+export function desktopProject(thread, file = dbFile) {
+  return query(file, all => all(
+    `SELECT p.workspace_root AS root FROM ${table}threads t
+     JOIN projection_projects p ON p.project_id=t.project_id
+     WHERE t.thread_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL
+       AND p.archived_at IS NULL AND p.deleted_at IS NULL
+       AND json_extract(t.payload_json,'$.createdBy')='user'
+       AND NOT EXISTS(SELECT 1 FROM ${table}subagents WHERE child_thread_id=t.thread_id)`,
+    thread,
+  )[0]?.root)
+}
+
 export function assignment(thread, file = dbFile) {
   const unknown = thread.startsWith('thread:delegated-task:') ? { unknown: true } : null
   try {
@@ -164,6 +176,7 @@ export function assignment(thread, file = dbFile) {
         assignmentId: row.assignmentId,
         ...(desktop ? {
           desktop: true,
+          dispatchRun: row.dispatchRun,
           role,
           goal: row.title?.trim() || 'T3 delegated task',
         } : {}),

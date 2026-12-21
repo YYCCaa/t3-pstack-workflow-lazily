@@ -22,6 +22,8 @@ function install(home, env, bundled) {
   if (setup.error) throw setup.error
   assert.equal(setup.status, 0, setup.stdout + setup.stderr)
   assert.match(setup.stdout, /Setup complete/)
+  assert.match(setup.stdout, /no pairing/)
+  assert.equal(existsSync(join(home, '.t3-mxc/worker-service.json')), false)
   const root = join(env.LOCALAPPDATA, 'Programs/T3WorkerSandbox')
   const release = readFileSync(join(root, 'ops/pstack-release.txt'), 'utf8').trim()
   const dir = join(root, 'releases/pstack-' + release)
@@ -98,15 +100,15 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
   const plugins = install(home, setupEnv, bundled)
   const file = 'src/test file.mjs'
   const source = Buffer.from('throw Error("never execute this source")\n')
-  for (const [host, provider, role, folder] of [
+  for (const ordinary of [true, false]) for (const [host, provider, role, folder] of [
     ['antigravity', 'codex', 'review', 'auditor'],
     ['antigravity', 'codex', 'test', 'tester'],
     ['codex', 'claude', 'review', 'auditor'],
     ['codex', 'claude', 'test', 'tester'],
     ['claude', 'antigravity', 'review', 'auditor'],
     ['claude', 'antigravity', 'test', 'tester'],
-  ]) await t.test(host + ' delegates ' + role + ' to ' + provider, () => {
-    const key = provider + '-' + role
+  ]) await t.test((ordinary ? 'Plain desktop ' : 'Poteto ') + host + ' delegates ' + role + ' to ' + provider, () => {
+    const key = (ordinary ? 'plain-' : 'poteto-') + provider + '-' + role
     const env = { ...setupEnv, T3CODE_HOME: join(home, '.t3-' + key) }
     const t3 = t3Fixture(env.T3CODE_HOME)
     const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, windowsHide: true, encoding: 'utf8' })
@@ -115,17 +117,26 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     git(repo, 'config', 'core.autocrlf', 'false')
     mkdirSync(join(repo, 'src'))
     writeFileSync(join(repo, file), source)
-    git(repo, 'add', file)
+    writeFileSync(join(repo, 'read-only.test.mjs'), [
+      "import assert from 'node:assert/strict'",
+      "import fs from 'node:fs'",
+      "assert.throws(() => fs.appendFileSync('src/test file.mjs', 'changed'), {code: /EACCES|EPERM/})",
+      "assert.throws(() => fs.writeFileSync('new-file', 'changed'), {code: /EACCES|EPERM/})",
+      "assert.equal(process.env.T3CODE_THREAD_ID, undefined)",
+      "console.log('MXC checked')",
+    ].join('\n'))
+    git(repo, 'add', file, 'read-only.test.mjs')
     git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'base')
     const tree = join(home, key)
     git(repo, 'worktree', 'add', '-b', key, tree)
     const parent = 'parent-' + key
     t3.open(parent)
-    t3.turn(parent)
+    t3.project(parent, repo)
+    const dispatchRun = t3.turn(parent)
     const main = (...args) => JSON.parse(execFileSync(plugins.node,
       [join(plugins[host], 'hooks/continuity.mjs'), ...args],
       { cwd: repo, env: { ...env, T3CODE_THREAD_ID: parent }, windowsHide: true, stdio: 'pipe' }))
-    const { active } = main('begin', 'Inspect sources')
+    const { active } = ordinary ? main('status') : main('begin', 'Inspect sources')
     const guide = join(plugins[host], 'skills/poteto-mode/worker.md')
     const thread = t3.desktop(parent, key, role, tree, 'Read ' + guide, host)
     const { hook, check, prefix, run } = worker(provider, plugins, thread, tree, env)
@@ -142,17 +153,19 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
       assert.equal(hook('view_file', { Path: guide }), undefined)
       assert.match(hook('run_command', { CommandLine: prefix + 'worker', unknown: true }), /Register/)
     }
-    assert.deepEqual(main('status').workers, [])
+    if (ordinary) assert.equal(active, null)
+    else assert.deepEqual(main('status').workers, [])
     const record = JSON.parse(run(['worker'])).active
     assert.equal(record.readOnly, true)
     assert.equal(record.role, folder)
-    assert.equal(record.parentId, active.id)
+    assert.equal(record.parentId, ordinary ? dispatchRun : active.id)
     assert.equal(record.cwd, tree)
     t3.end(parent)
     t3.run(`INSERT INTO orchestration_v2_projection_turn_items
       SELECT thread_id, ?, type, status, payload_json, 2 FROM orchestration_v2_projection_turn_items`, t3.turn(parent))
     assert.equal(JSON.parse(run(['worker'])).active.id, record.id)
-    assert.equal(main('status').workers[0].id, record.id)
+    if (ordinary) assert.equal(main('status').active, null)
+    else assert.equal(main('status').workers[0].id, record.id)
     assert.equal(JSON.parse(run(['status'])).revoked, false)
     assert.deepEqual(run(['guide', 'worker']), readFileSync(guide))
     if (provider === 'codex') {
@@ -163,6 +176,11 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     assert.match(check(prefix + 'read "' + file + '" > copy'), /read-only/)
     assert.match(hook('apply_patch', { patch: 'change' }), /read-only/)
     assert.deepEqual(run(['read', file]), source)
+    if (ordinary) {
+      assert.match(run(['verify', 'git', 'show', '--stat', 'HEAD']).toString(), /read-only.test.mjs/)
+      assert.match(run(['verify', 'node', '--test', 'read-only.test.mjs']).toString(), /MXC checked/)
+      assert.match(check(prefix + 'verify git status && git status'), /read-only/)
+    }
     assert.equal(JSON.parse(run(['save', record.id, 'Read source', 'Write report'])).saved, record.id)
     const report = provider + ' verified UTF-8 ✓'
     const { path } = JSON.parse(run(['artifact', 'checks.txt', report]))
@@ -178,7 +196,7 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     assert.equal(JSON.parse(run(['finish', record.id])).finished, true)
     assert.match(check(prefix + 'artifact other.txt "blocked"'), /Register/)
     t3.end(thread)
-    assert.equal(main('finish', active.id).finished, true)
+    if (!ordinary) assert.equal(main('finish', active.id).finished, true)
     t3.end(parent)
   })
 })

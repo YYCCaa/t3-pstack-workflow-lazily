@@ -34,6 +34,7 @@ for (const name of [...tracked].sort()) {
 }
 moduleFile('sandbox/preload.mjs')
 moduleFile('sandbox/artifacts.mjs')
+moduleFile('sandbox/desktop.mjs')
 for (const name of ['serve.ps1', 'catalog.ps1', 'login-task.ps1']) add('sandbox/' + name, 'ops/' + name)
 for (const name of ['install.mjs', 'codex.mjs', 'shortcuts.ps1', 'backend.ps1']) add('installer/' + name)
 const hashes = Object.fromEntries([...project].map(([name, bytes]) => [name, sha(bytes)]))

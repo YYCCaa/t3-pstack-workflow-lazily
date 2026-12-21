@@ -164,7 +164,7 @@ function sandboxBinding(assignment, thread) {
   return { thread, parentThread, parentId, assignmentId, role, goal, cwd, generation }
 }
 
-export function store(root, threadId, stopped = () => false) {
+export function store(root, threadId, stopped = () => false, desktopLive = () => false) {
   if (!isAbsolute(root) || typeof threadId !== 'string' || !threadId.length) {
     throw new TypeError('Expected an absolute root and a nonempty thread ID')
   }
@@ -209,6 +209,7 @@ export function store(root, threadId, stopped = () => false) {
   function live(r, seen = new Set()) {
     if (r.kind === 'main') return true
     if (!r.parentThread || !r.parentId || seen.has(r.parentThread)) return false
+    if (r.plain) return desktopLive(r)
     seen.add(r.parentThread)
     const parent = store(root, r.parentThread).read()
     return parent?.id === r.parentId && (parent.kind === 'main' ||
@@ -533,6 +534,7 @@ export function store(root, threadId, stopped = () => false) {
       parentId,
       assignmentId,
       readOnly = false,
+      plain = false,
     }) {
       return change((current) => {
         if (current?.sandbox) throw Error('Sandbox admission pending')
@@ -545,13 +547,13 @@ export function store(root, threadId, stopped = () => false) {
         )
           throw Error('Reserved sandbox assignment or checkout')
         const binding = parentThread
-          ? { thread: threadId, parentThread, parentId, readOnly, assignmentId }
+          ? { thread: threadId, parentThread, parentId, readOnly, assignmentId, ...(plain ? { plain } : {}) }
           : {}
         if (parentThread) {
           if (!live({ kind, ...binding })) throw Error('Inactive parent')
           if (
             current &&
-            (current.parentId !== parentId ||
+            (!!current.plain !== plain || current.parentId !== parentId ||
               current.parentThread !== parentThread ||
               !sameCheckout(current.cwd, cwd) ||
               current.role !== role ||

@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
-import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput } from './continuity.mjs'
+import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
 import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
 
 const duration = 5 * 60_000
@@ -267,6 +267,7 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if (verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
   if (assigned?.desktop && task?.readOnly) {
     if (verb === 'artifact' && artifactInput(values)) return verb
+    if (verb === 'verify' && verificationInput(values)) return verb
     if (verb === 'read' && readInput(values)) return verb
     if (verb === 'guide' && values.length === 1 && guides.has(values[0])) return verb
   }
@@ -278,8 +279,8 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if (['save', 'park', 'handoff'].includes(verb) && values.length >= 3 && values.length <= 5) return verb
 }
 
-function delegationInput(tool, args) {
-  if (/^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?delegate_task$/i.test(tool)) return args
+export function delegationInput(tool, args) {
+  if (/^(?:mcp__t3[-_]code(?:[-_]direct)?__|t3-code(?:-direct)?\.)?delegate_task$/i.test(tool)) return args
   if (tool !== 'call_mcp_tool' || (args.ToolName ?? args.toolName ?? args.tool_name) !== 'delegate_task') return
   const input = args.Arguments ?? args.arguments ?? args.args
   return (typeof input === 'string' ? JSON.parse(input) : input) ?? {}
@@ -290,12 +291,19 @@ function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
   if (stale)
     throw Error('This Poteto assignment was cancelled or replaced. Stop and report to the parent')
   if (desktop) throw Error(`Register this delegated Poteto worker first. Run alone: ${cliCommand} worker. ` +
-    `If Node is off PATH, run & ${explicitCommand} worker in PowerShell or ${explicitCommand} worker in Bash.`)
+    `If Node is off PATH, run & ${explicitCommand} worker in PowerShell or ${explicitCommand} worker in Bash. For verification use the same CLI with guide worker.`)
   throw Error(
     'Register this delegated Poteto worker first. Run alone: ' +
       `${cliCommand} worker "${parent}" "${task.id}" "${brief?.role ?? 'ROLE'}" "short goal" "ABSOLUTE_CHECKOUT_PATH". ` +
       'Until then only native file reads and reporting work',
   )
+}
+
+export function checkDelegation(delegation) {
+  if (delegation.isolation !== 'worktree') throw Error('Poteto requires isolation: "worktree" on delegate_task')
+  if (delegation.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
+  if (!desktopRoleAllowed(delegation.role) || !delegation.clientRequestId?.trim())
+    throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
 }
 
 export function guard(s, input, inspect = inspectPR, { assigned = null, nested: isNested = false } = {}) {
@@ -337,7 +345,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     task.reason === 'handoff' ||
     (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
   if (['status', 'finish'].includes(verb) ||
-      (!revoked && ['save', 'park', 'handoff', 'worker', 'guide', 'read', 'artifact'].includes(verb))) {
+      (!revoked && ['save', 'park', 'handoff', 'worker', 'guide', 'read', 'artifact', 'verify'].includes(verb))) {
     if (!revoked && !isNested) s.admit(task.id)
     return
   }
@@ -349,7 +357,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   const inspection = readTool.test(tool) || replyTool.test(tool) || verb === 'attest' ||
     (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
   if ((task.readOnly || verifier) && !inspection)
-    throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the Windows Worker Sandbox for artifacts and an enrolled session for tests.`)
+    throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the installed Windows Worker Sandbox via the same CLI with verify git diff, verify node --test or artifact report.txt "result".`)
   if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
     throw Error('Stale checkout generation. Return to the parent')
   if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))
@@ -357,10 +365,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   const delegation = delegationInput(tool, args)
   if (delegation) {
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
-    if (delegation.isolation !== 'worktree') throw Error('Poteto requires isolation: "worktree" on delegate_task')
-    if (delegation.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
-    if (!desktopRoleAllowed(delegation.role) || !delegation.clientRequestId?.trim())
-      throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
+    checkDelegation(delegation)
   }
   const write = !inspection && !verb && !delegation && !coordination.test(tool)
   const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())

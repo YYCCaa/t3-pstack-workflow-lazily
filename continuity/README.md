@@ -47,8 +47,8 @@ Every tool call in a Poteto thread passes one check in the pre-tool hook. It com
 ```text
 tool call -> T3 thread
    |
-   |-- no record, not a Poteto child ------> pass, unrelated chat
-   |-- delegated Poteto child ------------> verify assignment and require registration
+   |-- no record, not a local T3 child ------> pass, unrelated chat
+   |-- delegated local T3 child ------------> verify assignment and require registration
    |-- status save park handoff finish ----> pass, if it is the whole command
    |-- cancelled, handed off, orphaned ----> stop
    |-- write without the current lease ----> stop
@@ -57,7 +57,7 @@ tool call -> T3 thread
 
 ### Registration
 
-An active Poteto main task dispatches local T3 workers with `delegate_task`, an explicit role, a unique `clientRequestId` and `isolation: "worktree"`. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone in the assigned worktree before other tools. Use the CLI path for the worker's own provider. Registration takes no arguments and returns the same ID on retry. Parent `status` lists the worker ID, T3 assignment, role, checkout and generation.
+After Windows setup, ordinary local T3 chats and Poteto main tasks dispatch workers with `delegate_task`, an explicit role, a unique `clientRequestId` and `isolation: "worktree"`. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone in the assigned worktree before other tools. Use the CLI path for the worker's own provider. Registration takes no arguments and returns the same ID on retry. In Poteto mode, parent `status` lists the worker ID, T3 assignment, role, checkout and generation.
 
 If Node is off PATH, use the exact executable and CLI paths from the hook's registration message. Keep the same command prefix for each subsequent call.
 
@@ -69,7 +69,7 @@ If Node is off PATH, use the exact executable and CLI paths from the hook's regi
 "<absolute path to node.exe>" "<absolute plugin root>/hooks/continuity.mjs" worker
 ```
 
-The hook matches the parent tool input to T3's assignment, child thread, provider, run and parent record. It verifies the linked Git worktree against the parent repository. Only writers acquire a write lease. Missing or conflicting roles, shared checkouts, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
+The hook matches the parent tool input to T3's assignment, child thread, provider and run. It checks the active Poteto parent record when present. Otherwise it verifies the user-created parent thread and project root in T3. Ordinary registration leaves the parent outside Poteto mode. It verifies the linked Git worktree against the parent repository. Only writers acquire a write lease. Missing or conflicting roles, shared checkouts, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
 
 The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked.
 
@@ -86,6 +86,18 @@ node "<absolute plugin root>/hooks/continuity.mjs" read "src/file.mjs"
 
 `read` prints a single regular file from the assigned checkout. Use a relative path. Links, junctions, Git metadata, device names, alternate data streams and shell commands are blocked.
 
+### Desktop checks
+
+After Windows setup, a registered review or test worker can run these standalone commands in the original desktop environment. Use the same executable and plugin path as registration.
+
+```text
+node "<absolute plugin root>/hooks/continuity.mjs" verify git diff origin/main HEAD
+node "<absolute plugin root>/hooks/continuity.mjs" verify git show HEAD
+node "<absolute plugin root>/hooks/continuity.mjs" verify node --test
+```
+
+Supported Git commands are `diff`, `show`, `status`, `log`, `rev-parse` and `ls-files`. Use simple literal arguments. Node accepts optional relative test filenames. MXC mounts the checkout and Git data read-only, blocks networking and discards the private scratch directory after each command. Checkouts with links or unsupported files fail closed. Pairing is unnecessary.
+
 ### Desktop verification artifacts
 
 From the assigned worktree root, a registered T3 review or test worker can add one new text file per command.
@@ -94,7 +106,7 @@ From the assigned worktree root, a registered T3 review or test worker can add o
 node "<absolute plugin root>/hooks/continuity.mjs" artifact report.txt "Checks passed"
 ```
 
-Run the command alone. Use a simple filename like `report.txt` and up to 4096 UTF-8 bytes of single-line text. Avoid quotes, shell operators and variable expansion. The CLI rechecks the live assignment and invokes the installed Windows Worker Sandbox release. MXC creates the file under the original project and returns its path. If the runtime is unavailable, report the failure. There is no direct write fallback or desktop test command. Use an enrolled sandbox session for tests and the `artifact({name,text})` tool.
+Run the command alone. Use a simple filename like `report.txt` and up to 4096 UTF-8 bytes of single-line text. Avoid quotes, shell operators and variable expansion. The CLI rechecks the live assignment and invokes the installed Windows Worker Sandbox release. MXC creates the file under the original project and returns its path. If the runtime is unavailable, report the failure. There is no direct write fallback. Enrolled sessions use the `artifact({name,text})` tool.
 
 ### Windows sandbox registration
 

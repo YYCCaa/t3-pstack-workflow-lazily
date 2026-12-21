@@ -85,6 +85,8 @@ try {
   for (const [name, hash] of Object.entries(manifest.files))
     assert.equal(sha(readFileSync(join(release, name))), hash, name)
   assert.ok(manifest.files['sandbox/artifacts.mjs'])
+  assert.ok(manifest.files['sandbox/desktop.mjs'])
+  assert.equal(read(join(home, '.local/state/t3-pstack/continuity/desktop-workers')), '1\n')
   execFileSync(node, [join(repo, 'scripts/check-deployment.mjs')], { env, stdio: 'inherit' })
   assert.equal(read(auth), 'sign-in stays here')
   assert.equal(realpathSync.native(join(protectedData, profile)), join(desktop, profile))

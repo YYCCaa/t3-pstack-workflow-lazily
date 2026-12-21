@@ -18,39 +18,35 @@ and the MXC SDK. It needs no previous pstack install.
    app-server hook support, Claude Agent, and Antigravity. Keep the Codex
    executable or its npm installation on PATH. Setup does not include provider
    accounts, API keys, T3 desktop or provider CLIs.
-4. Finish active assignments and close T3 Code. For a first install, go to
-   [Install and connect](#install-and-connect).
+4. Finish active assignments and close T3 Code before replacing provider hooks.
 
-### Stop the previous backend before an upgrade
+## Install once
 
-Use the installed launcher before running the new executable.
+Double-click **T3-Pstack-Setup.exe** as your usual Windows user. The executable
+is unsigned. Compare its SHA-256 with the supplied checksum before running it.
+Setup installs the hooks, provider profiles, local MXC runtime and optional
+backend, then closes on success. Errors stay visible.
 
-```powershell
-$ops = "$env:LOCALAPPDATA\Programs\T3WorkerSandbox\ops"
-pwsh -NoProfile -File "$ops\serve.ps1" Stop
-pwsh -NoProfile -File "$ops\login-task.ps1" Status
-```
+Open **T3 Code** from your usual shortcut. Use your existing local Git projects
+and subscription models. There is no Pair step, backend selection or project
+import for local worker registration, verification commands or reports.
+The hooks load on subsequent launches, including after a reboot. The desktop
+does not need the separate server online to run these checks.
 
-Wait for the task to leave **Running** or **Queued** before retrying setup.
-Setup checks for a running backend, an active task and a listener on port
-37731 before changing your files. Setup never stops the backend.
+Setup recognizes an existing login task by its account, command, recorded
+process and loopback listener. It leaves that server running with its current
+profile. The desktop uses the new runtime immediately. The separate backend
+uses the new release at its next login start. An unknown task or listener
+blocks installation before publication.
 
-## Install and connect
+### Optional separate backend
 
-1. Compare `(Get-FileHash .\T3-Pstack-Setup.exe -Algorithm SHA256).Hash`
-   with the supplied SHA-256. The executable is unsigned. Stop if the values differ.
-2. Double-click **T3-Pstack-Setup.exe** as the signed-in user. Setup installs
-   the profiles, trusts the bundled Codex hooks, and starts the **T3 Worker
-   Sandbox** login task. Wait for **Setup complete**. Setup checks that the task
-   is running and the new release answers on loopback. It prints the location
-   of any backups.
-3. Restart T3 Code. If the saved connection works, skip pairing. Otherwise,
-   select **T3 Worker Sandbox - Pair** in Start. Confirm the desktop prompt for
-   `http://127.0.0.1:37731`. An unused link expires after ten minutes.
-   Use the shortcut again to renew it.
-4. In **Windows Worker Sandbox**, add the local Git project. Ignore
-   `/.audit/poteto/` in Git. Start a fresh thread and choose an available
-   subscription model.
+For host-managed sessions and arbitrary sandbox commands, choose
+**Windows Worker Sandbox**. If that connection is missing, use
+**T3 Worker Sandbox - Pair** once and confirm `http://127.0.0.1:37731` in T3 Code. The app remembers
+the connection. Pair again only if you remove or revoke it or the credential
+expires. Add the project to that environment and ignore `/.audit/poteto/` in Git.
+Existing desktop threads stay on their original backend.
 
 ## Register workers and find reports
 
@@ -59,15 +55,15 @@ before launch. Reviewers and testers can run commands with read-only access
 to the checkout. Use the [artifact tool](../sandbox/README.md#save-verification-artifacts)
 to save a report.
 
-On the ordinary desktop connection, each worker delegated by an active Poteto
-parent must run `node "<absolute plugin root>/hooks/continuity.mjs" worker`
+On the ordinary desktop connection, local T3 workers in named roles must use
+a separate worktree and a unique client request ID. The worker must run `node "<absolute plugin root>/hooks/continuity.mjs" worker`
 alone in its assigned worktree. Use the worker's own provider plugin.
-If Node is missing from PATH, copy the hook's [registration command](../continuity/README.md#registration)
+The hook gives this command to the worker. If Node is missing from PATH, use the hook's [registration command](../continuity/README.md#registration)
 with the bundled Node executable. Desktop hooks check ownership but do not
 isolate arbitrary processes. Desktop verifiers can read checkout files and
 [submit single-line reports](../continuity/README.md#desktop-verification-artifacts)
-of up to 4096 UTF-8 bytes. They cannot run `git diff` or other shell commands.
-Use **Windows Worker Sandbox** for Git inspection and test commands.
+of up to 4096 UTF-8 bytes. They can [inspect Git and run Node tests](../continuity/README.md#desktop-checks)
+through MXC. Direct shell commands stay blocked.
 
 Both paths use MXC to create a new file in the original repository.
 The returned path is relative to that root.
@@ -86,7 +82,7 @@ write fallback.
 The protected profile uses `~/.t3-mxc`. Antigravity shares its T3 sign-in through
 a junction per instance. Never recursively clean through these junctions.
 You can start and pair the backend while Antigravity is signed out.
-Setup uses each Codex or Claude instance's `homePath`, `CODEX_HOME` or
+For a new backend, setup uses each Codex or Claude instance's `homePath`, `CODEX_HOME` or
 `CLAUDE_CONFIG_DIR` to select the same account in both environments. It does
 not copy API keys or tokens into the protected settings. If setup reports a
 conflict, check the named instance in both profiles' `userdata/settings.json`.
@@ -107,7 +103,7 @@ If startup fails, check the private logs in `~/.t3-mxc`. Setup restores the
 previous task state when possible. If it warns that the task is still active,
 check **T3 Worker Sandbox** in Task Scheduler before retrying.
 
-1. Close T3 Code and stop the protected backend. To undo a first installation,
+1. Close T3 Code. Set `$ops = "$env:LOCALAPPDATA\Programs\T3WorkerSandbox\ops"` and run `pwsh -NoProfile -File "$ops\serve.ps1" Stop`. To undo a first installation,
    also run `pwsh -NoProfile -File "$ops\login-task.ps1" Remove` after it stops.
 2. Open the relevant `backups\<run>\changes.json`. Work backward through the
    entries. For each changed path, save the current file or folder elsewhere.
@@ -158,6 +154,8 @@ and checks the isolated policy for every instance and model. Scripted tester
 and auditor sessions verify the path and contents of each report.
 
 The desktop test runs both `review` and `test` workers for each provider
-with Node on PATH and with bundled Node. Each case checks registration and
+with Node on PATH and with bundled Node, both with and without a Poteto main
+record. Ordinary projects also run Git and an attempted write inside MXC.
+Each case checks registration and
 retries, guide and checkout reads, rejected edits, and create-only reports
 in the parent repository.

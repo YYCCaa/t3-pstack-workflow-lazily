@@ -22,15 +22,16 @@ before launch. MXC isolates their commands. Reviewers and testers can
 [create verification reports](sandbox/README.md#save-verification-artifacts)
 in the original project.
 
-On the ordinary T3 Code desktop connection, an active Poteto parent uses local
+Open T3 Code normally after setup. Local projects need no pairing or environment
+switch. Ordinary chats and active Poteto parents use local
 `delegate_task` calls with a named role, a unique `clientRequestId` and
 `isolation: "worktree"`. Each desktop worker first runs
 `node "<absolute plugin root>/hooks/continuity.mjs" worker` alone in its assigned
 checkout. Codex, Claude and Antigravity hooks verify the parent request and
-linked Git worktree. Review and test roles are read-only. The parent can
+linked Git worktree. Review and test roles are read-only. A Poteto parent can
 inspect active workers with `continuity.mjs status`. Registered reviewers and
 testers can [add verification artifacts](continuity/README.md#desktop-verification-artifacts)
-through the installed MXC runtime. Running tests as a verifier requires an enrolled session.
+and [run Git checks and Node tests](continuity/README.md#desktop-checks) through the installed MXC runtime.
 Ordinary chats remain outside Poteto. See [registration](continuity/README.md#registration)
 for the distinction between checkout ownership and MXC process isolation.
 

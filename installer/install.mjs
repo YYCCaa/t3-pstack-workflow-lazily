@@ -182,7 +182,7 @@ function accountHome(key, instance, adapter) {
   return dir
 }
 
-async function providers() {
+async function providers(stageOnLogin) {
   const settingsPath = join(desktop, 'settings.json')
   const settings = config(settingsPath)
   const instances = settings.providerInstances ??= {}
@@ -232,7 +232,7 @@ async function providers() {
       const source = resolve(hash(key))
       profile(driver, source)
       plugin(source, join(profileDir, 'config/plugins/t3-pstack'))
-      link(join(sandbox, dir), profileDir)
+      if (!stageOnLogin) link(join(sandbox, dir), profileDir)
     }
     if (driver === 'codex') {
       const dir = accountHome(key, instance, adapter)
@@ -268,8 +268,11 @@ async function providers() {
   profile('claude', source)
   plugin(source, claude)
   write(settingsPath, json(settings))
-  write(protectedPath, json(protectedSettings))
-  write(policyPath, json(policy))
+  if (!stageOnLogin) {
+    write(protectedPath, json(protectedSettings))
+    write(policyPath, json(policy))
+  }
+  write(join(home, '.local/state/t3-pstack/continuity/desktop-workers'), '1\n')
   const marker = join(policyDir, 'protected-only')
   if (!existsSync(guard(marker))) write(marker, '')
   const sheet = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 't3-pstack/models.md')
@@ -281,9 +284,10 @@ async function providers() {
 
 function powershell(file, ...args) {
   const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', file, ...args],
-    { windowsHide: true, stdio: 'inherit' })
+    { windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
   if (result.error) throw Error('Install PowerShell 7.5 or newer and put pwsh.exe on PATH. ' + result.error.message)
   if (result.status !== 0) throw Error('Setup failed in ' + file)
+  return result.stdout.trim()
 }
 
 function launchers() {
@@ -306,17 +310,17 @@ try {
   guard(root)
   guard(policyDir)
   guard(join(home, '.t3-mxc/worker-service.json'))
-  powershell(join(stage, 'installer/backend.ps1'), isolated ? 'Isolated' : 'Preflight')
+  const stageOnLogin = powershell(join(stage, 'installer/backend.ps1'), isolated ? 'Isolated' : 'Preflight') === 'StageOnLogin'
   console.log('Configuring T3 pstack ' + id)
   publishRelease()
-  await providers()
+  await providers(stageOnLogin)
   launchers()
   write(join(ops, 'pstack-release.txt'), id + '\n')
-  if (!isolated) powershell(join(release, 'installer/backend.ps1'), 'Start')
+  if (stageOnLogin) console.log('The separate backend stays online and will use the new release at next sign-in.')
+  else if (!isolated) powershell(join(release, 'installer/backend.ps1'), 'Start')
   console.log('Setup complete.')
   if (changes.length) console.log('Backups:', backup)
-  console.log('Restart T3 Code. Open T3 Worker Sandbox - Pair from Start and confirm http://127.0.0.1:37731.')
-  console.log('Select Windows Worker Sandbox, add your Git project and open a fresh thread.')
+  console.log('Open T3 Code normally. Local worker registration and MXC verification need no pairing.')
 } catch (error) {
   console.error(error.message)
   for (const { path, old } of changes.reverse()) {

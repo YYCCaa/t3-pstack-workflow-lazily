@@ -41,6 +41,7 @@ class Setup {
         if (args.Length != 0 && !isolated) return 2;
         AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
         AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+        bool succeeded = false;
         var stage = Path.Combine(Path.GetTempPath(), "t3-" + Guid.NewGuid().ToString("N"));
         try {
             bool created;
@@ -58,6 +59,7 @@ class Setup {
                 start.EnvironmentVariables.Remove("NODE_PATH");
                 using (var child = Process.Start(start)) {
                     child.WaitForExit();
+                    succeeded = child.ExitCode == 0;
                     return child.ExitCode;
                 }
             }
@@ -66,7 +68,7 @@ class Setup {
             return 1;
         } finally {
             if (Directory.Exists(stage)) Directory.Delete(stage, true);
-            if (!isolated && !Console.IsInputRedirected) {
+            if (!succeeded && !isolated && !Console.IsInputRedirected) {
                 Console.WriteLine("Press Enter to close.");
                 Console.ReadLine();
             }

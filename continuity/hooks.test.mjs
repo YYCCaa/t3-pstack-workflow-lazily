@@ -193,6 +193,46 @@ for (const provider of providers) {
   })
 }
 
+for (const provider of providers) {
+  test(provider + ' enforces ordinary desktop worker registration without a main record', async t => {
+    const { t3, state, agent, repo, tree, record } = fixture(t)
+    const git = init(repo)
+    mkdirSync(state, { recursive: true })
+    writeFileSync(join(state, 'desktop-workers'), '1')
+    t3.open('parent')
+    t3.project('parent', repo)
+    t3.turn('parent')
+    const main = agent(provider, 'parent', repo)
+    assert.equal(await main.edit(), null)
+    assert.match(await main.call('mcp__t3_code_direct__delegate_task', { role: 'test' }), /worktree/)
+    assert.equal(await main.dispatch(), null)
+    for (const role of ['implementation', 'test', 'review']) {
+      const cwd = join(tree, role)
+      git('worktree', 'add', '-b', role, cwd)
+      const id = t3.desktop('parent', role, role, cwd, 'Verify', provider)
+      const worker = agent(provider, id, cwd)
+      assert.match(await worker.edit(), /Register/)
+      assert.match(await worker.check('node "' + cli + '" verify git status'), /Register/)
+      const { active } = await worker.run('worker')
+      assert.equal(active.plain, true)
+      assert.equal((await worker.run('worker')).active.id, active.id)
+      assert.equal(active.readOnly, role !== 'implementation')
+      if (!active.readOnly) assert.equal(await worker.edit(), null)
+      else {
+        assert.match(await worker.edit(), /read-only/)
+        const verify = 'node "' + cli + '" verify '
+        for (const cmd of ['git diff HEAD', 'git status --short', 'node --test test.mjs'])
+          assert.equal(await worker.check(verify + cmd), null)
+        for (const cmd of ['git push', 'node --test ../x', 'node -e bad', 'git log > file', 'cmd /c dir'])
+          assert.match(await worker.check(verify + cmd), /read-only/)
+      }
+      t3.end(id, 'cancelled')
+      assert.match(await worker.edit(), /Inactive/)
+    }
+    assert.equal(record('parent'), null)
+  })
+}
+
 test('desktop hooks deny missing or unrelated checkouts and stale assignments before registration', async t => {
   const { t3, home, repo, tree, agent, parent, record } = fixture(t)
   init(repo)

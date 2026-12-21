@@ -7,12 +7,21 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { sameCheckout, store, within } from './store.mjs'
-import { assignment, dbFile, identify, stopped, verificationRole } from './t3.mjs'
+import { assignment, dbFile, desktopProject, identify, stopped, verificationRole } from './t3.mjs'
 import { nativeFraction } from './usage.mjs'
 
 const home = homedir()
 const root = join(home, '.local', 'state', 't3-pstack', 'continuity')
-export const session = (thread) => store(root, thread, (id, parent) => stopped(id, dbFile, parent))
+export function session(thread, dir = root, file = dbFile) {
+  return store(dir, thread, (id, parent) => stopped(id, file, parent), record => {
+    const a = assigned(record.thread, dir, file)
+    return a?.plain && !a.stale && a.assignmentId === record.assignmentId &&
+      a.parent === record.parentThread && a.task.id === record.parentId
+  })
+}
+
+export const desktopEnabled = existsSync(join(root, 'desktop-workers'))
+
 const sheet = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 't3-pstack', 'models.md')
 const skill = fileURLToPath(new URL('../skills/poteto-mode/SKILL.md', import.meta.url))
 const dispatch = fileURLToPath(new URL('../skills/poteto-mode/dispatch.md', import.meta.url))
@@ -28,12 +37,17 @@ const hasRecords = (dir) => existsSync(dir) && readdirSync(dir).some((name) => n
 export function assigned(thread, dir = root, file = dbFile) {
   const a = assignment(thread, file)
   if (!a || a.takeover) return a
-  if (a.unknown) return hasRecords(dir) ? a : null
+  if (a.unknown) return desktopEnabled || hasRecords(dir) ? a : null
   const parent = store(dir, a.parent).read()
   const task = parent?.kind === 'main' ? parent : null
   if (a.desktop && parent) {
     return { ...a, task, stale: !task || !a.active || !a.worktreePath || !!task.sandbox ||
       a.startedAt < task.createdAt }
+  }
+  if (desktopEnabled && a.desktop) {
+    const cwd = a.active && a.worktreePath && desktopProject(a.parent, file)
+    if (!cwd || !isAbsolute(cwd) || !a.dispatchRun) return { ...a, stale: true }
+    return { ...a, plain: true, task: { id: a.dispatchRun, cwd, models: '' } }
   }
   if (!a.brief && (!task || a.startedAt < task.createdAt)) return null
   const stale = !a.active || !task || a.startedAt < task.createdAt || a.brief?.id !== task.id
@@ -42,7 +56,8 @@ export function assigned(thread, dir = root, file = dbFile) {
 
 export function matchesAssignment(a, worker) {
   if (a?.desktop) {
-    return !!a.task && !a.stale && !!a.worktreePath && worker.parentThread === a.parent &&
+    return !!a.task && !a.stale && !!a.worktreePath && !!a.plain === !!worker.plain &&
+      worker.parentThread === a.parent &&
       worker.parentId === a.task.id && worker.assignmentId === a.assignmentId &&
       worker.role === a.role && worker.readOnly === verificationRole(a.role) &&
       sameCheckout(worker.cwd, resolve(a.worktreePath))
@@ -140,6 +155,7 @@ export function lifecycle(s, event, input, info) {
     s.finish(r.id)
     return ''
   }
+  if (r.plain) return ''
   if (!s.live(r)) return ''
   if (event === 'Stop') {
     if (info.pending === false) s.finish(r.id, true)
@@ -200,7 +216,7 @@ const plain = (...fields) => fields.map((value) => (value ?? '').trim().replace(
 export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile) {
   if (!thread) throw Error('No T3 thread ID. Use --thread with your current T3 parentThreadId.')
   const [action, id, ...values] = args
-  const s = store(dir, thread, (id, parent) => stopped(id, file, parent))
+  const s = session(thread, dir, file)
   if (action === 'status') {
     const active = s.read()
     if (!active) return { thread, active }
@@ -228,7 +244,7 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
       if (!sameCheckout(realpathSync.native(process.cwd()), cwd))
         throw Error('Run worker from the assigned worktree root')
       const active = s.begin({
-        kind: 'worker', assignmentId: delegation.assignmentId, parentThread: delegation.parent,
+        kind: 'worker', plain: delegation.plain, assignmentId: delegation.assignmentId, parentThread: delegation.parent,
         parentId: delegation.task.id, models: delegation.task.models, role: delegation.role,
         readOnly: verificationRole(delegation.role), goal: delegation.goal, cwd,
       })
@@ -306,9 +322,15 @@ export function artifactInput([name, text, ...extra]) {
   return { name, text }
 }
 
-function artifactRuntime() {
+export function verificationInput([exe, command, ...args]) {
+  if (!command || args.length > 64 || !args.every(value => /^[a-zA-Z0-9_./=+, -]{1,256}$/.test(value))) return false
+  if (exe === 'node') return command === '--test' && args.every(path => !path.startsWith('-') && readInput([path]))
+  return exe === 'git' && ['diff', 'status', 'log', 'show', 'rev-parse', 'ls-files'].includes(command)
+}
+
+function verificationRuntime(action) {
   const local = process.env.LOCALAPPDATA
-  const unavailable = Error('Install the Windows Worker Sandbox to create verification artifacts')
+  const unavailable = Error('Install the Windows Worker Sandbox runtime for verification')
   if (!local || !isAbsolute(local) || local.startsWith('\\\\')) throw unavailable
   const install = join(local, 'Programs/T3WorkerSandbox')
   function installed(path) {
@@ -322,7 +344,7 @@ function artifactRuntime() {
   const root = join(install, 'releases/pstack-' + id)
   return {
     node: installed(join(root, 'bin/node.exe')),
-    module: installed(join(root, 'sandbox/artifacts.mjs')),
+    module: installed(join(root, action === 'verify' ? 'sandbox/desktop.mjs' : 'sandbox/artifacts.mjs')),
   }
 }
 
@@ -375,18 +397,28 @@ function desktopRead(thread, action, values) {
   }
 }
 
-async function desktopArtifact(thread, values) {
-  const input = artifactInput(values)
-  if (!input) throw Error('Expected artifact NAME.EXT "short literal text" in a T3 worker')
+async function desktopVerification(thread, action, values) {
+  const input = action === 'artifact' ? artifactInput(values) : verificationInput(values)
+  if (!input) throw Error(action === 'artifact' ? 'Expected artifact NAME.EXT "short literal text" in a T3 worker' :
+    'Expected verify git diff or verify node --test with literal arguments')
   const { record, project } = desktopVerifier(thread)
 
-  const runtime = artifactRuntime()
+  const runtime = verificationRuntime(action)
   if (!sameCheckout(process.execPath, runtime.node)) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^NODE_/i.test(key)))
-    const child = spawnSync(runtime.node, [fileURLToPath(import.meta.url), '--thread', thread, 'artifact', ...values],
+    const child = spawnSync(runtime.node, [fileURLToPath(import.meta.url), '--thread', thread, action, ...values],
       { env, stdio: 'inherit', windowsHide: true })
     if (child.error) throw child.error
     process.exitCode = child.status ?? 1
+    return
+  }
+  if (action === 'verify') {
+    const { verify } = await import(pathToFileURL(runtime.module))
+    const [cwd, commonDir, gitDir] = gitDirectories(record.cwd)
+    const result = await verify({ cwd, commonDir, gitDir }, values)
+    process.stdout.write(result.stdout)
+    process.stderr.write(result.stderr)
+    process.exitCode = result.exitCode
     return
   }
   const { openDesktopArtifacts } = await import(pathToFileURL(runtime.module))
@@ -422,7 +454,7 @@ async function main() {
   const thread = args[0] === '--thread' ? args.splice(0, 2)[1] : current
   if (current && thread !== current) throw Error('Mismatched T3 thread')
   if (args[0] === 'read' || args[0] === 'guide') return desktopRead(thread, args[0], args.slice(1))
-  if (args[0] === 'artifact') return desktopArtifact(thread, args.slice(1))
+  if (args[0] === 'artifact' || args[0] === 'verify') return desktopVerification(thread, args[0], args.slice(1))
   if (args[0] === 'attest') {
     const s = session(thread)
     const { attest } = await import('./guard.mjs')

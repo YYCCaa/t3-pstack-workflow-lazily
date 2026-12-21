@@ -80,6 +80,11 @@ async function check(api, instanceId, driver, model, role, id) {
       assert.ok(!tools.has(name), 'Unexpected worker tool ' + name)
     const artifact = await tools.get('artifact').invoke({ name: 'report.txt', text: model })
     assert.equal(artifact.isError, false, artifact.content[0].text)
+    const record = store(registry, threadId).read()
+    const stamp = new Date(record.createdAt).toISOString().replaceAll(':', '-')
+    const path = [registration.role, record.id, 'verify-worker-tools', stamp, 'report.txt'].join('/')
+    assert.deepEqual(JSON.parse(artifact.content[0].text), { path })
+    assert.equal(readFileSync(join(repo, path), 'utf8'), model)
     if (tools.has('shell')) {
       const argv = [process.execPath, '-e', "require('fs').writeFileSync('tracked','changed')"]
       const result = await tools.get('shell').invoke({ argv })
@@ -93,10 +98,10 @@ async function check(api, instanceId, driver, model, role, id) {
 }
 
 const home = mkdtempSync(join(tmpdir(), 'worker-catalog-'))
+const repo = join(home, 'repo')
+const registry = join(home, 'registry')
 let api
 try {
-  const repo = join(home, 'repo')
-  const registry = join(home, 'registry')
   const root = join(home, 'host')
   mkdirSync(root)
   mkdirSync(repo)

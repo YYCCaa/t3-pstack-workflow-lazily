@@ -84,6 +84,19 @@ test('concurrent verification workers add new files exclusively under the origin
   await replacement.call(artifact)
 })
 
+test('the host can atomically replace a root file while a verifier holds its artifact directory', async t => {
+  const { service, owner, repo } = setup(t)
+  const s = await service.dispatch(owner, job)
+  const temp = join(repo, 'tracked.tmp')
+  writeFileSync(temp, 'saved')
+  renameSync(temp, join(repo, 'tracked'))
+  assert.equal(readFileSync(join(repo, 'tracked'), 'utf8'), 'saved')
+  assert.throws(() => renameSync(repo, repo + '-moved'))
+  assert.throws(() => renameSync(join(repo, 'tester'), join(repo, 'moved')))
+  const { path } = await s.call({ op: 'artifact', name: 'report', text: 'checked' })
+  assert.equal(readFileSync(join(repo, path), 'utf8'), 'checked')
+})
+
 test('verifier source, Git and artifacts stay read-only even to arbitrary nested code', async t => {
   const { service, owner, repo } = setup(t)
   const s = await service.dispatch(owner, job)

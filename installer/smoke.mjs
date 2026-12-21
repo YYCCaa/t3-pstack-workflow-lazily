@@ -53,6 +53,18 @@ try {
   } }))
   put(auth, 'sign-in stays here')
   put(config, 'model = "existing"\n[hooks.state.other]\ntrusted_hash = "previous"\n')
+  const state = join(home, '.t3-mxc/worker-service.json')
+  const started = execFileSync('pwsh.exe', ['-NoProfile', '-Command',
+    `(Get-Process -Id ${process.pid}).StartTime.ToUniversalTime().Ticks.ToString()`],
+    { env, encoding: 'utf8', windowsHide: true }).trim()
+  const record = { processId: process.pid, started, port: 37731, requestedStop: false }
+  const original = [settings, config, auth].map(read)
+  put(state, JSON.stringify(record))
+  run('Block a running backend before changing files', /finish active assignments/i)
+  assert.equal(existsSync(root), false)
+  assert.deepEqual([settings, config, auth].map(read), original)
+  assert.deepEqual(json(state), record)
+  put(state, JSON.stringify({ ...record, started: '1' }))
   run('Install in a temporary home')
   assert.match(read(pointer), /^[a-f0-9]{16}\n$/)
   const release = join(root, 'releases', 'pstack-' + read(pointer).trim())

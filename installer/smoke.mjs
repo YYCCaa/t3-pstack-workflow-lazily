@@ -25,6 +25,9 @@ const root = join(env.LOCALAPPDATA, 'Programs/T3WorkerSandbox')
 const desktop = join(home, '.t3/userdata')
 const protectedData = join(home, '.t3-mxc/userdata')
 const settings = join(desktop, 'settings.json')
+const protectedSettings = join(protectedData, 'settings.json')
+const codexHome = { name: 'CODEX_HOME', value: join(home, 'work codex'), sensitive: false }
+const claudeHome = { name: 'CLAUDE_CONFIG_DIR', value: join(home, 'work claude'), sensitive: false }
 const config = join(home, '.codex/config.toml')
 const sheet = join(home, '.config/t3-pstack/models.md')
 const profile = join('providers/antigravity', sha('antigravity'))
@@ -48,6 +51,10 @@ try {
   mkdirSync(env.LOCALAPPDATA, { recursive: true })
   put(settings, JSON.stringify({ preserved: true, providerInstances: {
     codex: { driver: 'codex', config: { launchArgs: '-c history.persistence=none' } },
+    workCodex: { driver: 'codex', environment: [codexHome,
+      { name: 'OPENAI_API_KEY', value: 'private', sensitive: true }] },
+    workClaude: { driver: 'claudeAgent', environment: [claudeHome,
+      { name: 'ANTHROPIC_AUTH_TOKEN', value: 'private', sensitive: false }] },
     claudeAgent: { driver: 'claudeAgent', environment: [
       { name: 'CLAUDE_CODE_PLUGIN_DIRS', value: 'D:\\existing', sensitive: false }] },
   } }))
@@ -87,6 +94,12 @@ try {
   for (const driver of ['codex', 'claudeAgent', 'antigravity'])
     assert.deepEqual(policy.providers[driver], { driver, verified: true })
   assert.equal(json(settings).preserved, true)
+  const protectedInstances = json(protectedSettings).providerInstances
+  assert.deepEqual(protectedInstances.workCodex.environment, [codexHome])
+  assert.deepEqual(protectedInstances.workClaude.environment, [claudeHome])
+  assert.match(read(join(codexHome.value, 'config.toml')), /pre_tool_use:0:0/)
+  for (const key of ['workCodex', 'workClaude'])
+    assert.deepEqual(policy.providers[key], { driver: json(settings).providerInstances[key].driver, verified: true })
   const { codex, claudeAgent } = json(settings).providerInstances
   assert.equal(codex.config.launchArgs, '-c history.persistence=none -c plugins.t3-pstack@t3-pstack.enabled=true')
   assert.equal(claudeAgent.environment[0].value, 'D:\\existing;' + join(home, '.local/share/t3-pstack/plugin'))
@@ -108,17 +121,22 @@ try {
     execFileSync(node, [join(repo, 'scripts/verify-worker-catalog.mjs')], { stdio: 'inherit' })
   }
 
-  const before = [settings, config, pointer].map(read)
+  const before = [settings, config, pointer, protectedSettings].map(read)
+  protectedInstances.workClaude.config = { homePath: join(home, 'other') }
+  put(protectedSettings, JSON.stringify({ providerInstances: protectedInstances }))
+  run('Reject a conflicting protected account', /Conflicting CLAUDE_CONFIG_DIR.*workClaude/)
+  assert.deepEqual(json(protectedSettings).providerInstances, protectedInstances)
+  put(protectedSettings, before[3])
   put(sheet, 'personal assignment\nsession hook: off\n')
   run('Repeat install')
-  assert.deepEqual([settings, config, pointer].map(read), before)
+  assert.deepEqual([settings, config, pointer, protectedSettings].map(read), before)
   assert.equal(read(sheet), 'personal assignment\nsession hook: off\n')
 
   const old = join(home, '.local/share/t3-pstack/plugin/README.md')
   put(old, 'older plugin')
   put(pointer, '0000000000000000\n')
   run('Upgrade an older deployment')
-  assert.deepEqual([settings, config, pointer].map(read), before)
+  assert.deepEqual([settings, config, pointer, protectedSettings].map(read), before)
   assert.equal(read(old), read(join(repo, 'plugin/README.md')))
   const backups = join(root, 'backups')
   const saved = readdirSync(backups).flatMap(dir => json(join(backups, dir, 'changes.json')))

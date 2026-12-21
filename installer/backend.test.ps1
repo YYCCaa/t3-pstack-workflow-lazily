@@ -11,7 +11,11 @@ function Get-ScheduledTask {
     if ($fixture.state) { [pscustomobject]@{ TaskName = 'T3 Worker Sandbox'; State = $fixture.state } }
 }
 function Disable-ScheduledTask { $fixture.state = 'Disabled' }
-function Get-NetTCPConnection { if ($fixture.busy) { [pscustomobject]@{ LocalPort = 37731 } } }
+function Get-NetTCPConnection {
+    param($OwningProcess)
+    if ($fixture.busy) { [pscustomobject]@{ LocalPort = 37731 } }
+    if ($OwningProcess -eq $PID) { [pscustomobject]@{ LocalAddress = '127.0.0.1' } }
+}
 function Start-Sleep {}
 @'
 switch ($args[0]) {
@@ -52,3 +56,13 @@ $fixture = @{ probes = 0 }
 & $setup Preflight
 if ((& $setup Start) -ne 'Ready on loopback') { throw 'Missing readiness check' }
 Write-Output 'Task preflight, startup and rollback fixtures passed.'
+
+Copy-Item -LiteralPath "$Release\ops\serve.ps1" -Destination "$root\ops"
+@'
+'[{"driver":"antigravity","status":"unauthenticated","models":[]}]'
+'@ | Set-Content "$root\ops\catalog.ps1"
+function Start-Process { Get-Process -Id $PID }
+function Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200; Content = '<html>' } }
+$ready = & "$root\ops\serve.ps1" Start -Release $Release
+if ($ready -notlike 'Ready on http://127.0.0.1:*' -or !$ready) { throw 'Sign-out blocked startup' }
+Write-Output 'Startup without an Antigravity sign-in passed.'

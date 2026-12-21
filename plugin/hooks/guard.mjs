@@ -5,8 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
-import { desktopRoleAllowed, verificationRole } from './t3.mjs'
-import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
+import { assignment, desktopRoleAllowed, verificationRole } from './t3.mjs'
+import { artifactInput, auditInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
 import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
 
 const duration = 5 * 60_000
@@ -249,8 +249,15 @@ const shellOptions = new Set([
   'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
 ])
 
-function continuityVerb(cmd, args, thread, task, assigned) {
+function continuityVerb(cmd, args, thread, task, assigned, tool) {
+  const main = task?.kind === 'main'
   const command = cmd.replace(/^& +(?=")/, '')
+  if (main) {
+    const field = { exec_command: 'cmd', run_command: 'CommandLine', Bash: 'command',
+      PowerShell: 'command', shell_command: 'command' }[tool]
+    if (!field || args[field] !== cmd || args.tty || args.IsBackground || args.run_in_background ||
+        args.sandbox_permissions === 'require_escalated' || /[%;&|<>^]/.test(command)) return
+  }
   if (!/^(?:node(?:\.exe)?|"[^"]+") +(?:--no-warnings +)?"/i.test(command) ||
       /[\x00-\x1f!\u2018-\u201f]/.test(cmd) ||
       ('toolSummary' in args && (typeof args.toolSummary !== 'string' || !('CommandLine' in args))) ||
@@ -262,12 +269,13 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if (!exactPath(rest.shift(), cliPath)) return
   if (rest[0] === '--thread' && rest.splice(0, 2)[1] !== thread) return
   const [verb, ...values] = rest
-  if ((!task || task.readOnly || verificationRole(task.role)) &&
+  if ((!task || main || task.readOnly || verificationRole(task.role)) &&
       (rest.some(value => /[%;&|<>^]/.test(value)) || cmd.includes("'"))) return
-  if (verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
-  if (assigned?.desktop && task?.readOnly) {
-    if (verb === 'artifact' && artifactInput(values)) return verb
-    if (verb === 'verify' && verificationInput(values)) return verb
+  if (!main && verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
+  if (main || (assigned?.desktop && task?.readOnly)) {
+    if (main && verb === 'audit' && auditInput(values)) return verb
+    if (!main && verb === 'artifact' && artifactInput(values)) return verb
+    if (verb === 'verify' && verificationInput(values, main)) return verb
     if (verb === 'read' && readInput(values)) return verb
     if (verb === 'guide' && values.length === 1 && guides.has(values[0])) return verb
   }
@@ -276,7 +284,8 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if (verb === 'finish' && values.length === 1) return verb
   if (verb === 'attest' && task.role === 'verifier' && values.length === 7) return verb
   if (verb === 'ack' && task.kind === 'main' && values.length === 3) return verb
-  if (['save', 'park', 'handoff'].includes(verb) && values.length >= 3 && values.length <= 5) return verb
+  if ((verb === 'save' || verb === 'park' || (!main && verb === 'handoff')) &&
+      values.length >= 3 && values.length <= 5) return verb
 }
 
 export function delegationInput(tool, args) {
@@ -306,6 +315,52 @@ export function checkDelegation(delegation) {
     throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
 }
 
+const t3Coordination = new Set([
+  'task_status', 'task_cancel', 'orchestrator_capabilities', 't3_submit_output',
+  't3_thread_read', 't3_thread_wait', 't3_thread_list', 't3_thread_search',
+  't3_worktree_list', 't3_worktree_status', 'pull_request_list', 'pull_request_read',
+  'read_issue', 'list_issues', 'ci_logs', 'list_thread_issues', 'list_thread_pull_requests',
+])
+
+function mainCoordination(s, task, tool, args) {
+  if (tool === 'call_mcp_tool') {
+    if (!['t3-code', 't3-code-direct'].includes(args.ServerName) ||
+        Object.keys(args).some(key => !['ServerName', 'ToolName', 'Arguments'].includes(key))) return false
+    tool = args.ToolName
+    args = typeof args.Arguments === 'string' ? JSON.parse(args.Arguments) : args.Arguments
+  } else {
+    tool = tool.replace(/^(?:mcp__t3[-_]code(?:[-_]direct)?__|t3-code(?:-direct)?\.)/, '')
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args) || args.environmentId) return false
+  if (tool === 'delegate_task') {
+    checkDelegation(args)
+    return true
+  }
+  if (tool === 't3_thread_send') {
+    if (typeof args.threadId !== 'string') return false
+    const child = assignment(args.threadId)
+    return child?.desktop && child.active && child.parent === s.thread &&
+      child.startedAt >= task.createdAt && !!linkedCheckout({ ...child, task })
+  }
+  return t3Coordination.has(tool)
+}
+
+function guardMain(s, task, input, tool, args, verb) {
+  if (verb) {
+    for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
+      if (path !== undefined && (!isAbsolute(path) || !sameCheckout(task.cwd, realpathSync.native(path))))
+        throw Error('Run from the active desktop main project root')
+    }
+    if (verb === 'audit') s.claim(task.id)
+  } else if (!readTool.test(tool) && !['web_search', 'update_plan'].includes(tool) &&
+             !mainCoordination(s, task, tool, args)) {
+    throw Error('Poteto main is read-only outside its audit directory. Delegate production edits with ' +
+      'delegate_task and isolation: "worktree". Run ' + cliCommand + ' guide dispatch alone, or use ' +
+      'the same CLI with read "src/file", verify git status, verify node --test or audit plan.md "progress".')
+  }
+  s.admit(task.id, { write: verb === 'audit' })
+}
+
 export function guard(s, input, inspect = inspectPR, { assigned = null, nested: isNested = false } = {}) {
   const task = s.read()
   if (task?.sandbox) throw Error('Sandbox admission pending')
@@ -313,13 +368,13 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   if (!task && !assigned) return
   const tool = input.tool_name ?? input.toolCall?.name
   const args = input.tool_input ?? input.toolCall?.args ?? {}
-  if (typeof tool !== 'string' || !tool || (input.toolCall && (input.tool_name || input.tool_input)))
+  if (typeof tool !== 'string' || !tool || (input.toolCall && ('tool_name' in input || 'tool_input' in input)))
     throw Error('Missing or ambiguous tool identity')
   const desktopRoot = assigned?.desktop && linkedCheckout(assigned)
   const shell = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i.test(tool)
   const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
   if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
-  const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned) : undefined
+  const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned, tool) : undefined
   const workerRoot = desktopRoot || (task?.kind === 'worker' && task.cwd)
   if (workerRoot && (verb || desktopRoot)) {
     const allowed = verb || !task ? sameCheckout : within
@@ -339,6 +394,10 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
       if (paths.length === 1 && workerGuide(paths[0])) return
     }
     refuseUnregistered(assigned)
+  }
+  if (task.kind === 'main') {
+    if (isNested) throw Error('Use a separate T3 worktree worker for Poteto delegation')
+    return guardMain(s, task, input, tool, args, verb)
   }
   const revoked =
     !s.live(task) ||
@@ -385,7 +444,7 @@ export function protectSandboxCommand(command) {
       /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 
-function protect(s, task, { tool, args, shell, cmd, cwd: from }, inspect) {
+export function protect(s, task, { tool, args, shell, cmd, cwd: from }, inspect = inspectPR) {
   if (/(?:^|_)(?:merge_pull_request|pull_request_merge|force_push|worktree_remove)(?:_|$)/i.test(tool))
     throw Error('Use the guarded Git or merge command')
   const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)

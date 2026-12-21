@@ -10,6 +10,11 @@ export async function pretool(provider, body) {
       const { assigned, session, desktopEnabled } = await import('./continuity.mjs')
       const s = session(thread)
       const task = s.read()
+      if (process.env.T3CODE_THREAD_ID && (input.session_id || input.conversationId)) {
+        const native = identifyTool(input, null).thread
+        if (native && native !== thread && (task?.kind === 'main' || session(native).read()?.kind === 'main'))
+          throw Error('Unverified T3 main session')
+      }
       const delegation = assigned(thread)
       if (desktopEnabled && !task && !delegation) {
         const { checkDelegation, delegationInput } = await import('./guard.mjs')
@@ -21,6 +26,7 @@ export async function pretool(provider, body) {
         }
       }
       if (delegation || task) {
+        if (mismatch && task?.kind === 'main') throw Error('Unverified T3 main session')
         if ((nested || mismatch) && (task?.kind === 'worker' || delegation && !delegation.takeover))
           throw Error('Worker revoked or unverified T3 worker session')
         const { guard } = await import('./guard.mjs')

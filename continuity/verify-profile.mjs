@@ -74,14 +74,16 @@ export async function verifyProfile(host, dir, manifest) {
     t3.open(env.T3CODE_THREAD_ID)
     t3.turn(env.T3CODE_THREAD_ID)
     const main = session.begin({ goal: 'check', cwd: repo })
-    assert.deepEqual(run('git status'), {})
-    for (const command of ['git push --force', 'Remove-Item important.txt']) {
+    const cli = join(dir, 'hooks/continuity.mjs')
+    const status = `node "${cli}" verify git status`
+    assert.deepEqual(run(status), {})
+    assert.deepEqual(run(`node "${cli}" guide dispatch`), {})
+    for (const command of ['git status', 'git push --force', 'Remove-Item important.txt', 'Set-Content file text']) {
       const result = run(command)
       assert.equal(ag ? result.decision : result.hookSpecificOutput?.permissionDecision, 'deny')
     }
 
     const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', tree, 'check', host)
-    const cli = join(dir, 'hooks/continuity.mjs')
     const register = (thread, cwd) => {
       assert.equal(denied(`node "${cli}" worker`, thread, cwd), undefined)
       return JSON.parse(execFileSync(process.execPath, [cli, 'worker'], {
@@ -117,8 +119,8 @@ export async function verifyProfile(host, dir, manifest) {
     assert.equal(denied(artifact, review, reviewTree), undefined)
     assert.match(denied(artifact + ' && npm test', review, reviewTree), /read-only/)
 
-    for (let i = 1; i < 12; i++) assert.equal(denied('git status'), undefined)
-    assert.equal(denied('git status'), undefined)
+    for (let i = 1; i < 12; i++) assert.equal(denied(status), undefined)
+    assert.equal(denied(status), undefined)
     assert.equal(denied(`node "${cli}" save ${main.id} "probed" "finish"`), undefined)
     execFileSync(process.execPath, ['--no-warnings', cli, 'save', main.id, 'probed', 'finish'], {
       cwd: repo,
@@ -127,7 +129,7 @@ export async function verifyProfile(host, dir, manifest) {
       timeout: 10000,
     })
     assert.equal(session.read().done, 'probed')
-    assert.deepEqual(run('git status'), {})
+    assert.deepEqual(run(status), {})
     const scripts = join(dir, 'skills/poteto-mode/scripts/watch-pr')
     const { readSnapshot, createQueueState, applyQueueSnapshot, evaluateQueue } = await import(
       pathToFileURL(join(scripts, 'policy.ts'))

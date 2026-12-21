@@ -62,6 +62,7 @@ test('same thread recovers verified checkpoint and pinned models across compacti
   const restore = fire('a', 'SessionStart', { source: 'compact' })
   assert.match(restore, /SKILL.md/)
   assert.match(restore, /dispatch\.md/)
+  assert.match(restore, /continuity\.mjs" guide dispatch/)
   assert.doesNotMatch(restore, /worker\.md/)
   assert.doesNotMatch(restore, /command passed/)
   const r = run('a', 'status').active

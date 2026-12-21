@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { store } from './store.mjs'
-import { approve, guard, attest } from './guard.mjs'
+import { approve, guard, attest, protect } from './guard.mjs'
 import { fileURLToPath } from 'node:url'
 
 const shell = (command, cwd) => ({ tool_name: 'Bash', tool_input: { command }, cwd })
@@ -20,9 +20,41 @@ function fixture(t) {
   return { s, cwd, dir, home, main }
 }
 
-test('one approval covers exactly one command for five minutes', (t) => {
+test('desktop main accepts only standalone literal commands for this CLI, thread and checkout', t => {
+  const { s, cwd, home, main } = fixture(t)
+  const cli = fileURLToPath(new URL('continuity.mjs', import.meta.url)).replaceAll('\\', '/')
+  const explicit = '"' + process.execPath.replaceAll('\\', '/') + '" "' + cli + '"'
+  const prefix = 'node "' + cli + '" '
+  const command = prefix + 'guide dispatch'
+  const call = (cmd, extra = {}) => guard(s, { tool_name: 'exec_command', tool_input: { cmd, ...extra }, cwd })
+  for (const text of [command, prefix + '--thread "parent" status', explicit + ' read file.txt',
+    '& ' + explicit + ' guide skill', prefix + 'save ' + main.id + ' "progress" "next"',
+    prefix + 'verify git diff origin/main HEAD', prefix + 'verify node --test test.mjs']) call(text)
+  for (const text of [
+    command.replace(cli, home + '/continuity.mjs'), command.replace('node', 'env node'),
+    'cmd /c ' + command, 'powershell -Command ' + command, 'node -r ./file.js "' + cli + '" status',
+    command + '; echo test', command + '\nwhoami', command + ' > file', command + ' &',
+    prefix + '--thread other status', prefix + '--thread parent --thread other status',
+    prefix + 'audit plan.md "$(whoami)"', prefix + 'audit plan.md "bad%PATH%"',
+    prefix + 'audit plan.md "bad\`n"', prefix + 'audit plan.md "bad” & whoami & “text"',
+    prefix + 'audit plan.md "ok" extra', prefix + 'audit decisions.tsv "a" > decisions.tsv',
+    prefix + 'verify git diff --output=tracked', prefix + 'verify git log --ext-diff',
+    prefix + 'artifact a.txt "bad"', prefix + 'begin task', prefix + 'handoff ' + main.id + ' a b',
+  ]) assert.throws(() => call(text), /guide dispatch/, text)
+  for (const extra of [{ env: { NODE_OPTIONS: '-r ./other' } }, { command: command }, { shell: 'bash' },
+    { tty: true }, { run_in_background: true }, { sandbox_permissions: 'require_escalated' }])
+    assert.throws(() => call(command, extra), /Poteto main/)
+  assert.throws(() => call(command, { workdir: home }), /project root/)
+  assert.throws(() => guard(s, { tool_name: 'exec_command', tool_input: { command } }), /Poteto main/)
+  assert.throws(() => guard(s, { ...shell(command, cwd), toolCall: { name: 'edit_file' } }), /ambiguous/)
+  for (const tool_name of ['functions.exec', 'write_stdin', 'node_repl', 'MultiEdit', 'Write', 'Task',
+    'send_message', 'mcp__evil__task_status', 't3-code.apply_patch', 't3_thread_handoff', 'schedule_task'])
+    assert.throws(() => guard(s, { tool_name }), /Poteto main/, tool_name)
+})
+
+test('the operation gate scopes approval to one command for five minutes', (t) => {
   const { s, cwd } = fixture(t)
-  const run = (cmd = 'terraform destroy') => guard(s, shell(cmd, cwd))
+  const run = (cmd = 'terraform destroy') => protect(s, s.read(), { tool: 'Bash', shell: true, cmd, cwd })
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
   run('git status')
@@ -30,6 +62,7 @@ test('one approval covers exactly one command for five minutes', (t) => {
   const accept = () => assert.ok(approve(s, 'approve pstack ' + s.read().gate.pending.code))
   assert.equal(approve(s, 'be autonomous'), false)
   accept()
+  assert.throws(() => guard(s, shell('terraform destroy', cwd)), /Poteto main/)
   assert.throws(() => run('terraform apply'), /approve pstack/)
   accept()
   now += 300001
@@ -45,7 +78,7 @@ test('one approval covers exactly one command for five minutes', (t) => {
   )
   assert.throws(() => run('git worktree remove --force fake'), /absolute_path/i)
   assert.throws(
-    () => guard(s, { tool_name: 'apply_patch', tool_input: { command: '*** Delete File: file' }, cwd }),
+    () => protect(s, s.read(), { tool: 'apply_patch', cmd: '', args: { command: '*** Delete File: file' }, cwd }),
     /approve/,
   )
 })
@@ -62,7 +95,7 @@ test('worker lease fences the parent and expires on parent interruption', (t) =>
     cwd,
   })
   const edit = { tool_name: 'Edit', tool_input: { file_path: 'x' }, cwd }
-  assert.throws(() => guard(s, edit), /leased/)
+  assert.throws(() => guard(s, edit), /Poteto main/)
   const assigned = { parent: 'parent', task: main, brief: { id: main.id, role: 'feature' }, worktreePath: null }
   const check = (input) => guard(child, input, undefined, { assigned })
   check(edit)
@@ -83,7 +116,7 @@ test('worker lease fences the parent and expires on parent interruption', (t) =>
 
 test('all three provider hook formats deny a dangerous call and leave ordinary chats alone', (t) => {
   const { home, cwd, s } = fixture(t)
-  const invoke = (provider, input, thread = 'parent', entry = 'pretool.mjs') => {
+  const invoke = (provider, input, thread = 'parent') => {
     const env = {
       ...process.env,
       USERPROFILE: home,
@@ -92,8 +125,7 @@ test('all three provider hook formats deny a dangerous call and leave ordinary c
       T3CODE_THREAD_ID: thread,
     }
     const args = [
-      fileURLToPath(new URL(entry, import.meta.url)),
-      ...(entry === 'pretool.mjs' ? [] : ['hook']),
+      fileURLToPath(new URL('pretool.mjs', import.meta.url)),
       provider,
     ]
     const result = execFileSync(process.execPath, args, {
@@ -117,16 +149,7 @@ test('all three provider hook formats deny a dangerous call and leave ordinary c
     const reply = invoke(p, input)
     assert.equal(ag ? reply.decision : reply.hookSpecificOutput?.permissionDecision, 'deny')
     assert.deepEqual(invoke(p, input, 'idle'), {})
-    const prompt = 'approve pstack ' + s.read().gate.pending.code
-    invoke(
-      p,
-      ag
-        ? { hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: prompt }
-        : { hook_event_name: 'UserPromptSubmit', prompt },
-      'parent',
-      'continuity.mjs',
-    )
-    assert.deepEqual(invoke(p, input), {})
+    assert.equal(s.read().gate, undefined)
   }
 })
 
@@ -164,9 +187,9 @@ test('only a clean separate verifier can attest the exact repository, PR, base a
   })
   const record = (verdict) =>
     attest(child, s, worker.id, ['fixture/repo', '7', 'main', head, base, verdict])
-  const cmd = shell('gh pr merge 7 --repo fixture/repo --squash --match-head-commit ' + head, cwd)
+  const cmd = 'gh pr merge 7 --repo fixture/repo --squash --match-head-commit ' + head
   const run = (facts = {}) =>
-    guard(s, cmd, () => ({
+    protect(s, s.read(), { tool: 'Bash', shell: true, cmd, cwd }, () => ({
       state: 'OPEN',
       isDraft: false,
       mergeStateStatus: 'CLEAN',

@@ -39,6 +39,17 @@ export function pinDirectory(path, { projectRoot = false } = {}) {
   return () => close(handle)
 }
 
+// Keep an existing audit file in place while the container reopens it for writing.
+export function pinAuditFile(path) {
+  const handle = pin(path, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ | FILE_SHARE_WRITE)
+  const info = Buffer.alloc(8)
+  if (!attributes(handle, 9, info, info.length) || (info.readUInt32LE() & 0x410) !== 0) {
+    close(handle)
+    throw Error('Expected an audit file without a reparse point')
+  }
+  return () => close(handle)
+}
+
 export function pinFile(path) {
   const handle = pin(path, 0)
   const info = Buffer.alloc(1024)

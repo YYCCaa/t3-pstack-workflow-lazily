@@ -107,6 +107,56 @@ function init(cwd) {
 }
 
 for (const provider of providers) {
+  test(provider + ' confines an active desktop main even without the desktop-workers marker', async t => {
+    const { repo, tree, agent, parent, env, record, t3 } = fixture(t)
+    const git = init(repo)
+    const { main, id } = await parent(provider)
+    const prefix = 'node "' + cli + '" '
+    const command = '[IO.File]::Open("plugin/hooks/guard.mjs", "Open", "Write").Close()'
+    for (const denied of [
+      main.check(command), main.edit(), main.call('exec_command', { cmd: command }),
+      main.call('apply_patch', { command: '*** Update File: plugin/hooks/guard.mjs' }),
+      main.call('mcp__unknown__read'), main.call('spawn_agent'), main.call('Agent'),
+      main.call('mcp__t3_code__t3_thread_launch'), main.call('mcp__t3_code__t3_thread_send', { threadId: 'other' }),
+      main.call('call_mcp_tool', { ServerName: 'other', ToolName: 'task_status', Arguments: {} }),
+      main.call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'task_status', Arguments: {}, tool_name: 'run' }),
+      main.call('exec_command', { cmd: prefix + 'status', shell: 'other' }),
+      main.check(prefix + 'read ../other'), main.check(prefix + 'verify node -e test'),
+      main.check(prefix + 'audit ../plan.md "progress"'), main.check(prefix + 'status && git status'),
+      main.check('git status'), main.check(prefix + 'worker'), main.check(prefix + 'finish wrong'),
+    ]) assert.match(await denied, /Poteto main/)
+    assert.equal(record('p').generation, undefined)
+    assert.equal(await main.read(), null)
+    assert.equal(await main.call('update_plan'), null)
+    assert.equal(await main.call('t3-code-direct.t3_thread_wait'), null)
+    assert.equal(await main.call('mcp__t3_code__orchestrator_capabilities'), null)
+    assert.equal(await main.dispatch(), null)
+    git('worktree', 'add', '-b', 'worker', tree)
+    const threadId = t3.desktop('p', 'job', 'implementation', tree, 'build', provider)
+    const send = () => main.call('mcp__t3_code__t3_thread_send', { threadId, message: 'progress' })
+    assert.equal(await send(), null)
+    t3.end(threadId)
+    assert.match(await send(), /Poteto main/)
+    assert.match(await agent(provider, 'p', repo, { session_id: 'wrong' }).read(), /Unverified/)
+    assert.match(await agent(provider, 'other', repo, { session_id: 'native:p' }).edit(), /Unverified/)
+    for (const args of ['guide skill', 'guide dispatch', 'read "tracked"', 'verify git status', 'verify node --test',
+      'audit plan.md "progress"', 'audit decisions.tsv "row\\tvalue"'])
+      assert.equal(await main.check(prefix + args), null, args)
+    const run = (cwd, ...args) => promisify(execFile)(process.execPath, [cli, ...args], {
+      cwd, env: { ...env, T3CODE_THREAD_ID: 'p' }, windowsHide: true,
+    })
+    writeFileSync(join(repo, 'tracked'), 'example')
+    assert.equal((await run(repo, 'read', 'tracked')).stdout, 'example')
+    await assert.rejects(run(tree, 'read', 'tracked'), /project root/)
+    await assert.rejects(run(repo, 'audit', 'plan.md', 'progress'), /Windows Worker Sandbox/)
+    await assert.rejects(run(repo, 'verify', 'git', 'status'), /Windows Worker Sandbox/)
+    await assert.rejects(run(repo, 'artifact', 'test.txt', 'progress'), /desktop main/)
+    await main.run('save', id, 'inspected', 'delegate')
+    await main.run('finish', id)
+    assert.equal(await main.edit(), null)
+    await assert.rejects(run(repo, 'audit', 'plan.md', 'progress'), /Active desktop main/)
+  })
+
   test(provider + ' requires explicit registration and confines verification roles', async t => {
     const { t3, home, repo, state, agent, parent, record, env } = fixture(t)
     const git = init(repo)
@@ -584,7 +634,8 @@ for (const provider of providers) {
         ...record(thread), steps: 100, sinceSave: 100, rotationRequested: true,
       }))
       assert.equal(await who.read(), null)
-      assert.equal(await who.edit(), null)
+      const write = () => who === main ? who.check('node "' + cli + '" audit plan.md "step"') : who.edit()
+      assert.equal(await write(), null)
       const status = (await who.run('status')).active
       for (const key of ['sinceSave', 'due', 'limit', 'rotationRequested'])
         assert.equal(Object.hasOwn(status, key), false)
@@ -597,8 +648,9 @@ for (const provider of providers) {
       })
       assert.equal(result.trim(), provider === 'antigravity' ? '{}' : '')
       await assert.rejects(who.run('save', taskId, '', ''), /Specify progress/)
-      assert.deepEqual(await who.run('save', taskId, 'built; 50% (a|b) > c & d', 'test'), { saved: taskId })
-      assert.equal(await who.edit(), null)
+      const progress = who === main ? 'build checked' : 'built; 50% (a|b) > c & d'
+      assert.deepEqual(await who.run('save', taskId, progress, 'test'), { saved: taskId })
+      assert.equal(await write(), null)
     }
   })
 }
@@ -732,28 +784,29 @@ test('a cancelled or orphaned worker stops, then the user may reuse its chat', a
   assert.equal(await orphan.edit(), null)
 })
 
-test('a parent returns to its checkout only after T3 proves the writer and descendants stopped', async (t) => {
+test('a parent recovers audit access only after T3 proves the writer and descendants stopped', async (t) => {
   const { t3, parent, record } = fixture(t)
   const { main, child } = await parent()
-  assert.equal(await main.edit(), null)
+  const audit = () => main.check('node "' + cli + '" audit plan.md "progress"')
+  assert.equal(await audit(), null)
   assert.equal(record('p').generation, 1)
   const worker = child('w')
   const { id: workerId, generation } = await worker.register()
   assert.equal(generation, 2)
   assert.equal(await worker.edit(), null)
-  assert.match(await main.edit(), /leased to thread w, generation 2/)
-  assert.equal(await main.check('git status'), null)
+  assert.match(await audit(), /leased to thread w, generation 2/)
+  assert.equal(await main.check('node "' + cli + '" verify git status'), null)
   assert.equal(await main.dispatch(), null)
   assert.equal(await main.call('mcp__t3_code__task_status'), null)
-  assert.match(await main.call('mcp__files__move'), /leased to thread w|already has a writer/)
+  assert.match(await main.call('mcp__files__move'), /Poteto main/)
 
   t3.delegate('w', 'deep')
   await worker.run('finish', workerId)
-  assert.match(await main.edit(), /leased to thread w/)
+  assert.match(await audit(), /leased to thread w/)
   t3.end('w')
-  assert.match(await main.edit(), /descendants stopped/)
+  assert.match(await audit(), /descendants stopped/)
   t3.end('deep')
-  assert.equal(await main.edit(), null)
+  assert.equal(await audit(), null)
   assert.equal(record('p').generation, 3)
 })
 
@@ -821,11 +874,11 @@ test('readers share a checkout with one writer, and no one writes into another c
   }
   assert.equal(await writer.edit(), null)
   const intruder = { file_path: join(tree, 'file') }
-  assert.match(await main.call('Edit', intruder), /leased to thread w/)
+  assert.match(await main.call('Edit', intruder), /Poteto main/)
   const nested = agent('claude', 'p', tree, { agent_id: 'sub' })
-  assert.match(await nested.edit(), /leased to thread w/)
+  assert.match(await nested.edit(), /separate T3 worktree/)
   t3.end('w')
-  assert.equal(await main.call('Edit', intruder), null)
+  assert.match(await main.call('Edit', intruder), /Poteto main/)
 })
 
 test('notebooks and patch moves respect the writer checkout and edits require targets', async (t) => {
@@ -836,7 +889,7 @@ test('notebooks and patch moves respect the writer checkout and edits require ta
   const notebook = (dir) => ({ notebook_path: join(dir, 'sample.ipynb') })
   assert.equal(await writer.call('NotebookEdit', notebook(tree)), null)
   assert.match(await writer.call('NotebookEdit', notebook(repo)), /outside/)
-  assert.match(await main.call('NotebookEdit', notebook(tree)), /leased/)
+  assert.match(await main.call('NotebookEdit', notebook(tree)), /Poteto main/)
   for (const tool of ['Edit', 'Write', 'NotebookEdit', 'apply_patch']) {
     assert.match(await writer.call(tool), /target path/)
   }
@@ -865,7 +918,7 @@ test('records from the previous version keep working without a lease', async (t)
   }
   assert.equal((await main.run('status')).active.cwd, repo)
   assert.equal(await worker.edit(), null)
-  assert.match(await main.edit(), /leased to thread w/)
+  assert.match(await main.check('node "' + cli + '" audit plan.md "progress"'), /leased to thread w/)
   assert.equal(record('p').generation, undefined)
 })
 
@@ -959,6 +1012,6 @@ test('a current worker cannot write with missing or mismatched lease identity', 
   assert.match(await worker.edit(), /Stale checkout generation/)
   assert.match(await worker.dispatch(), /Stale checkout generation/)
   assert.equal((await worker.run('status')).revoked, true)
-  assert.match(await main.edit(), /Missing checkout lease/)
+  assert.match(await main.check('node "' + cli + '" audit plan.md "progress"'), /Missing checkout lease/)
   await assert.rejects(child('replacement').register(), /Missing checkout lease/)
 })

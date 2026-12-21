@@ -97,20 +97,35 @@ export function workload(a, argv, { stdin, signal, timeoutMs = 30000 } = {}) {
   return execute({ ...policy(a, false), command: argv.map(quote).join(' '), timeoutMs }, stdin, signal)
 }
 
-function createArtifact() {
+function writeText() {
   const fs = require('node:fs')
-  const { file, text } = JSON.parse(fs.readFileSync(0, 'utf8'))
-  fs.writeFileSync(file, text, { flag: 'wx', flush: true })
-  if (fs.readFileSync(file, 'utf8') !== text) throw Error('Artifact verification failed')
+  const { file, text, existing, append } = JSON.parse(fs.readFileSync(0, 'utf8'))
+  const fd = fs.openSync(file, !existing ? 'wx' : append ? fs.constants.O_WRONLY | fs.constants.O_APPEND : 'r+')
+  try {
+    const entry = fs.fstatSync(fd)
+    if (!entry.isFile() || entry.nlink !== 1) throw Error('Unsupported file or hard link')
+    if (existing && !append) fs.ftruncateSync(fd)
+    fs.writeFileSync(fd, text)
+    fs.fsyncSync(fd)
+  } finally { fs.closeSync(fd) }
+  if (!append && fs.readFileSync(file, 'utf8') !== text) throw Error('Artifact verification failed')
 }
 
-export async function createArtifactExclusive(directory, name, text, signal) {
+async function writeContained(directory, input, signal) {
   const runtime = dirname(process.execPath)
   const request = container(runtime, { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: 'NUL' }, [runtime], [directory])
-  const command = [process.execPath, '-e', '(' + createArtifact.toString() + ')()'].map(quote).join(' ')
-  const result = await execute({ ...request, command, timeoutMs: 30000 },
-    JSON.stringify({ file: join(directory, name), text }), signal)
+  const command = [process.execPath, '-e', '(' + writeText.toString() + ')()'].map(quote).join(' ')
+  const result = await execute({ ...request, command, timeoutMs: 30000 }, JSON.stringify(input), signal)
   if (result.exitCode || result.stderr) throw Error('Artifact creation failed')
+}
+
+export function createArtifactExclusive(directory, name, text, signal) {
+  return writeContained(directory, { file: join(directory, name), text }, signal)
+}
+
+export function writeAuditFile(directory, name, text, { existing, append }) {
+  if (append && !text.endsWith('\n')) text += '\n'
+  return writeContained(directory, { file: join(directory, name), text, existing, append })
 }
 
 // Only this fixed program gets the project record mount. Never run worker commands here.

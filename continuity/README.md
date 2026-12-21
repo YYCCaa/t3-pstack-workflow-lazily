@@ -18,6 +18,14 @@ Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. O
 
 Read the needed skills, playbooks and model guidance before `begin`. While the main record is active, the pre-tool hook denies calls by default. It blocks arbitrary shell commands, patches, edits, unknown tools and provider-native delegation. Use native reads, safe T3 coordination and [named worktree workers](#registration) for production changes and deliverables. Ordinary desktop chats without an active main record keep their existing behavior.
 
+On recovery without native reads, use the following commands in order to reload the main instructions, shared skill and task record. Run each command separately.
+
+```text
+node "<absolute plugin root>/hooks/continuity.mjs" guide dispatch
+node "<absolute plugin root>/hooks/continuity.mjs" guide skill
+node "<absolute plugin root>/hooks/continuity.mjs" status
+```
+
 Run each command alone from the project root using the installed provider's absolute plugin path. The [guide and file reads](#desktop-reads) also work here. Substitute actual revisions for `BASE` and `HEAD`. Test filenames are optional.
 
 ```text

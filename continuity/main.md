@@ -34,7 +34,8 @@ Before `begin`, read the needed playbooks, skills and model guidance. While the 
 
 Use the installed CLI for these operations, including on recovery.
 
-- Read a checkout file with `read "src/file.mjs"`. Use `guide worker`, `guide agent` or `guide skill` for installed instructions.
+- On recovery without native reads, run `guide dispatch` to read this file, then `guide skill` and `status` in separate calls.
+- Read a checkout file with `read "src/file.mjs"`. Use `guide worker` and `guide agent` for the installed worker instructions and persona.
 - Run `verify git status`, `verify git diff BASE HEAD` with actual revisions, or `verify node --test` with optional checkout-relative test files.
 - Run `audit plan.md "plain text"` to replace the plan. The CLI selects the active ID and returns JSON with the saved `path`. Use `resume.md`, `evidence/name.txt` or `scratch/name.txt` the same way. Only `decisions.tsv` appends. Use literal `\t` and `\n` for tabs and newlines. Keep each entry within 4096 UTF-8 bytes and follow the same punctuation limits as `artifact`. Avoid quotes, shell operators and variable expansion.
 

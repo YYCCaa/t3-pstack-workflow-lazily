@@ -185,6 +185,7 @@ async function mainChecks(t, home, setupEnv, plugins, provider, full) {
   await t.test('active main can read project files and installed guides', () => {
     assert.deepEqual(run(['read', file]), source)
     for (const [name, path] of [
+      ['dispatch', 'skills/poteto-mode/dispatch.md'],
       ['worker', 'skills/poteto-mode/worker.md'],
       ['skill', 'skills/poteto-mode/SKILL.md'],
       ['agent', 'agents/poteto-agent.md'],

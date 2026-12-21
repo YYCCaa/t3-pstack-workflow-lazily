@@ -33,7 +33,7 @@ for (const name of [...tracked].sort()) {
   if (/^(plugin|profiles|licenses)\//.test(name)) add(name)
 }
 moduleFile('sandbox/preload.mjs')
-if (tracked.has('sandbox/artifacts.mjs')) moduleFile('sandbox/artifacts.mjs')
+moduleFile('sandbox/artifacts.mjs')
 for (const name of ['serve.ps1', 'catalog.ps1', 'login-task.ps1']) add('sandbox/' + name, 'ops/' + name)
 for (const name of ['install.mjs', 'codex.mjs', 'shortcuts.ps1', 'backend.ps1']) add('installer/' + name)
 const hashes = Object.fromEntries([...project].map(([name, bytes]) => [name, sha(bytes)]))

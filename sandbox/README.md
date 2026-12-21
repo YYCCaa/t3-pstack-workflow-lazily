@@ -4,7 +4,7 @@ This opt-in source integration for T3 v0.1.16 uses your existing T3 subscription
 
 ## Use the Windows deployment
 
-The installed T3 Code desktop and the protected backend both use version 0.1.16. On the ordinary desktop connection, [Poteto provider hooks](../continuity/README.md#registration) automatically register local worktree delegations from an active Poteto parent. This path provides checkout leases and checkpoint tracking. For MXC process isolation and host-controlled commits, select **Windows Worker Sandbox**. It runs on loopback port 37731 with a separate database in `%USERPROFILE%\.t3-mxc`.
+The [Windows installer](../installer/README.md) targets T3 Code 0.1.16. On the ordinary desktop connection, each delegated Poteto worker must [register its assigned worktree](../continuity/README.md#registration) for checkout leases and checkpoint tracking. For automatic host registration, MXC process isolation, and host-controlled commits, select **Windows Worker Sandbox**. It runs on loopback port 37731 with a separate database in `%USERPROFILE%\.t3-mxc`.
 
 After pairing once, sign in to Windows and open T3 Code normally. The **T3 Worker Sandbox** scheduled task starts the protected backend for the signed-in user. T3 reconnects with the saved pairing, even if you open the desktop first. A reboot alone does not require another token. If a credential expires or is revoked, use the pairing shortcut.
 
@@ -20,7 +20,7 @@ Open a fresh local thread in the registered project and choose a model in T3. Th
 
 In this profile an unlisted assignment gets an isolated worktree with no commit paths, extra executables or evidence. A host grant can add exact paths, programs and evidence for a role and base. Publishing still needs approval for the precise tree. The standalone opt-in preload without the marker still requires explicit grants.
 
-The deployment reuses the desktop's Antigravity instance through a directory junction under `userdata/providers/antigravity`. Sign-in, sign-out and changes to that provider profile affect both environments. Never recursively clean through the junction. Codex and Claude Agent use the existing Windows user's sign-ins. The app package and installed plugin files are unchanged.
+The deployment reuses the desktop's Antigravity instance through a directory junction under `userdata/providers/antigravity`. Sign-in, sign-out and changes to that provider profile affect both environments. Never recursively clean through the junction. Codex and Claude Agent use the existing Windows user's sign-ins. Setup updates the provider plugins and leaves the T3 desktop application intact.
 
 Use PowerShell 7.5 or newer to check the service and the current catalog.
 

@@ -2,7 +2,11 @@
 
 # edit-pstack
 
-This repository tracks the deployed t3-pstack 3.1.2 files. The existing
+[Install or upgrade T3 pstack on Windows](installer/README.md) with
+`T3-Pstack-Setup.exe`. The installer includes the protected Windows backend
+and uses your existing GPT, Claude, and Gemini sign-ins in T3 Code.
+
+This repository tracks the t3-pstack 3.1.2 files. The separate
 [`continuity/`](continuity/) installer builds its overlay from the manual
 installation. It does not deploy this snapshot.
 
@@ -13,6 +17,11 @@ installation. It does not deploy this snapshot.
 
 ## Worker registration
 
+In **Windows Worker Sandbox**, the host registers workers automatically
+before launch. MXC isolates their commands. Reviewers and testers can
+[create verification reports](sandbox/README.md#save-verification-artifacts)
+in the original project.
+
 On the ordinary T3 Code desktop connection, an active Poteto parent uses local
 `delegate_task` calls with a named role, a unique `clientRequestId` and
 `isolation: "worktree"`. Each desktop worker first runs
@@ -21,7 +30,7 @@ checkout. Codex, Claude and Antigravity hooks verify the parent request and
 linked Git worktree. Review and test roles are read-only. The parent can
 inspect active workers with `continuity.mjs status`. Registered reviewers and
 testers can [add verification artifacts](continuity/README.md#desktop-verification-artifacts)
-through the installed Windows Worker Sandbox. Tests require an enrolled session.
+through the installed MXC runtime. Running tests as a verifier requires an enrolled session.
 Ordinary chats remain outside Poteto. See [registration](continuity/README.md#registration)
 for the distinction between checkout ownership and MXC process isolation.
 

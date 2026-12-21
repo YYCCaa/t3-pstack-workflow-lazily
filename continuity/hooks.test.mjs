@@ -260,6 +260,52 @@ test('only an active desktop verifier can use the installed artifact writer', as
   await assert.rejects(call(), /Active desktop/)
 })
 
+for (const provider of providers) {
+  test(provider + ' keeps desktop workers bound to the dispatch run across parent follow-ups', async t => {
+    const { t3, repo, tree, agent, parent } = fixture(t)
+    init(repo)('worktree', 'add', '-b', 'worker', tree)
+    await parent(provider)
+    const thread = t3.desktop('p', 'job', 'implementation', tree, 'build', provider)
+    const worker = agent(provider, thread, tree)
+    const runs = 'orchestration_v2_projection_runs'
+    const next = t3.turn('p')
+    const followUp = status => t3.run(`UPDATE ${runs} SET status=? WHERE run_id=?`, status, next)
+    followUp('queued')
+    const { active } = await worker.run('worker')
+    assert.equal(active.role, 'implementation')
+    for (const status of ['preparing', 'waiting', 'running']) {
+      followUp(status)
+      assert.equal(await worker.edit(), null, status)
+    }
+    const dispatch = status =>
+      t3.run(`UPDATE ${runs} SET status=? WHERE thread_id='p' AND run_id<>?`, status, next)
+    dispatch('completed')
+    assert.equal(await worker.edit(), null)
+    for (const status of ['interrupted', 'failed', 'rolled_back']) {
+      dispatch(status)
+      assert.match(await worker.edit(), /Inactive/, status)
+    }
+  })
+
+  test(provider + ' accepts identical desktop retries and denies a later role conflict', async t => {
+    const { t3, repo, tree, agent, parent } = fixture(t)
+    init(repo)('worktree', 'add', '-b', 'worker', tree)
+    await parent(provider)
+    const thread = t3.desktop('p', 'job', 'review', tree, 'inspect', provider)
+    const worker = agent(provider, thread, tree)
+    const table = 'orchestration_v2_projection_turn_items'
+    t3.run(`INSERT INTO ${table} SELECT * FROM ${table}`)
+    const { active } = await worker.run('worker')
+    assert.equal(active.role, 'auditor')
+    assert.equal(active.readOnly, true)
+    t3.run(`INSERT INTO ${table} SELECT * FROM ${table} LIMIT 1`)
+    assert.equal((await worker.run('worker')).active.id, active.id)
+    t3.run(`UPDATE ${table} SET payload_json=json_set(payload_json,'$.input.role','implementation')
+      WHERE rowid=3`)
+    assert.match(await worker.read(), /Inactive/)
+  })
+}
+
 test('desktop registration needs an unambiguous parent request, even with a plausible prompt', async t => {
   const { t3, repo, tree, agent, parent, record } = fixture(t)
   init(repo)('worktree', 'add', '-b', 'worker', tree)
@@ -282,6 +328,29 @@ test('desktop registration needs an unambiguous parent request, even with a plau
     }
     set(key, valid)
   }
+  assert.equal(await worker.check(register), null)
+  const other = t3.turn('p')
+  for (const change of [
+    "payload_json=json_set(payload_json,'$.input.clientRequestId','other')",
+    "payload_json=json_set(payload_json,'$.input.isolation','shared')",
+    "payload_json=json_set(payload_json,'$.input.target.environmentId','remote')",
+    "payload_json=json_set(payload_json,'$.input.task','different task')",
+    "payload_json=json_set(payload_json,'$.output.childThreadId','other')",
+    "payload_json=json_set(payload_json,'$.output.taskId','other')",
+    "payload_json=json_set(payload_json,'$.input.clientRequestId','other','$.output.taskId','other')",
+    "payload_json=json_remove(payload_json,'$.output')",
+    "status='interrupted'",
+    "run_id=NULL",
+  ]) {
+    t3.run(`INSERT INTO ${table} SELECT * FROM ${table}`)
+    t3.run(`UPDATE ${table} SET ${change} WHERE rowid=2`)
+    assert.match(await worker.check(register), /unverified/, change)
+    t3.run(`DELETE FROM ${table} WHERE rowid=2`)
+  }
+  t3.run(`INSERT INTO ${table} SELECT thread_id, ?, type, status, payload_json FROM ${table}`, other)
+  assert.match(await worker.check(register), /unverified/)
+  t3.run(`DELETE FROM ${table} WHERE rowid=2`)
+  t3.run(`UPDATE ${table} SET status='running', payload_json=json_remove(payload_json,'$.output')`)
   assert.equal(await worker.check(register), null)
   t3.run(`INSERT INTO ${table} SELECT * FROM ${table}`)
   assert.match(await worker.check(register), /unverified/)

@@ -22,9 +22,9 @@ export function t3Fixture(home) {
     runs: 'run_id PRIMARY KEY, thread_id, ordinal, status, requested_at, completed_at, payload_json',
     messages: 'message_id PRIMARY KEY, thread_id, payload_json',
     nodes: 'node_id PRIMARY KEY, thread_id, kind, status',
-    turn_items: 'thread_id, type, status, payload_json',
+    turn_items: 'thread_id, run_id, type, status, payload_json',
     subagents:
-      'subagent_id PRIMARY KEY, thread_id, child_thread_id, origin, status, started_at, completed_at, updated_at, completion_delivery_state, payload_json',
+      'subagent_id PRIMARY KEY, thread_id, child_thread_id, origin, status, started_at, completed_at, updated_at, completion_delivery_state, payload_json, run_id',
   }))
     run(`CREATE TABLE ${prefix}${name}(${columns})`)
 
@@ -49,6 +49,7 @@ export function t3Fixture(home) {
       JSON.stringify({ userMessageId: 'm' + id }),
     )
     run(`UPDATE ${prefix}provider_threads SET status='active' WHERE thread_id=?`, thread)
+    return 'r' + id
   }
 
   function open(thread, usedTokens = 0) {
@@ -73,7 +74,8 @@ export function t3Fixture(home) {
   function delegate(parent, child, prompt = '', origin = 'app_owned') {
     const started = now()
     run(
-      `INSERT INTO ${prefix}subagents VALUES (?,?,?,?,'running',?,NULL,?,NULL,?)`,
+      `INSERT INTO ${prefix}subagents VALUES (?,?,?,?,'running',?,NULL,?,NULL,?,
+        (SELECT run_id FROM ${prefix}runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1))`,
       's' + ++serial,
       parent,
       child,
@@ -81,6 +83,7 @@ export function t3Fixture(home) {
       started,
       started,
       JSON.stringify({ prompt }),
+      parent,
     )
     if (origin === 'app_owned') {
       open(child)
@@ -102,8 +105,9 @@ export function t3Fixture(home) {
       antigravity: ['t3-code.delegate_task', JSON.stringify(result)],
     }[provider]
     const input = { clientRequestId: key, role, isolation: 'worktree', task }
-    run(`INSERT INTO ${prefix}turn_items VALUES (?,'dynamic_tool','completed',?)`,
-      parent, JSON.stringify({ toolName, input, output }))
+    run(`INSERT INTO ${prefix}turn_items
+      SELECT thread_id, run_id, 'dynamic_tool', 'completed', ? FROM ${prefix}subagents WHERE subagent_id=?`,
+      JSON.stringify({ toolName, input, output }), taskId)
     return child
   }
 

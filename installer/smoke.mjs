@@ -89,7 +89,8 @@ try {
   assert.equal(read(auth), 'sign-in stays here')
   assert.equal(realpathSync.native(join(protectedData, profile)), join(desktop, profile))
   assert.ok(existsSync(join(protectedData, 'poteto-mxc/protected-only')))
-  const policy = json(join(protectedData, 'poteto-mxc/policy.json'))
+  const policyPath = join(protectedData, 'poteto-mxc/policy.json')
+  const policy = json(policyPath)
   assert.equal(policy.enabled, true)
   for (const driver of ['codex', 'claudeAgent', 'antigravity'])
     assert.deepEqual(policy.providers[driver], { driver, verified: true })
@@ -117,8 +118,8 @@ try {
     .replace('./worktree.mjs', pathToFileURL(join(release, 'sandbox/worktree.mjs')).href))
   execFileSync(node, ['--test', test], { env: { ...env, T3_MXC_TEST_RELEASE: release }, stdio: 'inherit' })
   if (process.argv[3] === '--catalog') {
-    console.log('Verify the signed-in catalog with the extracted Node and sandbox')
-    execFileSync(node, [join(repo, 'scripts/verify-worker-catalog.mjs')], { stdio: 'inherit' })
+    console.log('Verify signed-in models against the isolated installation policy')
+    execFileSync(node, [join(repo, 'scripts/verify-worker-catalog.mjs'), policyPath], { stdio: 'inherit' })
   }
 
   const before = [settings, config, pointer, protectedSettings].map(read)

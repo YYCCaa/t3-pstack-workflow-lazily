@@ -1,4 +1,3 @@
-// Run with the staged release's bin/node.exe. Only catalog discovery contacts T3.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -7,6 +6,16 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const release = dirname(dirname(process.execPath))
+if (process.execPath !== join(release, 'bin/node.exe') || !existsSync(join(release, 'sandbox/bridge.mjs')))
+  throw Error('Run verify-worker-catalog.mjs with the packaged release bin/node.exe')
+console.log('Checking signed-in T3 catalogs and local worker tools with scripted replies. No live model calls.')
+const protectedHome = join(homedir(), '.t3-mxc')
+if (!existsSync(join(protectedHome, 'userdata/server-runtime.json')))
+  throw Error('Protected catalog unavailable. Start the Windows Worker Sandbox backend.')
+const policyPath = process.argv[2] ?? join(protectedHome, 'userdata/poteto-mxc/policy.json')
+const policy = JSON.parse(readFileSync(policyPath, 'utf8'))
+assert.equal(policy.enabled, true, 'Worker policy is disabled in ' + policyPath)
+
 const load = file => import(pathToFileURL(join(release, file)))
 const { bridge } = await load('sandbox/bridge.mjs')
 const { claudeProvider } = await load('sandbox/claude.mjs')
@@ -29,26 +38,32 @@ function catalog(profile) {
 }
 
 const desktop = catalog(join(homedir(), '.t3'))
-const protectedHome = join(homedir(), '.t3-mxc')
-if (existsSync(join(protectedHome, 'userdata/server-runtime.json'))) {
-  assert.deepEqual(catalog(protectedHome), desktop, 'Protected catalog differs from desktop')
-} else console.warn('No protected catalog available')
+assert.deepEqual(catalog(protectedHome), desktop, 'Protected catalog differs from desktop')
 for (const driver of Object.keys(factories))
   assert.ok(desktop.some(p => p.driver === driver && p.models.length), 'No signed-in models for ' + driver)
 
-// Capture the tools the packaged adapter receives, keeping the bridge's session-bound handlers.
 const registrations = new Map()
-const providers = new Map(desktop.map(({ instance, driver, models }) => [instance, {
-  driver, verified: model => models.includes(model),
-  factory(context) {
-    const configure = factories[driver](context)
+function captureTools(factory) {
+  return context => {
+    const configure = factory(context)
     return (options, registry) => configure(options, z => {
       const tools = registry(z)
       registrations.set(context.sessionId, { role: context.role, tools: new Map(tools.map(t => [t.name, t])) })
       return tools
     })
-  },
-}]))
+  }
+}
+
+const providers = new Map()
+for (const { instance, driver, models } of desktop) {
+  const entry = policy.providers?.[instance]
+  assert.ok(entry?.driver === driver && entry.verified === true, 'Missing policy enrollment for ' + instance)
+  if (entry.models !== undefined) {
+    for (const model of models)
+      assert.ok(Array.isArray(entry.models) && entry.models.includes(model), 'Policy excludes ' + instance + ' model ' + model)
+  }
+  providers.set(instance, { driver, verified: model => models.includes(model), factory: captureTools(factories[driver]) })
+}
 
 async function check(api, instanceId, driver, model, role, id) {
   const modelSelection = { instanceId, model }

@@ -49,6 +49,12 @@ Setup checks for a running backend, an active task and a listener on port
 
 The protected profile uses `~/.t3-mxc`. Antigravity shares its T3 sign-in through
 a junction per instance. Never recursively clean through these junctions.
+You can start and pair the backend while Antigravity is signed out.
+Setup uses each Codex or Claude instance's `homePath`, `CODEX_HOME` or
+`CLAUDE_CONFIG_DIR` to select the same account in both environments. It does
+not copy API keys or tokens into the protected settings. If setup reports a
+conflict, check the named instance in both profiles' `userdata/settings.json`.
+
 Setup enables the T3 Codex plugin through launch arguments and appends the
 Claude plugin directory to the T3 instance environment. It leaves an existing
 model sheet in place. A new sheet inherits the parent model and keeps automatic
@@ -109,7 +115,8 @@ comparison. On a machine without Node, setup writes the bundled executable path
 into the provider hook commands.
 
 To check signed-in models, run `node installer/smoke.mjs $exe --catalog` with
-the desktop and protected backends already running. The extracted Node reads
-the original account's catalogs and runs local tester and auditor fixtures for
-each model. It verifies each report's path and contents in the temporary parent
-checkout. It sends no model requests.
+the desktop and protected backends already running. The check requires matching
+catalogs and verifies that the isolated installation policy enrolls each
+instance and model. The extracted Node runs local tester and auditor fixtures
+with scripted replies. It verifies each report's path and contents in the
+temporary parent checkout. It sends no model requests.

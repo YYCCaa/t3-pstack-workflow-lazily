@@ -1,4 +1,7 @@
-import { readFileSync, existsSync, readdirSync, statSync, realpathSync, lstatSync } from 'node:fs'
+import {
+  closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync,
+  readdirSync, realpathSync, statSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -14,6 +17,10 @@ const sheet = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 't3-pst
 const skill = fileURLToPath(new URL('../skills/poteto-mode/SKILL.md', import.meta.url))
 const dispatch = fileURLToPath(new URL('../skills/poteto-mode/dispatch.md', import.meta.url))
 const worker = fileURLToPath(new URL('../skills/poteto-mode/worker.md', import.meta.url))
+export const guides = new Map([
+  ['worker', worker], ['skill', skill],
+  ['agent', fileURLToPath(new URL('../agents/poteto-agent.md', import.meta.url))],
+])
 const instructions = (r) => (r.kind === 'worker' ? worker : `${skill} and ${dispatch}`)
 
 const hasRecords = (dir) => existsSync(dir) && readdirSync(dir).some((name) => name.endsWith('.json'))
@@ -319,18 +326,59 @@ function artifactRuntime() {
   }
 }
 
-async function desktopArtifact(thread, values) {
-  const input = artifactInput(values)
-  if (!input || !thread) throw Error('Expected artifact NAME.EXT "short literal text" in a T3 worker')
+function desktopVerifier(thread) {
+  if (!thread) throw Error('Missing T3 thread ID')
   const s = session(thread)
   const record = s.read()
   const a = assigned(thread)
   if (!a?.desktop || record?.kind !== 'worker' || record.sandbox || record.thread !== thread ||
-      !['auditor', 'tester'].includes(record.role) || !record.readOnly || record.reason === 'handoff' ||
+      !record.readOnly || record.reason === 'handoff' ||
       record.goal !== a.goal || !s.live(record) || !matchesAssignment(a, record))
     throw Error('Active desktop review or test registration required')
   if (!sameCheckout(realpathSync.native(process.cwd()), linkedCheckout(a)))
-    throw Error('Run artifact from the assigned worktree root')
+    throw Error('Run from the assigned worktree root')
+  return { record, project: a.task.cwd }
+}
+
+export function readInput([path, ...extra]) {
+  if (!path || extra.length) return
+  const parts = path.split(/[\\/]/)
+  if (parts.some(part => !/^[\p{L}\p{N}_. @+-]+$/u.test(part) || /^[ ]|[ .]$/.test(part) ||
+      /^\.git$/i.test(part) || /^(?:con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]) *(?:\.|$)/i.test(part))) return
+  return parts
+}
+
+function desktopRead(thread, action, values) {
+  const { record } = desktopVerifier(thread)
+  if (action === 'guide') {
+    if (values.length !== 1 || !guides.has(values[0])) throw Error('Expected guide worker, agent or skill')
+    return process.stdout.write(readFileSync(guides.get(values[0])))
+  }
+  const parts = readInput(values)
+  if (!parts) throw Error('Expected one checkout-relative file path')
+  const invalid = Error('Expected a regular file without links in the assigned checkout')
+  let path = record.cwd
+  let entry
+  for (const part of parts) {
+    path = join(path, part)
+    entry = lstatSync(path, { bigint: true })
+    if (entry.isSymbolicLink() || !sameCheckout(realpathSync.native(path), path)) throw invalid
+  }
+  if (!entry.isFile() || entry.nlink !== 1n) throw invalid
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const file = fstatSync(fd, { bigint: true })
+    if (file.dev !== entry.dev || file.ino !== entry.ino || file.nlink !== 1n || !file.isFile()) throw invalid
+    process.stdout.write(readFileSync(fd))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function desktopArtifact(thread, values) {
+  const input = artifactInput(values)
+  if (!input) throw Error('Expected artifact NAME.EXT "short literal text" in a T3 worker')
+  const { record, project } = desktopVerifier(thread)
 
   const runtime = artifactRuntime()
   if (!sameCheckout(process.execPath, runtime.node)) {
@@ -342,8 +390,9 @@ async function desktopArtifact(thread, values) {
     return
   }
   const { openDesktopArtifacts } = await import(pathToFileURL(runtime.module))
-  const { role, id, goal, createdAt } = record
-  const output = await openDesktopArtifacts(realpathSync.native(a.task.cwd), { role, id, goal, createdAt })
+  const { id, goal, createdAt } = record
+  const role = record.role === 'verifier' ? 'auditor' : record.role
+  const output = await openDesktopArtifacts(realpathSync.native(project), { role, id, goal, createdAt })
   try {
     const { path } = await output.add(input)
     console.log(JSON.stringify({ path }))
@@ -372,6 +421,7 @@ async function main() {
   const current = process.env.T3CODE_THREAD_ID
   const thread = args[0] === '--thread' ? args.splice(0, 2)[1] : current
   if (current && thread !== current) throw Error('Mismatched T3 thread')
+  if (args[0] === 'read' || args[0] === 'guide') return desktopRead(thread, args[0], args.slice(1))
   if (args[0] === 'artifact') return desktopArtifact(thread, args.slice(1))
   if (args[0] === 'attest') {
     const s = session(thread)

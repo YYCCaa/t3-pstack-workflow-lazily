@@ -43,12 +43,14 @@ export async function verifyProfile(host, dir, manifest) {
         ? {
             toolCall:
               typeof command === 'string'
-                ? { name: 'run_command', args: { CommandLine: command } }
+                ? { name: 'run_command', args: { CommandLine: command, WaitMsBeforeAsync: 5000, toolSummary: 'Probe worker' } }
                 : command,
             hookEventName: 'PreToolUse',
             cwd,
           }
-        : { tool_name: 'Bash', tool_input: { command }, hook_event_name: 'PreToolUse', cwd }
+        : host === 'codex'
+          ? { tool_name: 'exec_command', tool_input: { cmd: command, workdir: cwd }, hook_event_name: 'PreToolUse', cwd }
+          : { tool_name: 'Bash', tool_input: { command }, hook_event_name: 'PreToolUse', cwd }
       const result = execFileSync(
         process.execPath,
         ['--no-warnings', join(dir, 'hooks/pretool.mjs'), host],
@@ -108,6 +110,9 @@ export async function verifyProfile(host, dir, manifest) {
     const review = t3.desktop(env.T3CODE_THREAD_ID, 'review', 'review', reviewTree, 'inspect', host)
     assert.equal(register(review, reviewTree).readOnly, true)
     assert.match(denied('git status', review, reviewTree), /read-only/)
+    const inspect = `node "${cli}" read "src/file.mjs"`
+    assert.equal(denied(inspect, review, reviewTree), undefined)
+    assert.match(denied(inspect + ' > copy', review, reviewTree), /read-only/)
     const artifact = `node "${cli}" artifact checks.txt "Build passed"`
     assert.equal(denied(artifact, review, reviewTree), undefined)
     assert.match(denied(artifact + ' && npm test', review, reviewTree), /read-only/)

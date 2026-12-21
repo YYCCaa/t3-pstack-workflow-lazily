@@ -59,9 +59,32 @@ tool call -> T3 thread
 
 An active Poteto main task dispatches local T3 workers with `delegate_task`, an explicit role, a unique `clientRequestId` and `isolation: "worktree"`. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone in the assigned worktree before other tools. Use the CLI path for the worker's own provider. Registration takes no arguments and returns the same ID on retry. Parent `status` lists the worker ID, T3 assignment, role, checkout and generation.
 
+If Node is off PATH, use the exact executable and CLI paths from the hook's registration message. Keep the same command prefix for each subsequent call.
+
+```powershell
+& "<absolute path to node.exe>" "<absolute plugin root>/hooks/continuity.mjs" worker
+```
+
+```bash
+"<absolute path to node.exe>" "<absolute plugin root>/hooks/continuity.mjs" worker
+```
+
 The hook matches the parent tool input to T3's assignment, child thread, provider, run and parent record. It verifies the linked Git worktree against the parent repository. Only writers acquire a write lease. Missing or conflicting roles, shared checkouts, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
 
 The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked.
+
+### Desktop verifier reads
+
+Without a native file reader, run each command alone after registration. The first three print the installed worker instructions, persona and skill.
+
+```text
+node "<absolute plugin root>/hooks/continuity.mjs" guide worker
+node "<absolute plugin root>/hooks/continuity.mjs" guide agent
+node "<absolute plugin root>/hooks/continuity.mjs" guide skill
+node "<absolute plugin root>/hooks/continuity.mjs" read "src/file.mjs"
+```
+
+`read` prints a single regular file from the assigned checkout. Use a relative path. Links, junctions, Git metadata, device names, alternate data streams and shell commands are blocked.
 
 ### Desktop verification artifacts
 

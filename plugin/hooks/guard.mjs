@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { execFileSync } from 'node:child_process'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
-import { artifactInput, linkedCheckout, matchesAssignment } from './continuity.mjs'
+import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput } from './continuity.mjs'
 import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
 
 const duration = 5 * 60_000
@@ -222,30 +223,53 @@ function targets(tool, args, shell, cwd) {
 
 const cliPath = join(hooks, 'continuity.mjs')
 const cliCommand = `node "${cliPath}"`
-const workerGuide = join(hooks, '../skills/poteto-mode/worker.md')
+const explicitCommand = `"${process.execPath}" "${cliPath}"`.replaceAll('\\', '/')
+const exactPath = (value, path) => value && sameCheckout(
+  process.platform === 'win32' ? value.replaceAll('/', '\\') : value, path,
+)
+
+function workerGuide(path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return false
+  const local = guides.get('worker')
+  const file = resolve(path)
+  if (sameCheckout(file, local)) return true
+  const name = relative(homedir(), file).replaceAll('\\', '/')
+  const suffix = '/skills/poteto-mode/worker.md'
+  if (!name.endsWith(suffix)) return false
+  const root = name.slice(0, -suffix.length)
+  if (root !== '.local/share/t3-pstack/plugin' &&
+      !/^\.codex\/plugins\/cache\/t3-pstack\/t3-pstack\/[\d.]+$/.test(root) &&
+      !/^\.t3\/userdata\/providers\/antigravity\/[a-f0-9]{64}\/config\/plugins\/t3-pstack$/.test(root)) return false
+  return sameCheckout(realpathSync.native(file), file) && readFileSync(file).equals(readFileSync(local))
+}
 
 const shellOptions = new Set([
   'command', 'CommandLine', 'cmd', 'workdir', 'Cwd', 'cwd', 'timeout', 'description',
   'yield_time_ms', 'max_output_tokens', 'login', 'tty', 'sandbox_permissions', 'justification',
-  'SafeToAutoRun', 'WaitMsBeforeAsync', 'Explanation', 'IsBackground', 'run_in_background',
+  'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
 ])
 
 function continuityVerb(cmd, args, thread, task, assigned) {
-  if (!/^node(?:\.exe)? +(?:--no-warnings +)?"/i.test(cmd) ||
+  const command = cmd.replace(/^& +(?=")/, '')
+  if (!/^(?:node(?:\.exe)?|"[^"]+") +(?:--no-warnings +)?"/i.test(command) ||
       /[\x00-\x1f!\u2018-\u201f]/.test(cmd) ||
+      ('toolSummary' in args && (typeof args.toolSummary !== 'string' || !('CommandLine' in args))) ||
       Object.keys(args).some(key => !shellOptions.has(key)) ||
       ['command', 'CommandLine', 'cmd'].filter(key => key in args).length !== 1) return
-  const [, ...rest] = words(cmd)
+  const [exe, ...rest] = words(command)
+  if (command.startsWith('"') && !exactPath(exe, process.execPath)) return
   if (rest[0] === '--no-warnings') rest.shift()
-  const path = rest.shift()
-  if (!path || !sameCheckout(process.platform === 'win32' ? path.replaceAll('/', '\\') : path, cliPath)) return
+  if (!exactPath(rest.shift(), cliPath)) return
   if (rest[0] === '--thread' && rest.splice(0, 2)[1] !== thread) return
   const [verb, ...values] = rest
   if ((!task || task.readOnly || verificationRole(task.role)) &&
       (rest.some(value => /[%;&|<>^]/.test(value)) || cmd.includes("'"))) return
   if (verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
-  if (verb === 'artifact' && assigned?.desktop && task?.readOnly &&
-      ['auditor', 'tester'].includes(task.role) && artifactInput(values)) return verb
+  if (assigned?.desktop && task?.readOnly) {
+    if (verb === 'artifact' && artifactInput(values)) return verb
+    if (verb === 'read' && readInput(values)) return verb
+    if (verb === 'guide' && values.length === 1 && guides.has(values[0])) return verb
+  }
   if (verb === 'status' && !values.length) return verb
   if (!task || values[0] !== task.id) return
   if (verb === 'finish' && values.length === 1) return verb
@@ -265,7 +289,8 @@ function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
   if (unknown) throw Error('T3 cannot confirm this delegated assignment. Return to the parent')
   if (stale)
     throw Error('This Poteto assignment was cancelled or replaced. Stop and report to the parent')
-  if (desktop) throw Error(`Register this delegated Poteto worker first. Run alone: ${cliCommand} worker`)
+  if (desktop) throw Error(`Register this delegated Poteto worker first. Run alone: ${cliCommand} worker. ` +
+    `If Node is off PATH, run & ${explicitCommand} worker in PowerShell or ${explicitCommand} worker in Bash.`)
   throw Error(
     'Register this delegated Poteto worker first. Run alone: ' +
       `${cliCommand} worker "${parent}" "${task.id}" "${brief?.role ?? 'ROLE'}" "short goal" "ABSOLUTE_CHECKOUT_PATH". ` +
@@ -302,8 +327,8 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     if (verb === 'worker') return
     if (!assigned.desktop && readTool.test(tool)) return
     if (/^(?:Read|read_file|view_file)$/i.test(tool)) {
-      const paths = [args.file_path, args.path, args.Path, args.AbsolutePath].filter(Boolean)
-      if (paths.length === 1 && isAbsolute(paths[0]) && sameCheckout(resolve(paths[0]), workerGuide)) return
+      const paths = [args.file_path, args.filePath, args.path, args.Path, args.AbsolutePath, args.TargetFile].filter(Boolean)
+      if (paths.length === 1 && workerGuide(paths[0])) return
     }
     refuseUnregistered(assigned)
   }
@@ -312,7 +337,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     task.reason === 'handoff' ||
     (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
   if (['status', 'finish'].includes(verb) ||
-      (!revoked && ['save', 'park', 'handoff', 'worker', 'artifact'].includes(verb))) {
+      (!revoked && ['save', 'park', 'handoff', 'worker', 'guide', 'read', 'artifact'].includes(verb))) {
     if (!revoked && !isNested) s.admit(task.id)
     return
   }
@@ -324,7 +349,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   const inspection = readTool.test(tool) || replyTool.test(tool) || verb === 'attest' ||
     (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
   if ((task.readOnly || verifier) && !inspection)
-    throw Error(`This worker is read-only. Use native reads and reporting. With the Windows Worker Sandbox installed, run ${cliCommand} artifact report.txt "short text" alone. Use an enrolled MXC session for tests and artifact({name,text}).`)
+    throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the Windows Worker Sandbox for artifacts and an enrolled session for tests.`)
   if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
     throw Error('Stale checkout generation. Return to the parent')
   if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))

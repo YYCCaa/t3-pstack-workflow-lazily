@@ -72,7 +72,7 @@ export function identifyTool(input, thread = process.env.T3CODE_THREAD_ID, file)
 
 const roles = new Map([
   ['implementation', 'implementation'], ['research', 'research'], ['design', 'design'],
-  ['review', 'auditor'], ['test', 'tester'], ['reviewer', 'reviewer'],
+  ['review', 'auditor'], ['test', 'tester'], ['reviewer', 'auditor'],
   ['auditor', 'auditor'], ['tester', 'tester'], ['verifier', 'verifier'],
 ])
 export const verificationRole = role => /^(?:review|reviewer|audit|auditor|test|tester|verify|verifier|verification)$/i.test(role)

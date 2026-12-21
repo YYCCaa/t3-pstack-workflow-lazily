@@ -10,12 +10,14 @@ import { fileURLToPath } from 'node:url'
 import {
   cpSync,
   copyFileSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { store } from './store.mjs'
@@ -206,17 +208,67 @@ test('desktop hooks deny missing or unrelated checkouts and stale assignments be
   }
 })
 
+test('desktop reads require a live verifier in the assigned checkout and a regular file', async t => {
+  const { t3, repo, tree, agent, parent, env } = fixture(t)
+  init(repo)('worktree', 'add', '-b', 'worker', tree)
+  await parent()
+  const thread = t3.desktop('p', 'inspect', 'reviewer', tree)
+  const worker = agent('codex', thread, tree)
+  const path = 'src/test file.mjs'
+  const source = 'throw Error("do not execute")\n'
+  mkdirSync(join(tree, 'src'))
+  writeFileSync(join(tree, path), source)
+  const read = (file, cwd = tree) => promisify(execFile)(process.execPath, [cli, 'read', file], {
+    cwd, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true,
+  })
+  const command = 'node "' + cli + '" read "' + path + '"'
+  const check = cmd => worker.call('exec_command', { cmd, workdir: tree })
+  const explicit = ('"' + process.execPath + '" "' + cli + '" ').replaceAll('\\', '/')
+  const denial = await check(command)
+  assert.match(denial, /Register/)
+  assert.ok(denial.includes('& ' + explicit + 'worker'))
+  for (const prefix of [explicit, '& ' + explicit])
+    assert.equal(await check(prefix + 'worker'), null)
+  for (const prefix of ['&& ' + explicit, '& node "' + cli + '" ', explicit.replace('node', 'other'),
+    '"node" "' + cli + '" ', explicit.replace('continuity.mjs', 'fake.mjs'), explicit + 'worker && '])
+    assert.match(await check(prefix + 'worker'), /Register/)
+  await assert.rejects(read(path), /Active desktop/)
+  assert.equal((await worker.run('worker')).active.role, 'auditor')
+  assert.equal(await check(command), null)
+  assert.equal(await check('& ' + explicit + 'read "' + path + '"'), null)
+  assert.match(await check('& ' + explicit + 'read "' + path + '" & git status'), /read-only/)
+  assert.equal((await read(path)).stdout, source)
+  await assert.rejects(read(path, repo), /assigned worktree/)
+  for (const file of ['../src/file', '/src/file', 'C:\\file', 'C:file', '\\\\host\\share', 'src//file',
+    '.GIT/config', 'src/.git', 'src/.git. /config', 'git~1/config', 'file:stream',
+    'NUL.txt', 'src/Lpt1', 'CON .txt', 'com¹.txt', 'src/../src/file', '$(whoami)']) {
+    assert.match(await check(command.replace(path, file)), /read-only/, file)
+    await assert.rejects(read(file), /relative/, file)
+  }
+  for (const extra of ['; git status', ' | whoami', ' && npm test', ' > out', ' other', '\nwhoami'])
+    assert.match(await check(command + extra), /read-only/)
+  symlinkSync(join(tree, 'src'), join(tree, 'alias'), 'junction')
+  symlinkSync(repo, join(tree, 'outside'), 'junction')
+  writeFileSync(join(repo, 'secret'), 'outside')
+  linkSync(join(repo, 'secret'), join(tree, 'hardlink'))
+  for (const file of ['src', 'alias/test file.mjs', 'outside/secret', 'hardlink'])
+    await assert.rejects(read(file), /regular file/)
+  t3.end(thread, 'cancelled')
+  await assert.rejects(read(path), /Active desktop/)
+})
+
 test('only an active desktop verifier can use the installed artifact writer', async t => {
   const { t3, repo, tree, home, agent, parent, env } = fixture(t)
   init(repo)('worktree', 'add', '-b', 'worker', tree)
   await parent()
-  const thread = t3.desktop('p', 'report', 'review', tree)
+  const thread = t3.desktop('p', 'report', 'verifier', tree)
   const worker = agent('codex', thread, tree)
   const call = (cwd = tree) => promisify(execFile)(process.execPath, [cli, 'artifact', 'report.txt', 'All passed'], {
     cwd, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true,
   })
   await assert.rejects(call(), /Active desktop/)
   const { id, role, goal, createdAt } = (await worker.run('worker')).active
+  assert.equal(role, 'verifier')
   await assert.rejects(call(), /Windows Worker Sandbox/)
   const install = join(home, 'Programs/T3WorkerSandbox')
   const marker = join(install, 'ops/pstack-release.txt')
@@ -235,7 +287,7 @@ test('only an active desktop verifier can use the installed artifact writer', as
     export function openDesktopArtifacts(project, record) {
       assert.equal(process.execPath, ${JSON.stringify(node)})
       assert.equal(project, ${JSON.stringify(repo)})
-      assert.deepEqual(record, ${JSON.stringify({ role, id, goal, createdAt })})
+      assert.deepEqual(record, ${JSON.stringify({ role: 'auditor', id, goal, createdAt })})
       let released = false
       process.on('exit', () => assert.ok(released))
       return {

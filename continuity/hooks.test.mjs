@@ -117,35 +117,65 @@ function testRuntime(home) {
   writeFileSync(join(root, 'sandbox/desktop.mjs'), `
     import { spawnSync } from 'node:child_process'
     export function verify({ cwd }, [, ...args]) {
+      if (process.env.INTERRUPT_RUN) throw Error('interrupted')
       delete process.env.NODE_TEST_CONTEXT
-      const { stdout, stderr, status } = spawnSync(process.execPath, args, { cwd, encoding: 'utf8' })
+      const { stdout, stderr, status } = spawnSync(process.execPath, ['--test-reporter=tap', ...args], { cwd, encoding: 'utf8' })
       return { stdout, stderr, exitCode: status }
     }
   `)
 }
 
 test('a failing required suite blocks PASS+NOTES', async t => {
-  const { home, repo, tree, t3, agent, parent, state, env } = fixture(t)
+  const { home, repo, tree, t3, agent, parent, record, env } = fixture(t)
   testRuntime(home)
   const git = init(repo)
   git('remote', 'add', 'origin', 'https://github.com/fixture/repo.git')
   const base = git('rev-parse', 'HEAD').toString().trim()
-  writeFileSync(join(repo, 'broken.test.mjs'), "import test from 'node:test'; test('broken', () => { throw Error('broken') })")
+  writeFileSync(join(repo, 'broken.test.mjs'), "import test from 'node:test'; test('broken', () => { if (!process.env.RETRY_RUN) throw Error('broken') })")
   git('add', 'broken.test.mjs')
   git('-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '-m', 'broken')
   const head = git('rev-parse', 'HEAD').toString().trim()
   git('worktree', 'add', '--detach', tree, head)
-  const { id } = await parent()
-  const target = { head, base, baseName: 'main', suites: ['broken.test.mjs'] }
-  store(state, 'p').updateGate(id, () => ({ targets: { 'fixture/repo#3': target } }))
+  const { main, id } = await parent()
+  const requireArgs = ['require', id, 'fixture/repo', '3', 'main', head, base, 'broken.test.mjs']
   const thread = t3.desktop('p', 'verify', 'test', tree, 'Check the head', 'codex')
   const worker = agent('codex', thread, tree)
   const { active } = await worker.run('worker')
-  await assert.rejects(promisify(execFile)(process.execPath, [cli, 'verify', 'node', '--test', 'broken.test.mjs'], {
+  const verify = (...files) => promisify(execFile)(process.execPath, [cli, 'verify', 'node', '--test', ...files], {
     cwd: tree, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true,
-  }), error => error.code === 1 && /fail 1/.test(error.stdout))
-  await assert.rejects(worker.run('attest', active.id, 'fixture/repo', '3', 'main', head, base, 'PASS+NOTES'),
-    /broken\.test\.mjs/)
+  })
+  const attest = () => worker.run('attest', active.id, 'fixture/repo', '3', 'main', head, base, 'PASS+NOTES')
+  const suite = 'broken.test.mjs'
+  const fails = error => error.code === 1 && /fail 1/.test(error.stdout)
+  await assert.rejects(verify(suite), error => fails(error) && /Inspection only/.test(error.stderr))
+  await main.run(...requireArgs)
+  await assert.rejects(verify(), error => fails(error) && /Inspection only/.test(error.stderr))
+  await assert.rejects(attest(), /broken\.test\.mjs/)
+  await assert.rejects(verify(suite), fails)
+  assert.equal(record(thread).runs.suites[suite].fail, 1)
+  await assert.rejects(attest(), /broken\.test\.mjs/)
+  env.RETRY_RUN = '1'
+  await verify(suite)
+  await attest()
+  const receipt = () => record('p').gate.receipts['fixture/repo#3']
+  assert.equal(receipt().runs.suites[suite].pass, 1)
+  await main.run(...requireArgs)
+  assert.ok(receipt())
+  env.INTERRUPT_RUN = '1'
+  await assert.rejects(verify(suite), /interrupted/)
+  assert.equal(record(thread).runs.suites[suite].exitCode, null)
+  assert.equal(receipt(), undefined)
+  await assert.rejects(attest(), /broken\.test\.mjs/)
+  delete env.INTERRUPT_RUN
+  await verify(suite)
+  await attest()
+  for (const [index, value] of [[4, 'release'], [5, base], [6, head], [7, 'other.test.mjs']]) {
+    await main.run(...requireArgs.with(index, value))
+    assert.equal(receipt(), undefined)
+    await assert.rejects(attest(), /target|other\.test\.mjs/)
+    await main.run(...requireArgs)
+    await assert.rejects(attest(), /broken\.test\.mjs/)
+  }
 })
 
 for (const provider of providers) {
@@ -166,13 +196,17 @@ for (const provider of providers) {
   test(provider + ' gates a local T3 squash merge on independent verification and one approval', async t => {
     const { repo, tree, t3, agent, parent, record, env, home } = fixture(t)
     const git = init(repo)
+    testRuntime(home)
     const origin = 'https://github.com/fixture/repo.git'
     git('remote', 'add', 'origin', origin)
     const base = git('rev-parse', 'HEAD').toString().trim()
-    git('-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '--allow-empty', '-m', 'head')
+    writeFileSync(join(repo, 'pass.mjs'), "import test from 'node:test'; test('ok', () => {})")
+    writeFileSync(join(repo, 'extra.mjs'), "throw Error('extra')")
+    git('add', 'pass.mjs', 'extra.mjs')
+    git('-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '-m', 'head')
     const head = git('rev-parse', 'HEAD').toString().trim()
     git('worktree', 'add', '--detach', tree, head)
-    const { main } = await parent(provider)
+    const { main, id } = await parent(provider)
     const role = provider === 'claude' ? 'test' : 'review'
     const thread = t3.desktop('p', 'inspect', role, tree, 'Check the head', provider)
     const worker = agent(provider, thread, tree)
@@ -196,8 +230,19 @@ for (const provider of providers) {
     assert.equal(record('p').gate, undefined)
     await worker.run(...attest, 'FAIL')
     assert.match(await request(), /receipt/)
+    const requirement = ['require', id, ...attest.slice(2), 'pass.mjs']
+    const command = 'node "' + cli + '" ' + requirement.join(' ')
+    assert.match(await worker.check(command), /Only the main/)
+    for (const bad of [' ../escape', ' && echo x', ' "$HOME"', ' more.mjs'])
+      assert.ok(await main.check(command + bad))
+    await main.run(...requirement)
+    await assert.rejects(worker.run(...attest, 'PASS'), /pass\.mjs/)
+    await assert.rejects(promisify(execFile)(process.execPath, [cli, 'verify', 'node', '--test', 'pass.mjs', 'extra.mjs'], {
+      cwd: tree, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true,
+    }), error => error.code === 1 && /fail 1/.test(error.stdout))
     await worker.run(...attest, 'PASS')
     assert.equal(record('p').gate.receipts['fixture/repo#7'].verifier, active.id)
+    await worker.run('finish', active.id)
     t3.end(thread)
     await assert.rejects(promisify(execFile)(process.execPath, [cli, ...attest, 'FAIL'], {
       env: { ...env, T3CODE_THREAD_ID: thread }, cwd: tree, windowsHide: true,
@@ -234,7 +279,11 @@ for (const provider of providers) {
     assert.match(await main.check('gh pr merge 7 --repo fixture/repo --squash --match-head-commit ' + head), /Poteto main/)
     assert.match(await main.check('git push --force origin HEAD'), /Poteto main/)
     assert.equal(record('p').gate.pending, undefined)
-    assert.match(await request(), /approve pstack/)
+    const evidence = await request()
+    assert.ok(evidence.includes('fixture/repo#7 at ' + head))
+    assert.match(evidence, /pass.mjs: 1 passed, 0 failed, 0 skipped/)
+    assert.match(evidence, /extra.mjs: 0 passed, 1 failed/)
+    assert.match(evidence, /approve pstack/)
     const prompt = 'approve pstack ' + record('p').gate.pending.code
     const approval = provider === 'antigravity'
       ? { hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'native:p', lastUserInput: prompt }

@@ -29,6 +29,91 @@ function canAttest(worker, delegation) {
     matchesAssignment(delegation, worker)
 }
 
+function targetInput([repo, pr, baseName, head, base, files, ...extra]) {
+  const suites = files?.split(' ').sort()
+  if (extra.length || !repoName.test(repo) || !/^[1-9]\d*$/.test(pr) ||
+      !/^\w[\w./-]*$/.test(baseName) || !oid.test(head) || !oid.test(base) ||
+      !suites?.length || !verificationInput(['node', '--test', ...suites]) ||
+      new Set(suites).size !== suites.length) throw Error('Expected OWNER/REPO PR TRUNK HEAD BASE "test files"')
+  return { key: repo + '#' + pr, head, base, baseName, suites }
+}
+
+export function requireSuites(s, id, values) {
+  const { key, ...target } = targetInput(values)
+  s.updateGate(id, (gate, owner) => {
+    if (owner.kind !== 'main' || !sameCheckout(realpathSync.native(process.cwd()), owner.cwd))
+      throw Error('Run from the active desktop main project root')
+    const previous = gate.targets?.[key]
+    if (previous && sameTarget(previous, target)) return gate
+    gate.targets ??= {}
+    gate.targets[key] = { ...target, revision: randomUUID() }
+    if (gate.receipts?.[key]) {
+      delete gate.receipts[key]
+      delete gate.pending
+    }
+    return gate
+  })
+  return { key, ...target }
+}
+
+function sameTarget(a, b) {
+  return a.head === b.head && a.base === b.base && a.baseName === b.baseName &&
+    JSON.stringify(a.suites) === JSON.stringify(b.suites)
+}
+
+function linked(runs, key, target, verifier) {
+  return runs?.key === key && runs.verifier === verifier && runs.target?.revision === target.revision &&
+    sameTarget(runs.target, target)
+}
+
+export function startRuns(s, worker, files) {
+  if (!files.length || !canAttest(worker, assigned(s.thread))) return
+  const head = git(worker.cwd, ['rev-parse', 'HEAD'])
+  if (git(worker.cwd, ['status', '--porcelain', '-uall'])) return
+  return s.updateRuns(worker.id, (previous, targets) => {
+    const matches = Object.entries(targets).filter(([, target]) => target.head === head)
+    if (matches.length !== 1) return
+    const [[key, target]] = matches
+    const verifier = worker.id
+    const suites = Object.assign(Object.create(null), linked(previous, key, target, verifier) && previous.suites)
+    for (const file of files) {
+      const startedAt = Math.max(Date.now(), (suites[file]?.startedAt ?? 0) + 1)
+      suites[file] = { argv: ['node', '--test', file], exitCode: null, pass: null, fail: null, skipped: null, startedAt }
+    }
+    return { key, target, verifier, suites }
+  })
+}
+
+export function completeRun(s, batch, file, { exitCode, stdout }) {
+  const summary = /(?:^|\n)# tests \d+\n# suites \d+\n# pass (\d+)\n# fail (\d+)\n# cancelled 0\n# skipped (\d+)\n# todo \d+\n# duration_ms [\d.]+$/.exec(
+    stdout.replaceAll('\r\n', '\n').trimEnd())
+  s.updateRuns(batch.verifier, (runs, targets) => {
+    const { key, target, verifier } = batch
+    if (targets[key]?.revision !== target.revision || !linked(runs, key, target, verifier) ||
+        runs.suites[file]?.startedAt !== batch.suites[file].startedAt) return
+    const run = runs.suites[file]
+    run.exitCode = exitCode
+    if (summary) [run.pass, run.fail, run.skipped] = summary.slice(1).map(Number)
+    return runs
+  })
+}
+
+function passing(file, run) {
+  return run?.exitCode === 0 && run.fail === 0 && Number.isSafeInteger(run.pass) && run.pass > 0 &&
+    Number.isSafeInteger(run.skipped) && run.skipped >= 0 && Number.isSafeInteger(run.startedAt) &&
+    JSON.stringify(run.argv) === JSON.stringify(['node', '--test', file])
+}
+
+function checkRuns(gate, key, { head, base, baseName, verifier, runs }) {
+  const target = gate.targets?.[key]
+  if (!verifier || !target?.revision || !Array.isArray(target.suites) || !target.suites.length ||
+      target.head !== head || target.base !== base || target.baseName !== baseName)
+    throw Error('Missing matching verification target for ' + key)
+  const suites = linked(runs, key, target, verifier) ? runs.suites : {}
+  const failed = target.suites.filter(file => !passing(file, suites?.[file]))
+  if (failed.length) throw Error('Missing or failing verification runs: ' + failed.join(', '))
+}
+
 export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict, ...extra]) {
   const worker = s.read()
   const delegation = assigned(s.thread)
@@ -59,15 +144,20 @@ export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict, 
   git(worker.cwd, ['merge-base', '--is-ancestor', base, head])
   const key = repo + '#' + pr
   parent.updateGate(worker.parentId, (gate, owner) => {
+    const current = s.read()
     if (
       owner.kind !== 'main' ||
       !s.live(worker) ||
-      s.read()?.id !== id ||
+      current?.id !== id ||
       !canAttest(worker, assigned(s.thread)) ||
       sameCheckout(worker.cwd, owner.cwd)
     )
       throw Error('Separate verifier checkout required')
     const receipt = { head, base, baseName, verdict, verifier: id }
+    if (verdict !== 'FAIL') {
+      receipt.runs = current.runs
+      checkRuns(gate, key, receipt)
+    }
     return { ...gate, receipts: { ...gate.receipts, [key]: receipt } }
   })
   return { recorded: key, verdict, head, base }
@@ -103,9 +193,11 @@ function verifyMerge(args, task, inspect) {
       auto !== false || stack !== false || Object.keys(extra).length)
     throw Error('Specify one local repository, PR number, squash method and exact expectedHeadSha')
   const pr = String(number)
-  const receipt = task.gate?.receipts?.[repo + '#' + pr]
+  const key = repo + '#' + pr
+  const receipt = task.gate?.receipts?.[key]
   if (!receipt || !['PASS', 'PASS+NOTES'].includes(receipt.verdict) || receipt.head !== sha)
     throw Error('Missing passing verifier receipt for this head')
+  checkRuns(task.gate, key, receipt)
   checkOrigin(task.cwd, repo)
   const current = inspect(repo, pr)
   if (
@@ -142,7 +234,8 @@ function request(s, task, scope, receipt) {
   let denied
   s.updateGate(task.id, (gate, current) => {
     if (!s.canWrite(current)) throw Error('Checkout unavailable')
-    if (receipt && JSON.stringify(gate.receipts) !== JSON.stringify(task.gate.receipts))
+    if (receipt && (JSON.stringify(gate.receipts) !== JSON.stringify(task.gate.receipts) ||
+        JSON.stringify(gate.targets) !== JSON.stringify(task.gate.targets)))
       throw Error('Verification changed')
     const p = gate.pending
     if (p?.digest === digest && p.until > Date.now() && p.approved) {
@@ -157,6 +250,14 @@ function request(s, task, scope, receipt) {
       'Show the operator this exact action and its target. To authorize once within five minutes, they must reply "approve pstack ' +
       pending.code +
       '". Park before waiting.'
+    if (receipt) {
+      const { key, suites, target } = receipt.runs
+      const results = Object.entries(suites)
+        .filter(([file, run]) => target.suites.includes(file) || !passing(file, run))
+        .map(([file, run]) => file + ': ' + (run.pass ?? '?') + ' passed, ' + (run.fail ?? '?') +
+          ' failed, ' + (run.skipped ?? '?') + ' skipped, exit ' + (run.exitCode ?? 'unfinished'))
+      denied = [key + ' at ' + receipt.head, ...results, denied].join('\n')
+    }
     return { ...gate, pending }
   })
   if (denied) throw Error(denied)
@@ -280,9 +381,12 @@ function continuityVerb(cmd, args, thread, task, assigned, tool) {
   if (!exactPath(rest.shift(), cliPath)) return
   if (rest[0] === '--thread' && rest.splice(0, 2)[1] !== thread) return
   const [verb, ...values] = rest
+  if (verb === 'require' && !main) throw Error('Only the main can require verification suites')
   if ((!task || main || task.readOnly || verificationRole(task.role)) &&
       (rest.some(value => /[%;&|<>^]/.test(value)) || cmd.includes("'"))) return
   if (!main && verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
+  if (verb === 'verify' && task?.role === 'verifier' && canAttest(task, assigned) && verificationInput(values))
+    return verb
   if (main || (assigned?.desktop && task?.readOnly)) {
     if (main && verb === 'audit' && auditInput(values)) return verb
     if (!main && verb === 'artifact' && artifactInput(values)) return verb
@@ -292,6 +396,10 @@ function continuityVerb(cmd, args, thread, task, assigned, tool) {
   }
   if (verb === 'status' && !values.length) return verb
   if (!task || values[0] !== task.id) return
+  if (main && verb === 'require') {
+    targetInput(values.slice(1))
+    return verb
+  }
   if (verb === 'finish' && values.length === 1) return verb
   if (verb === 'attest') {
     if (!canAttest(task, assigned) || values.length !== 7) throw Error('Active verifier required')

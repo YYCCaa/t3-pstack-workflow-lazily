@@ -487,6 +487,25 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         save({ ...current, gate })
       })
     },
+    updateRuns(id, update) {
+      return change(current => {
+        active(current, id)
+        if (current.kind !== 'worker' || !current.readOnly || current.plain) throw Error('Verifier required')
+        const parent = store(root, current.parentThread)
+        const owner = parent.read()
+        const runs = update(current.runs, owner.gate?.targets ?? {})
+        if (!runs) return
+        if (JSON.stringify(runs).length > 131072) throw Error('Too many verification runs')
+        // Revoke the snapshot before publishing a rerun, under the same lock as attest.
+        if (owner.gate.receipts?.[runs.key]?.verifier === id) {
+          delete owner.gate.receipts[runs.key]
+          delete owner.gate.pending
+          publish(parent.file, owner)
+        }
+        save({ ...current, runs })
+        return runs
+      })
+    },
     handoffs(parentId) {
       return records()
         .filter((r) => r.reason === 'handoff' && r.parentThread === threadId && r.parentId === parentId)

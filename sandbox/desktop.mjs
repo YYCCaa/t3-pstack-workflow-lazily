@@ -56,6 +56,7 @@ export async function verify({ cwd, commonDir, gitDir }, [program, ...args]) {
     const empty = join(directory, 'empty')
     mkdirSync(scratch)
     mkdirSync(empty)
+    if (program === 'node' && args[0] === '--test') args.splice(1, 0, '--test-reporter=tap')
     const argv = [program === 'git' ? gitExe : process.execPath, ...args]
     return await tool({ role: 'tester', cwd, commonDir, gitDir, scratch, empty, tools: [], evidence: [] },
       { op: 'shell', argv })

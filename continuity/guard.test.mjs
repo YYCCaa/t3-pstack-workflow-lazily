@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { store } from './store.mjs'
-import { approve, guard, protect } from './guard.mjs'
+import { approve, completeRun, guard, protect } from './guard.mjs'
 import { t3Fixture } from './t3-fixture.mjs'
 import { fileURLToPath } from 'node:url'
 
@@ -155,7 +155,7 @@ test('all three provider hook formats deny a dangerous call and leave ordinary c
 })
 
 test('only a clean separate verifier can attest the exact repository, PR, base and head', (t) => {
-  const { s, cwd, home, main } = fixture(t)
+  const { s, cwd, home, main, dir } = fixture(t)
   const work = join(home, 'verifier')
   const git = (...args) =>
     execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -210,7 +210,37 @@ test('only a clean separate verifier can attest the exact repository, PR, base a
   assert.throws(() => run(), /receipt/)
   record('FAIL')
   assert.throws(() => run(), /receipt/)
+  assert.throws(() => record('PASS'), /target/)
+  const key = 'fixture/repo#7'
+  const file = 'suite.mjs'
+  const target = { head, base, baseName: 'main', suites: [file], revision: 'first' }
+  s.updateGate(main.id, () => ({ targets: { [key]: target } }))
+  const child = store(dir, 'child')
+  const start = () => child.updateRuns(worker.id, () => ({
+    key, target, verifier: worker.id, suites: { [file]: { argv: ['node', '--test', file], startedAt: Date.now(), exitCode: null } },
+  }))
+  const summary = (pass, fail) => [
+    '# tests ' + (pass + fail), '# suites 0', '# pass ' + pass, '# fail ' + fail,
+    '# cancelled 0', '# skipped 0', '# todo 0', '# duration_ms 2.01', '',
+  ].join('\n')
+  for (const [exitCode, stdout] of [[1, summary(1, 0)], [0, summary(0, 0)], [0, 'no summary'],
+    [0, summary(1, 0) + summary(0, 1)], [0, summary(1, 0) + 'truncated']]) {
+    completeRun(child, start(), file, { exitCode, stdout })
+    assert.throws(() => record('PASS'), /suite.mjs/)
+  }
+  completeRun(child, start(), file, { exitCode: 0, stdout: summary(0, 1) + summary(1, 0) })
+  const runs = child.read().runs
+  child.updateRuns(worker.id, () => ({ ...runs, verifier: 'another-worker' }))
+  assert.throws(() => record('PASS'), /suite.mjs/)
+  child.updateRuns(worker.id, () => runs)
   record('PASS')
+  const gate = s.read().gate
+  s.updateGate(main.id, value => {
+    delete value.receipts[key].runs
+    return value
+  })
+  assert.throws(() => run(), /suite.mjs/)
+  s.updateGate(main.id, () => gate)
   assert.throws(() => run({ headRefOid: base }), /exact/)
   assert.throws(() => run({ baseRefOid: head }), /exact/)
   assert.throws(() => run({ baseRefName: 'parent' }), /destination/)

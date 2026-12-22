@@ -372,6 +372,11 @@ function desktopSession(thread, action) {
     return { record, project: record.cwd }
   }
   if (action === 'audit') throw Error('Active desktop main required')
+  if (action === 'verify' && record?.role === 'verifier' && !a?.desktop && record.readOnly &&
+      !record.sandbox && record.kind === 'worker' && record.thread === thread && s.live(record) &&
+      record.reason !== 'handoff' && matchesAssignment(a, record) &&
+      sameCheckout(realpathSync.native(process.cwd()), record.cwd))
+    return { record, project: a.task.cwd }
   if (!a?.desktop || record?.kind !== 'worker' || record.sandbox || record.thread !== thread ||
       !record.readOnly || record.reason === 'handoff' ||
       record.goal !== a.goal || !s.live(record) || !matchesAssignment(a, record))
@@ -442,13 +447,22 @@ async function desktopVerification(thread, action, values) {
     return
   }
   if (action === 'verify') {
-    const { verify } = await import(pathToFileURL(runtime.module))
     const [cwd, commonDir, gitDir] = gitDirectories(record.cwd)
     if (!sameCheckout(cwd, record.cwd)) throw Error('Wrong Git checkout root')
-    const result = await verify({ cwd, commonDir, gitDir }, values)
-    process.stdout.write(result.stdout)
-    process.stderr.write(result.stderr)
-    process.exitCode = result.exitCode
+    const { startRuns, completeRun } = await import('./guard.mjs')
+    const s = session(thread)
+    const tests = values[0] === 'node'
+    const files = [...new Set(values.slice(2))]
+    const batch = tests && record.kind === 'worker' && startRuns(s, record, files)
+    if (tests && !batch) console.error('Inspection only. No matching target and named verifier suites. No runs recorded.')
+    const { verify } = await import(pathToFileURL(runtime.module))
+    for (const argv of batch ? files.map(file => batch.suites[file].argv) : [values]) {
+      const result = await verify({ cwd, commonDir, gitDir }, argv)
+      if (batch) completeRun(s, batch, argv[2], result)
+      process.stdout.write(result.stdout)
+      process.stderr.write(result.stderr)
+      if (result.exitCode) process.exitCode = result.exitCode
+    }
     return
   }
   const { openDesktopArtifacts } = await import(pathToFileURL(runtime.module))
@@ -485,10 +499,17 @@ async function main() {
   if (current && thread !== current) throw Error('Mismatched T3 thread')
   if (args[0] === 'read' || args[0] === 'guide') return desktopRead(thread, args[0], args.slice(1))
   if (['audit', 'artifact', 'verify'].includes(args[0])) return desktopVerification(thread, args[0], args.slice(1))
+  if (args[0] === 'require') {
+    const { requireSuites } = await import('./guard.mjs')
+    console.log(JSON.stringify(requireSuites(session(thread), args[1], args.slice(2))))
+    return
+  }
   if (args[0] === 'attest') {
     const s = session(thread)
+    const parent = s.read()?.parentThread
+    if (!parent) throw Error('Active verifier required')
     const { attest } = await import('./guard.mjs')
-    console.log(JSON.stringify(attest(s, session(s.read()?.parentThread), args[1], args.slice(2))))
+    console.log(JSON.stringify(attest(s, session(parent), args[1], args.slice(2))))
     return
   }
   console.log(JSON.stringify(cli(args, thread), null, 2))

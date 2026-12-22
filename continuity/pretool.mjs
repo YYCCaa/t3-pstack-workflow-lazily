@@ -18,8 +18,7 @@ export async function pretool(provider, body) {
       const delegation = assigned(thread)
       if (desktopEnabled && !task && !delegation) {
         const { checkDelegation, delegationInput } = await import('./guard.mjs')
-        const request = delegationInput(input.tool_name ?? input.toolCall?.name,
-          input.tool_input ?? input.toolCall?.args ?? {})
+        const request = delegationInput(input)
         if (request && !request.target?.environmentId) {
           if (nested || mismatch) throw Error('Unverified T3 parent')
           checkDelegation(request)

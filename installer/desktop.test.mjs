@@ -55,7 +55,7 @@ function desktop(provider, plugins, thread, cwd, env) {
   const native = 'native:' + thread
   function hook(name, args) {
     const input = ag
-      ? { hookEventName: 'PreToolUse', conversationId: native, toolCall: { name, args } }
+      ? { hookEventName: 'PreToolUse', conversationId: native, cwd, workspacePaths: [cwd], toolCall: { name, args } }
       : { hook_event_name: 'PreToolUse', session_id: native, cwd, tool_name: name, tool_input: args }
     const reply = JSON.parse(execFileSync(node,
       ['--no-warnings', join(plugin, 'hooks/pretool.mjs'), provider],

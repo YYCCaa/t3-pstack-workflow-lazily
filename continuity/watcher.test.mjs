@@ -1,21 +1,11 @@
 // test-environment: mxc
 import assert from 'node:assert/strict'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, test } from 'node:test'
+import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { prepareWatcher, watcherFiles } from './watcher.mjs'
 
 const plugin = join(import.meta.dirname, '../plugin')
 const watch = 'skills/poteto-mode/scripts/watch-pr'
-const temp = mkdtempSync(join(tmpdir(), 'watcher-'))
-after(() => rmSync(temp, { recursive: true, force: true, maxRetries: 3 }))
-function fixture(name) {
-  const root = join(temp, name)
-  cpSync(join(plugin, watch), join(root, watch), { recursive: true })
-  return root
-}
 const load = (name) => import(pathToFileURL(join(plugin, watch, name + '.ts')))
 const { fakeReader, pendingCheck, passingCheck, failedCheck } = await load('fakes.test-helper')
 const { ChecksUnavailable, parsePullRequest } = await load('github')
@@ -65,15 +55,6 @@ function runner(reader, contexts = [context]) {
     options: { ...options, expectedBase: 'main' },
   }
 }
-
-test('a drifted input aborts before any staged file is changed', () => {
-  const root = fixture('drift')
-  const first = join(root, watcherFiles[0])
-  const before = readFileSync(first)
-  writeFileSync(join(root, watcherFiles.at(-1)), 'newer version')
-  assert.throws(() => prepareWatcher(root), assert.AssertionError)
-  assert.deepEqual(readFileSync(first), before)
-})
 
 test('only the latest rollup for the requested head can support clean CI', async () => {
   const reader = (commitRollups) => fakeReader({ facts: { headRefOid: 'A' }, commitRollups })

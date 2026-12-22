@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { assignment, desktopRoleAllowed, verificationRole } from './t3.mjs'
 import { artifactInput, assigned, auditInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
-import { assertCleanWorktree, assertLease, assertVerified, git } from './git-checks.mjs'
+import { assertLease, assertVerified, git } from './git-checks.mjs'
 
 const duration = 5 * 60_000
 const repoName = /^[\w.-]+\/[\w.-]+$/
@@ -88,11 +88,15 @@ export function startRuns(s, worker, files) {
       }
       target.runs = runs
     }
-    return { id, keys: matches.map(([key]) => key), names, verifier: worker.id }
+    return { id, keys: matches.map(([key]) => key), names, verifier: worker.id, cwd: worker.cwd, head }
   })
 }
 
 export function completeRun(s, batch, file, { exitCode, stdout }) {
+  if (git(batch.cwd, ['rev-parse', 'HEAD']) !== batch.head || git(batch.cwd, ['status', '--porcelain', '-uall'])) {
+    console.error(file + ': HEAD changed or worktree dirty. Run left unfinished.')
+    return
+  }
   const summary = /(?:^|\n)# tests \d+\n# suites \d+\n# pass (\d+)\n# fail (\d+)\n# cancelled 0\n# skipped (\d+)\n# todo \d+\n# duration_ms [\d.]+$/.exec(
     stdout.replaceAll('\r\n', '\n').trimEnd())
   return s.updateRuns(batch.verifier, gate => {
@@ -243,8 +247,8 @@ function request(s, task, scope, key) {
   let denied
   s.updateGate(task.id, (gate, current) => {
     if (!s.canWrite(current)) throw Error('Checkout unavailable')
-    if (key && (JSON.stringify(gate.receipts?.[key]) !== JSON.stringify(task.gate.receipts[key]) ||
-        JSON.stringify(gate.targets?.[key]) !== JSON.stringify(task.gate.targets[key])))
+    if (JSON.stringify(gate.receipts?.[key]) !== JSON.stringify(task.gate.receipts[key]) ||
+        JSON.stringify(gate.targets?.[key]) !== JSON.stringify(task.gate.targets[key]))
       throw Error('Verification changed')
     const p = gate.pending
     if (p?.digest === digest && p.until > Date.now() && p.approved) {
@@ -259,14 +263,12 @@ function request(s, task, scope, key) {
       'Show the operator this exact action and its target. To authorize once within five minutes, they must reply "approve pstack ' +
       pending.code +
       '". Park before waiting.'
-    if (key) {
-      const target = gate.targets[key]
-      const results = Object.entries(target.runs)
-        .filter(([file, run]) => target.suites.includes(file) || !passing(file, run))
-        .map(([file, run]) => file + ': ' + (run.pass ?? '?') + ' passed, ' + (run.fail ?? '?') +
-          ' failed, ' + (run.skipped ?? '?') + ' skipped, exit ' + (run.exitCode ?? 'unfinished'))
-      denied = [key + ' at ' + target.head, ...results, denied].join('\n')
-    }
+    const target = gate.targets[key]
+    const results = Object.entries(target.runs)
+      .filter(([file, run]) => target.suites.includes(file) || !passing(file, run))
+      .map(([file, run]) => file + ': ' + (run.pass ?? '?') + ' passed, ' + (run.fail ?? '?') +
+        ' failed, ' + (run.skipped ?? '?') + ' skipped, exit ' + (run.exitCode ?? 'unfinished'))
+    denied = [key + ' at ' + target.head, ...results, denied].join('\n')
     return { ...gate, pending }
   })
   if (denied) throw Error(denied)
@@ -278,8 +280,7 @@ const changedTool =
   /(?:^|_)(?:delete|destroy|deploy|publish|send_message|send_email|force_push|remove|drop)(?:_|$)/i
 const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file)$/i
 
-const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?t3_submit_output$/i
-const coordination = /^(?:mcp__t3[-_]code(?:_direct)?__)?(?:delegate_task|task_status|task_cancel|t3_thread_(?:read|wait|send)|orchestrator_capabilities|update_plan|spawn_agent|wait_agent|send_message)$/i
+const coordination = /^(?:task_status|task_cancel|t3_thread_(?:read|wait|send)|orchestrator_capabilities|update_plan|wait_agent|send_message)$/i
 
 export const modules = [
   'store.mjs',
@@ -365,7 +366,7 @@ function workerGuide(path) {
 }
 
 const shellOptions = new Set([
-  'command', 'CommandLine', 'cmd', 'workdir', 'Cwd', 'cwd', 'timeout', 'description',
+  'command', 'CommandLine', 'cmd', 'workdir', 'cwd', 'timeout', 'description',
   'yield_time_ms', 'max_output_tokens', 'login', 'tty', 'sandbox_permissions', 'justification',
   'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
   'NotificationTimeoutSeconds', 'IsDaemon',
@@ -425,13 +426,6 @@ function continuityVerb(cmd, args, thread, task, assigned, tool) {
       values.length >= 3 && values.length <= 5) return verb
 }
 
-export function delegationInput(tool, args) {
-  if (/^(?:mcp__t3[-_]code(?:[-_]direct)?__|t3-code(?:-direct)?\.)?delegate_task$/i.test(tool)) return args
-  if (tool !== 'call_mcp_tool' || (args.ToolName ?? args.toolName ?? args.tool_name) !== 'delegate_task') return
-  const input = args.Arguments ?? args.arguments ?? args.args
-  return (typeof input === 'string' ? JSON.parse(input) : input) ?? {}
-}
-
 function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
   if (unknown) throw Error('T3 cannot confirm this delegated assignment. Return to the parent')
   if (stale)
@@ -469,39 +463,69 @@ const mainTools = new Set([
   'list_resources', 'read_resource', 'view_file_outline', 'view_code_item', 'search_web', 'read_url_content',
 ])
 
-const servers = new Set(['t3-code', 't3_code', 't3code', 't3-code-direct', 't3_code_direct'])
+const servers = ['t3-code-direct', 't3_code_direct', 't3-code', 't3_code', 't3code']
 
-function mainCoordination(s, task, input, tool, args, inspect) {
+function normalize(input) {
+  let tool = input.tool_name ?? input.toolCall?.name
+  let args = input.tool_input ?? input.toolCall?.args ?? {}
+  if (typeof tool !== 'string' || !tool || (input.toolCall && ('tool_name' in input || 'tool_input' in input)))
+    throw Error('Missing or ambiguous tool identity')
   let host
+  const invalid = () => { throw Error('Malformed or nested MCP call') }
+  function argumentsOf(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
+    if (servers.includes(host) && typeof value.toolSummary === 'string') {
+      const { toolSummary, ...rest } = value
+      return rest
+    }
+    return value
+  }
   if (tool === 'call_mcp_tool') {
-    if (!args.ServerName ||
-        Object.keys(args).some(key => !['ServerName', 'ToolName', 'Arguments'].includes(key))) return false
-    host = args.ServerName
-    tool = args.ToolName
+    if (typeof args.ServerName !== 'string' || typeof args.ToolName !== 'string') invalid()
+    host = args.ServerName.trim()
+    if (!host || Object.keys(argumentsOf(args)).some(key => !['ServerName', 'ToolName', 'Arguments'].includes(key)))
+      invalid()
+    tool = args.ToolName.trim()
     args = typeof args.Arguments === 'string' ? JSON.parse(args.Arguments) : args.Arguments
   } else {
     const match = /^(?:mcp__([\w-]+?)__|([\w-]+)\.)(\w+)$/.exec(tool)
     if (match) {
       host = match[1] ?? match[2]
       tool = match[3]
+    } else {
+      host = servers.find(server => tool.startsWith('mcp_' + server + '_'))
+      if (host) tool = tool.slice(('mcp_' + host + '_').length)
     }
   }
-  if (host !== undefined && !servers.has(host)) return false
+  args = argumentsOf(args)
   if (tool === 'tool_call') {
-    if (!host || !args || Object.keys(args).some(key => !['name', 'arguments'].includes(key)) ||
-        ['tool_search', 'tool_call'].includes(args.name)) return false
-    tool = args.name
-    args = args.arguments === undefined ? {} : args.arguments
+    const { name, arguments: inner = {}, ...extra } = args
+    if (!servers.includes(host) || typeof name !== 'string' || Object.keys(extra).length) invalid()
+    tool = name.trim()
+    if (tool === 'tool_search') invalid()
+    args = argumentsOf(inner)
   }
-  if (!args || typeof args !== 'object' || Array.isArray(args) || args.environmentId) return false
+  if (host && (!/^\w+$/.test(tool) || /^(?:tool_call$|call_mcp_tool$|mcp_)/i.test(tool))) invalid()
+  return { host, tool, args }
+}
+
+export function delegationInput(input) {
+  const { host, tool, args } = normalize(input)
+  if ((!host || servers.includes(host)) && /^delegate_task$/i.test(tool)) return args
+}
+
+function atRoot(input, root, workdir) {
+  const path = workdir ?? input.cwd ??
+    (Array.isArray(input.workspacePaths) && input.workspacePaths.length === 1 && input.workspacePaths[0])
+  return typeof path === 'string' && isAbsolute(path) && sameCheckout(realpathSync.native(path), root)
+}
+
+function mainCoordination(s, task, input, { host, tool, args }, inspect) {
+  if ((host && !servers.includes(host)) || args.environmentId) return false
   if (tool === 'tool_search') return true
   if (tool === 'pull_request_merge') {
     if (!host) return false
-    const paths = input.workspacePaths === undefined ? [input.cwd] : input.workspacePaths
-    const matches = path => typeof path === 'string' && isAbsolute(path) &&
-      sameCheckout(realpathSync.native(path), task.cwd)
-    if (!Array.isArray(paths) || paths.length !== 1 || !matches(paths[0]) ||
-        (input.cwd !== undefined && !matches(input.cwd)))
+    if (!atRoot(input, task.cwd))
       throw Error('Expected one verified workspace at the active desktop main project root')
     const key = verifyMerge(args, task, inspect)
     const action = { ...args, repository: args.repository.toLowerCase() }
@@ -521,15 +545,16 @@ function mainCoordination(s, task, input, tool, args, inspect) {
   return t3Coordination.has(tool)
 }
 
-function guardMain(s, task, input, tool, args, verb, inspect) {
+function guardMain(s, task, input, call, verb, inspect) {
+  const { host, tool, args } = call
   if (verb) {
     for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
       if (path !== undefined && (!isAbsolute(path) || !sameCheckout(task.cwd, realpathSync.native(path))))
         throw Error('Run from the active desktop main project root')
     }
     if (verb === 'audit') s.claim(task.id)
-  } else if (!readTool.test(tool) && !discovery.has(tool) && !mainTools.has(tool) &&
-             !mainCoordination(s, task, input, tool, args, inspect)) {
+  } else if ((host || (!readTool.test(tool) && !discovery.has(tool) && !mainTools.has(tool))) &&
+             !mainCoordination(s, task, input, call, inspect)) {
     throw Error('Poteto main is read-only outside its audit directory. Delegate production edits with ' +
       'delegate_task and isolation: "worktree". Run ' + cliCommand + ' guide dispatch alone, or use ' +
       'the same CLI with read "src/file", verify git status, verify node --test or audit plan.md "progress".')
@@ -542,19 +567,19 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   if (task?.sandbox) throw Error('Sandbox admission pending')
   if (assigned?.takeover && task?.kind !== 'main') return
   if (!task && !assigned) return
-  const tool = input.tool_name ?? input.toolCall?.name
-  const args = input.tool_input ?? input.toolCall?.args ?? {}
-  if (typeof tool !== 'string' || !tool || (input.toolCall && ('tool_name' in input || 'tool_input' in input)))
-    throw Error('Missing or ambiguous tool identity')
+  const call = normalize(input)
+  const { host, tool, args } = call
+  const reply = (!host || servers.includes(host)) && tool === 't3_submit_output'
+  const read = !host && readTool.test(tool)
   const desktopRoot = assigned?.desktop && linkedCheckout(assigned)
-  const shell = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i.test(tool)
+  const shell = !host && /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i.test(tool)
   const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
   if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
   const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned, tool) : undefined
   const head = task?.readOnly && /^git switch --detach ([a-f0-9]{40})$/.exec(cmd)?.[1]
   const workerRoot = desktopRoot || (task?.kind === 'worker' && task.cwd)
-  if (workerRoot && (verb || desktopRoot)) {
-    const allowed = verb || head || !task ? sameCheckout : within
+  if (workerRoot && !head && (verb || desktopRoot)) {
+    const allowed = verb || !task ? sameCheckout : within
     for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
       if (path === undefined) continue
       if (!isAbsolute(path) || !allowed(workerRoot, realpathSync.native(path)))
@@ -562,11 +587,11 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     }
   }
   if (!task || (task.kind === 'main' && assigned?.parent)) {
-    if (replyTool.test(tool)) return
+    if (reply) return
     if (assigned?.unknown || assigned?.stale) refuseUnregistered(assigned)
     if (verb === 'worker') return
-    if (!assigned.desktop && readTool.test(tool)) return
-    if (/^(?:Read|read_file|view_file)$/i.test(tool)) {
+    if (!assigned.desktop && read) return
+    if (!host && /^(?:Read|read_file|view_file)$/i.test(tool)) {
       const paths = [args.file_path, args.filePath, args.path, args.Path, args.AbsolutePath, args.TargetFile].filter(Boolean)
       if (paths.length === 1 && workerGuide(paths[0])) return
     }
@@ -574,7 +599,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   }
   if (task.kind === 'main') {
     if (isNested) throw Error('Use a separate T3 worktree worker for Poteto delegation')
-    return guardMain(s, task, input, tool, args, verb, inspect)
+    return guardMain(s, task, input, call, verb, inspect)
   }
   const revoked =
     !s.live(task) ||
@@ -586,40 +611,42 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     return
   }
   if (revoked) {
-    if (replyTool.test(tool)) return
+    if (reply) return
     throw Error('Worker revoked or awaiting acknowledgement')
   }
   const verifier = task.kind === 'worker' && verificationRole(task.role)
-  if (head && desktopRoot && canAttest(task, assigned) && knownOptions(args) && foreground(tool, args, cmd) &&
-      (input.cwd || (tool === 'run_command' && args.Cwd) || (tool === 'exec_command' && args.workdir)) &&
-      Object.values(assigned.task.gate?.targets ?? {}).some(target => target.head === head) &&
-      !git(desktopRoot, ['status', '--porcelain', '-uall', '--ignored'])) {
+  if (head && desktopRoot && canAttest(task, assigned) && knownOptions(args) && foreground(tool, args, cmd)) {
+    const targets = Object.values(assigned.task.gate?.targets ?? {})
+    if (targets.some(target => Object.values(target.runs ?? {}).some(run => run.verifier === task.id)))
+      throw Error('Recorded runs pin this verifier to its commit. Request a new verifier for another head.')
+    const workdir = tool === 'exec_command' || tool === 'shell_command' ? args.workdir : undefined
+    if (!atRoot(input, desktopRoot, workdir) || !targets.some(target => target.head === head))
+      throw Error('Switch only to a required head from the assigned worktree root')
+    if (/^core\.hookspath$/im.test(git(desktopRoot, ['config', '--list', '--name-only'])))
+      throw Error('Cannot switch with core.hooksPath configured')
+    if (git(desktopRoot, ['status', '--porcelain', '-uall', '--ignored']))
+      throw Error('Switch only from a clean assigned worktree')
     s.admit(task.id)
     return
   }
-  const inspection = readTool.test(tool) || discovery.has(tool) || replyTool.test(tool) || verb === 'attest' ||
+  const inspection = read || (!host && discovery.has(tool)) || reply || verb === 'attest' ||
     (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
   if ((task.readOnly || verifier) && !inspection)
     throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the installed Windows Worker Sandbox via the same CLI with verify git diff, verify node --test or artifact report.txt "result".`)
   if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
     throw Error('Stale checkout generation. Return to the parent')
-  if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))
+  if (/^(?:Agent|Task|spawn_agent|delegate_task|t3_thread_launch|create_threads)$/i.test(tool))
     throw Error('Return delegation to the Poteto parent')
-  const delegation = delegationInput(tool, args)
-  if (delegation) {
-    if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
-    checkDelegation(delegation)
-  }
-  const write = !inspection && !verb && !delegation && !coordination.test(tool)
+  const write = !inspection && !verb && !coordination.test(tool)
   const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())
-  if (write || (task.kind === 'worker' && !readTool.test(tool) && !verb))
+  if (write || (task.kind === 'worker' && !read && !verb))
     for (const path of targets(tool, args, shell, cwd).map(realTarget)) {
       if (task.kind === 'worker' && !within(task.cwd, path))
         throw Error('Worker target is outside the assigned checkout')
       if (write) s.assertFree(path)
     }
   if (write) s.claim(task.id)
-  protect(s, task, { tool, args, shell, cmd, cwd })
+  protect(tool, args, cmd)
   if (!isNested) s.admit(task.id, { write })
 }
 
@@ -628,43 +655,16 @@ export function protectSandboxCommand(command) {
       /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 
-export function protect(s, task, { tool, args, shell, cmd, cwd: from }) {
+function protect(tool, args, cmd) {
   if (/(?:^|[._])(?:merge_pull_request|pull_request_merge|force_push|worktree_remove)(?:_|$)/i.test(tool))
     throw Error('Use the guarded Git or merge command')
   const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)
-  const force = push && /--(?:force|mirror|delete|prune)|(?:^|\s)-[a-z]*[fd]|\s["']?[+:]/i.test(cmd)
   if (push) assertLease(cmd)
-  if (push && /\bpush\b.*--force-with-lease/.test(cmd)) {
-    const match =
-      /^git push --force-with-lease=refs\/heads\/([\w./-]+):[a-f0-9]+ origin (?:HEAD|[a-f0-9]{40,64}):refs\/heads\/([\w./-]+)$/.exec(
-        cmd,
-      )
-    if (!match || match[1] !== match[2])
-      throw Error(
-        'Use git push --force-with-lease=refs/heads/BRANCH:SHA origin HEAD:refs/heads/BRANCH with matching branches',
-      )
-  }
-  const cleanup = /\bworktree\s+remove\b/i.test(cmd)
-  if (cleanup) {
-    const target = /^git worktree remove "([^"]+)"$/.exec(cmd)?.[1]
-    if (!target || !isAbsolute(target))
-      throw Error('Use git worktree remove "ABSOLUTE_PATH" without force')
-    if (s.inUse(realpathSync.native(target))) throw Error('Worktree is in use by a Poteto task')
-    s.assertFree(realpathSync.native(target))
-    assertCleanWorktree(task.cwd, target)
-  }
-  if (/\bworktree\s+prune\b/i.test(cmd)) throw Error('Bulk worktree pruning is disabled')
+  const force = push && /--(?:force|mirror|delete|prune)|(?:^|\s)-[a-z]*[fd]|\s["']?[+:]/i.test(cmd)
   if (/\b(?:gh|origin)(?:\.exe)?\b[^\n;|&]*\bpr\s+merge\b/i.test(cmd))
     throw Error('Only the parent may request a guarded T3 merge')
   const patchDelete =
     tool === 'apply_patch' && /^\*\*\* Delete File:/m.test(args.command ?? args.patch ?? '')
-  if (!force && !cleanup && !patchDelete && !destructive.test(cmd) && !changedTool.test(tool))
-    return
-  if (task.kind !== 'main') throw Error('Refer this operation to the parent for approval')
-  const cwd = realpathSync.native(from)
-  if (!sameCheckout(cwd, task.cwd)) throw Error('Run this operation from the assigned checkout')
-  const pushTarget = force
-    ? [git(cwd, ['remote', 'get-url', '--push', 'origin']), git(cwd, ['rev-parse', 'HEAD'])]
-    : null
-  request(s, task, [task.id, cwd, tool, shell ? cmd : args, pushTarget])
+  if (force || /\bworktree\s+(?:remove|prune)\b/i.test(cmd) || patchDelete || destructive.test(cmd) || changedTool.test(tool))
+    throw Error('Blocked worker operation. Report it to the parent.')
 }

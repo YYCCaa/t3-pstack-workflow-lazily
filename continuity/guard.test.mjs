@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { store } from './store.mjs'
-import { approve, completeRun, guard, protect } from './guard.mjs'
+import { approve, completeRun, guard } from './guard.mjs'
 import { t3Fixture } from './t3-fixture.mjs'
 import { gitFixture, useGitConfig } from './git-fixture.mjs'
 import { fileURLToPath } from 'node:url'
@@ -82,7 +82,8 @@ test('deferred T3 calls enforce the direct tool rules', t => {
   assert.throws(() => invoke('pull_request_merge', merge), /receipt/)
   assert.throws(() => invoke('delegate_task', { isolation: 'shared' }), /worktree/)
   assert.throws(() => invoke('pull_request_read', { environmentId: 'remote' }), /Poteto main/)
-  for (const name of ['tool_call', 'tool_search', 'pull_request_create', 'apply_patch', 'run_command'])
+  for (const name of ['tool_call', 'tool_search']) assert.throws(() => invoke(name, {}), /nested MCP/)
+  for (const name of ['pull_request_create', 'apply_patch', 'run_command'])
     assert.throws(() => invoke(name, {}), /Poteto main/)
 })
 
@@ -93,7 +94,7 @@ test('Antigravity summaries on deferred calls and merge arguments are metadata',
       Arguments: { name: ' pull_request_merge ', toolSummary, arguments: { ...merge, toolSummary } } },
   } })
   assert.throws(() => call('merge'), /receipt/)
-  assert.throws(() => call(1))
+  assert.throws(() => call(1), /Malformed/)
 })
 
 test('Antigravity checks the workspace when the hook runs in the plugin directory', t => {
@@ -126,35 +127,19 @@ test('Antigravity can update the main checklist', t => {
   guard(fixture(t).s, { toolCall: { name: 'update_steps', args: {} } })
 })
 
-test('the operation gate scopes approval to one command for five minutes', (t) => {
-  const { s, cwd } = fixture(t)
-  const run = (cmd = 'terraform destroy') => protect(s, s.read(), { tool: 'Bash', shell: true, cmd, cwd })
-  let now = Date.now()
-  t.mock.method(Date, 'now', () => now)
-  run('git status')
-  assert.throws(() => run(), /approve pstack/)
-  const accept = () => assert.ok(approve(s, 'approve pstack ' + s.read().gate.pending.code))
-  assert.equal(approve(s, 'be autonomous'), false)
-  accept()
-  assert.throws(() => guard(s, shell('terraform destroy', cwd)), /Poteto main/)
-  assert.throws(() => run('terraform apply'), /approve pstack/)
-  accept()
-  now += 300001
-  assert.throws(() => run('terraform apply'), /approve pstack/)
-  accept()
-  run('terraform apply')
-  assert.throws(() => run('terraform apply'), /approve pstack/)
-  assert.throws(() => run('git push --force-with-lease origin main'), /explicit branch/)
-  assert.throws(
-    () =>
-      run('git push --force-with-lease=refs/heads/a:' + 'a'.repeat(40) + ' origin HEAD:refs/heads/b'),
-    /matching branches/,
-  )
-  assert.throws(() => run('git worktree remove --force fake'), /absolute_path/i)
-  assert.throws(
-    () => protect(s, s.read(), { tool: 'apply_patch', cmd: '', args: { command: '*** Delete File: file' }, cwd }),
-    /approve/,
-  )
+test('destructive operations are blocked for both mains and workers', t => {
+  const { check, s, cwd } = writer(t)
+  for (const input of [
+    shell('terraform destroy', cwd),
+    shell('git push --force-with-lease=refs/heads/a:' + 'a'.repeat(40) + ' origin HEAD:refs/heads/a', cwd),
+    shell('git worktree remove "' + cwd + '"', cwd),
+    { tool_name: 'apply_patch', cwd, tool_input: { command: '*** Delete File: file' } },
+    { tool_name: 'delete_file', cwd },
+  ]) {
+    assert.throws(() => guard(s, input), /Poteto main/)
+    assert.throws(() => check(input), /Blocked worker/)
+  }
+  assert.equal(s.read().gate, undefined)
 })
 
 function writer(t) {
@@ -176,11 +161,11 @@ function writer(t) {
 test('workers cannot start threads, delegate or merge through deferred T3 calls', t => {
   const { check } = writer(t)
   const invoke = args => check({ tool_name: 'mcp__t3-code__tool_call', tool_input: args })
-  for (const name of ['pull_request_merge', 'delegate_task', 't3_thread_launch'])
+  for (const name of ['pull_request_merge', 'delegate_task', 't3_thread_launch', 'create_threads'])
     assert.throws(() => invoke({ name: ' ' + name + ' ', arguments: {} }), /guarded|delegation/)
   for (const args of [{}, { name: 'tool_call' }, { name: 'call_mcp_tool' }, { name: '  ' },
     { name: 'pull_request_read', arguments: [] }, { name: 'pull_request_read', extra: true }])
-    assert.throws(() => invoke(args))
+    assert.throws(() => invoke(args), /Malformed/)
 })
 
 test('Antigravity workers can create a PR through T3', t => {
@@ -319,7 +304,7 @@ test('only a clean separate verifier can attest the exact repository, PR, base a
   const start = () => child.updateRuns(worker.id, gate => {
     const id = ++serial
     gate.targets[key].runs[file] = { id, verifier: worker.id, argv: ['node', '--test', file], startedAt: Date.now() }
-    return { keys: [key], id, verifier: worker.id }
+    return { keys: [key], id, verifier: worker.id, cwd: work, head }
   })
   const summary = (pass, fail) => [
     '# tests ' + (pass + fail), '# suites 0', '# pass ' + pass, '# fail ' + fail,
@@ -354,6 +339,7 @@ test('only a clean separate verifier can attest the exact repository, PR, base a
   assert.throws(() => run({ headRefOid: base }), /exact/)
   assert.throws(() => run({ baseRefOid: head }), /exact/)
   assert.throws(() => run({ baseRefName: 'parent' }), /destination/)
+  input.tool_input.toolSummary = 'first merge request'
   assert.throws(() => run(), /approve pstack/)
   assert.equal(s.read().gate.pending.key, key)
   approve(s, 'approve pstack ' + s.read().gate.pending.code)

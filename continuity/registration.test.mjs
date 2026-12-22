@@ -29,6 +29,13 @@ for (const provider of providers) {
       assert.ok(await check(command))
       await main.run('require', id, 'fixture/repo', '7', 'main', head, base, 'suite.mjs')
       assert.equal(await check(command), null)
+      if (provider === 'antigravity') {
+        const run = extra => agent(provider, thread, tree, extra).check(command)
+        assert.equal(await run({ cwd: undefined }), null)
+        assert.equal(await run({ workspacePaths: [tree, repo] }), null)
+        assert.ok(await run({ cwd: undefined, workspacePaths: [tree, repo] }))
+        assert.ok(await run({ cwd: undefined, workspacePaths: [] }))
+      }
       git('-C', tree, 'switch', '--detach', head)
       assert.equal(git('-C', tree, 'rev-parse', 'HEAD').toString().trim(), head)
       assert.equal(git('-C', tree, 'branch', '--show-current').toString().trim(), '')

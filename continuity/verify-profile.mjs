@@ -49,6 +49,7 @@ export async function verifyProfile(host, dir, manifest) {
                 : command,
             hookEventName: 'PreToolUse',
             cwd,
+            workspacePaths: [cwd],
           }
         : host === 'codex'
           ? { tool_name: 'exec_command', tool_input: { cmd: command, workdir: cwd }, hook_event_name: 'PreToolUse', cwd }

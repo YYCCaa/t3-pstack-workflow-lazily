@@ -38,7 +38,7 @@ export function preparePlaybooks(dir) {
     ],
     [
       /^3\. \*\*Re-check.*$/m,
-      '3. Before verification, run `require MAIN_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA "a.test.mjs b.test.mjs"`. List one or more checkout-relative files. The gate can require only MXC suites. Show host results separately to the operator. The independent worker runs `verify node --test a.test.mjs b.test.mjs` at the clean head. Before finishing, it runs `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`. PASS and PASS+NOTES require the newest run of every file across all verifiers to belong to this worker and pass. FAIL needs no runs. Repeat verification after any target change. Delegate any required fetch to an implementation worker.',
+      '3. Before verification, run `require MAIN_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA "a.test.mjs b.test.mjs"`. List one or more checkout-relative files. `require` records filenames without checking the suites. A missing or host-only file fails at `verify` and cannot count toward PASS. Show host results separately to the operator. The independent worker runs `verify node --test a.test.mjs b.test.mjs` at the clean head. Before finishing, it runs `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`. PASS and PASS+NOTES require the newest run of every file across all verifiers to belong to this worker and pass. FAIL needs no runs. Repeat verification after any target change. Delegate any required fetch to an implementation worker.',
     ],
     [
       /^4\. \*\*Land bottom-up.*$/m,
@@ -46,7 +46,7 @@ export function preparePlaybooks(dir) {
     ],
     [
       /^5\. .*$/m,
-      '5. Use `pull_request_read` to confirm the PR merged into trunk with a merge commit. Use `watch_pull_request` for pending checks or reviews. Stop if the outcome is unknown. Before the next PR, request authorized retargeting and delegate the trunk merge and branch publication to the implementation worker. Leave force-pushes to the operator. Repeat independent verification and CI.',
+      '5. Use `pull_request_read` to confirm the PR merged into trunk with a merge commit. Use `watch_pull_request` for pending checks or reviews. Stop if the outcome is unknown. Have the implementation worker retarget the next PR to trunk, merge trunk and push the branch. Run `require` again for the updated target. Leave force-pushes to the operator. Repeat independent verification and CI.',
     ],
   ])
   edit('playbooks/autopilot-full.md', [

@@ -209,12 +209,14 @@ for (const provider of providers) {
       main.call('mcp__unknown__read'), main.call('spawn_agent'), main.call('Agent'),
       main.call('mcp__t3_code__t3_thread_launch'), main.call('mcp__t3_code__t3_thread_send', { threadId: 'other' }),
       main.call('call_mcp_tool', { ServerName: 'other', ToolName: 'task_status', Arguments: {} }),
-      main.call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'task_status', Arguments: {}, tool_name: 'run' }),
       main.call('exec_command', { cmd: prefix + 'status', shell: 'other' }),
       main.check(prefix + 'read ../other'), main.check(prefix + 'verify node -e test'),
       main.check(prefix + 'audit ../plan.md "progress"'), main.check(prefix + 'status && git status'),
       main.check('git status'), main.check(prefix + 'worker'), main.check(prefix + 'finish wrong'),
     ]) assert.match(await denied, /Poteto main/)
+    assert.match(await main.call('call_mcp_tool', {
+      ServerName: 't3-code', ToolName: 'task_status', Arguments: {}, tool_name: 'run',
+    }), /Malformed/)
     assert.equal(record('p').generation, undefined)
     assert.equal(await main.read(), null)
     assert.equal(await main.call('update_plan'), null)

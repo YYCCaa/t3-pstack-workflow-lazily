@@ -169,7 +169,17 @@ const edits = {
       'Delegate edits, trunk merges and commits to the owning worker. Work from a git worktree',
     ],
   ],
+  [book('autonomous-run')]: [
+    [
+      /^2\. Pick the wake mechanism .*$/m,
+      '2. Resume on worker completions and PR watches. Leave any recurring schedule to the operator.',
+    ],
+  ],
+  [book('bug-fix')]: [
+    [/Drive a long or stubborn hunt .*?bound to this thread\./, 'Resume on worker completions and PR watches.'],
+  ],
   [book('autopilot-stack')]: [
+    [/Every `schedule_task` prompt .*$/m, 'If the operator sets a schedule, ask them to include this playbook in its prompt.'],
     [/In place of step 2.*$/m, 'Merge trunk into the stack root and each parent branch into its child. Verify every changed head and base again.'],
   ],
   [book('feature')]: [[/Rebase into small/, 'Make small']],
@@ -188,10 +198,9 @@ const edits = {
         'decisions.tsv`. Report each `clientRequestId`, state and expected runtime for the host checkpoint. Request controlled publication at startup and after each finished unit.',
     ],
     [
-      /by having its owner record it, because drift is a gap in the record, not a stall\./,
-      'by asking the owner to return the missing evidence. The main chat appends the trail row. A gap in the record alone does not mean the owner stalled.',
+      /^   On the operator's go, arm an hourly audit .*$/m,
+      '   Review progress on worker completions and PR watches. The main chat cannot schedule prompts because they could supply an approval code as the operator. Leave optional schedules to the operator. Ask owners for missing evidence and update the trail. Check actual changes before treating a worker as stalled. Cancel a stuck worker and wait for it and its descendants to stop before replacing it.',
     ],
-    [/neither pushed nor written a trail row/, 'neither pushed nor returned evidence for the trail'],
   ],
   [book('worktree-cleanup')]: [
     [

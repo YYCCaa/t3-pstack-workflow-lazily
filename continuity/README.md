@@ -74,7 +74,7 @@ tool call -> T3 thread
    |-- cancelled, handed off, orphaned ----> stop
    |-- active desktop main ----------------> allow only recognized main operations
    |-- write without the current lease ----> stop
-   '-- destructive ------------------------> verify or approve
+   '-- destructive ------------------------> stop
 ```
 
 ### Registration
@@ -118,7 +118,7 @@ node "<absolute plugin root>/hooks/continuity.mjs" verify git show HEAD
 node "<absolute plugin root>/hooks/continuity.mjs" verify node --test
 ```
 
-Supported Git commands are `diff`, `show`, `status`, `log`, `rev-parse` and `ls-files`. Use simple literal arguments. Node accepts optional relative test filenames. Mark the first line of each test with `// test-environment: mxc` or `// test-environment: host`. Desktop verification rejects host files before loading them. Files without a declaration in other repositories still run. MXC mounts the checkout and Git data read-only, blocks networking and discards the private scratch directory after each command. Checkouts with links or unsupported files fail closed. Pairing is unnecessary.
+Supported Git commands are `diff`, `show`, `status`, `log`, `rev-parse` and `ls-files`. Use simple literal arguments. Node accepts optional relative test filenames. Mark the first line of each test with `// test-environment: mxc` or `// test-environment: host`. `verify` checks each named file for a host-only declaration. With bare `node --test`, it checks only `*.test.mjs` files outside `.git` and `node_modules`. Node can discover other filenames. Files without a declaration in other repositories still run. MXC mounts the checkout and Git data read-only, blocks networking and discards the private scratch directory after each command. Checkouts with links or unsupported files fail closed. Pairing is unnecessary.
 
 ### Desktop verification artifacts
 
@@ -168,7 +168,7 @@ You can save progress at milestones even when native usage is unavailable. A sav
 
 ## Protected operations
 
-The pre-tool hook runs for a recognized thread with an active Poteto record. It checks common destructive commands, named deployment and messaging tools, patch deletions, worktree removal, forced pushes and merges. If a request shows an approval code, review the full command, repository and target. To authorize one retry, reply in the parent thread with exactly `approve pstack CODE` within five minutes. A changed request replaces the pending code. Approval cannot override a failed Git check or enable a blocked main tool.
+For active Poteto tasks, the hook blocks recognized destructive commands, patch deletions, forced pushes and worktree removal for every role. Only the main chat can request approval for a verified T3 merge. Review the repository, PR, head and test results. To authorize one retry, reply in the parent thread with exactly `approve pstack CODE` within five minutes. A changed request replaces the pending code.
 
 Desktop workers cannot start provider-native subagents.
 
@@ -184,7 +184,7 @@ A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the p
 
 - Leave force-pushes and worktree removal to the operator. The guard blocks both for every role. Check ignored files, merge ancestry, reflogs and pinned chats before recommending cleanup.
 - Have the implementation worker fetch trunk, merge it into the branch and push normally.
-- Before verification, run `require MAIN_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA "a.test.mjs b.test.mjs"`. List one or more checkout-relative files. The gate can require only MXC suites. Show host results separately to the operator. A change to the repository, PR, destination, head, base or file list requires fresh runs. Repeat the same command to keep the receipt.
+- Before verification, run `require MAIN_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA "a.test.mjs b.test.mjs"`. List one or more checkout-relative files. `require` records filenames without checking the suites. A missing or host-only file fails at `verify` and cannot count toward PASS. Show host results separately to the operator. A change to the repository, PR, destination, head, base or file list requires fresh runs. Repeat the same command to keep the receipt.
 - Delegate `review` or `test` in a separate clean worktree at that head. Run `verify node --test a.test.mjs b.test.mjs` with the files the parent required. A bare run or an inspection records no evidence. Each file updates every target requiring it at that head. Starting a run replaces the last result across all verifiers and revokes that PR’s receipt and pending approval, even on interruption. Each required file must exit zero with a readable summary, at least one pass and no failures. Report skips and any other failures.
 - Before finishing, the registered worker runs `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`. PASS and PASS+NOTES require this worker to own every latest passing run. FAIL needs no runs. The approval prompt shows the PR, head, required counts, skips and other failing files.
 - Only the parent can request T3's local `pull_request_merge` with an explicit `repository`, PR `number`, `method: "squash"` and `expectedHeadSha`. Omit `auto`, `stack` and `environmentId`. Each attempt checks the origin, receipt, local commits and live GitHub PR through `gh pr view`. The operator must authorize the exact request before retry. Keep required checks enabled because the base can change after the read.

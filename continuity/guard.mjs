@@ -12,7 +12,6 @@ const destructive =
 const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file)$/i
 
 const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?t3_submit_output$/i
-const coordination = /^(?:mcp__t3[-_]code(?:_direct)?__)?(?:delegate_task|task_status|task_cancel|t3_thread_(?:read|wait|send)|orchestrator_capabilities|update_plan|spawn_agent|wait_agent|send_message)$/i
 
 export const modules = [
   'store.mjs',
@@ -34,18 +33,6 @@ function words(command) {
   const text = command.trim()
   if (!oneCommand.test(text) || /%[a-z_][^%]*%/i.test(text)) return []
   return text.match(new RegExp(word, 'g')).map((w) => w.replace(/^(["'])(.*)\1$/, '$2'))
-}
-
-function inspects([exe, ...rest]) {
-  if (/^git$/i.test(exe)) {
-    const [command, ...args] = rest
-    if (!/^(?:status|diff|log|rev-parse)$/.test(command)) return false
-    return args.every((arg) =>
-      !arg.startsWith('-') ||
-      /^(?:--(?:short|branch|porcelain|stat|name-only|name-status|oneline|show-toplevel|abbrev-ref|no-color|no-ext-diff|no-textconv|cached|staged|check)?|-[sb]+|-n\d*|-\d+)$/.test(arg),
-    )
-  }
-  return /^(?:cat|head|tail|ls|pwd|Get-Content|Get-ChildItem)$/i.test(exe)
 }
 
 function realTarget(path) {
@@ -206,13 +193,9 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (replyTool.test(tool)) return
     throw Error('Worker revoked or awaiting acknowledgement')
   }
-  const verifier = task.kind === 'worker' && verificationRole(task.role)
-  const inspection = readTool.test(tool) || replyTool.test(tool) ||
-    (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
-  if ((task.readOnly || verifier) && !inspection)
+  if ((task.readOnly || (task.kind === 'worker' && verificationRole(task.role))) &&
+      !readTool.test(tool) && !replyTool.test(tool))
     throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the installed Windows Worker Sandbox via the same CLI with verify git diff, verify node --test or artifact report.txt "result".`)
-  if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
-    throw Error('Stale checkout generation. Return to the parent')
   if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))
     throw Error('Return delegation to the Poteto parent')
   const delegation = delegationInput(tool, args)
@@ -220,17 +203,14 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
     checkDelegation(delegation)
   }
-  const write = !inspection && !verb && !delegation && !coordination.test(tool)
-  const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())
-  if (write || (task.kind === 'worker' && !readTool.test(tool) && !verb))
-    for (const path of targets(tool, args, shell, cwd).map(realTarget)) {
-      if (task.kind === 'worker' && !within(task.cwd, path))
+  if (task.kind === 'worker' && !readTool.test(tool) && !verb) {
+    const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())
+    for (const path of targets(tool, args, shell, cwd))
+      if (!within(task.cwd, realTarget(path)))
         throw Error('Worker target is outside the assigned checkout')
-      if (write) s.assertFree(path)
-    }
-  if (write) s.claim(task.id)
+  }
   protect(s, task, tool, cmd)
-  if (!isNested) s.admit(task.id, { write })
+  if (!isNested) s.admit(task.id)
 }
 
 export function protectSandboxCommand(command) {
@@ -258,7 +238,6 @@ function protect(s, task, tool, cmd) {
     if (!target || !isAbsolute(target))
       throw Error('Use git worktree remove "ABSOLUTE_PATH" without force')
     if (s.inUse(realpathSync.native(target))) throw Error('Worktree is in use by a Poteto task')
-    s.assertFree(realpathSync.native(target))
     assertCleanWorktree(task.cwd, target)
   }
   if (/\bworktree\s+prune\b/i.test(cmd)) throw Error('Bulk worktree pruning is disabled')

@@ -162,7 +162,7 @@ test('concurrent processes share one run and retain independent patches', async 
   for (const key of fields) assert.equal(record[key], key)
 })
 
-test('concurrent threads can register only one writer per checkout', async (t) => {
+test('concurrent writers can register on the same checkout', async (t) => {
   const { root, run } = fixture(t)
   const parent = run.begin({ goal: 'coordinate', cwd: process.cwd() })
   const attempts = Array.from({ length: 4 }, (_, i) =>
@@ -180,9 +180,9 @@ test('concurrent threads can register only one writer per checkout', async (t) =
       parent.id,
     ]),
   )
-  const results = await Promise.allSettled(attempts)
-  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
-  for (const r of results)
-    if (r.status === 'rejected') assert.match(r.reason.stderr, /already has a writer/)
-  assert.equal(run.canWrite(parent), false)
+  await Promise.all(attempts)
+  assert.equal(run.workers(parent.id).length, 4)
+  assert.equal(run.canWrite(parent), true)
+  const other = store(root, 'other')
+  assert.ok(other.canWrite(other.begin({ goal: 'inspect', cwd: parent.cwd })))
 })

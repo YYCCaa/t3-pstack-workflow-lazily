@@ -106,15 +106,13 @@ for (const role of ['implementation', 'tester', 'auditor']) {
       assignmentId: 'task',
       sandbox: { status: 'pending', policyVersion: 'v1' },
     }])
-    assert.throws(() => parent.assertFree(join(worker.cwd, 'file')), /leased/)
+    assert.throws(() => store(root, 'other').begin({ goal: 'task', cwd: worker.cwd }), /Reserved/)
     const saved = child.patch(worker.id, { done: 'prepared' })
     assert.deepEqual(store(root, child.thread).registerSandbox(assignment), saved)
     assert.equal(parent.workers(main.id).length, 1)
     assert.equal(child.canWrite(saved), false)
-    assert.throws(() => child.claim(worker.id), /pending/)
     assert.throws(() => child.begin({ ...assignment, kind: 'worker' }), /pending/)
-    for (const options of [{}, { write: true }])
-      assert.throws(() => child.admit(worker.id, options), /pending/)
+    assert.throws(() => child.admit(worker.id), /pending/)
     const assigned = {
       parent: parent.thread, task: main, brief: { id: main.id, role },
       assignmentId: 'task', worktreePath: worker.cwd,
@@ -139,7 +137,7 @@ test('sandbox operations stay available across long runs and still verify owners
 })
 
 test('invalid input and parent or registry overlap leave the checkout unclaimed', (t) => {
-  const { child, assignment, main, root, parent } = fixture(t)
+  const { child, assignment, main, root } = fixture(t)
   const nested = join(main.cwd, 'nested')
   mkdirSync(nested)
   for (const [key, values] of Object.entries({
@@ -155,7 +153,6 @@ test('invalid input and parent or registry overlap leave the checkout unclaimed'
     for (const value of values)
       assert.throws(() => child.registerSandbox({ ...assignment, [key]: value }))
   assert.equal(child.read(), null)
-  parent.assertFree(assignment.cwd)
   assert.equal(child.registerSandbox(assignment).generation, 1)
 })
 
@@ -190,21 +187,6 @@ test('a revoked parent cannot replay or register another child', (t) => {
   assert.throws(() => store(root, 'other').registerSandbox(next), /Inactive parent/)
 })
 
-test('a parent that lent its checkout cannot dispatch with stale ownership', (t) => {
-  const { root, parent, main, assignment, child } = fixture(t)
-  parent.claim(main.id)
-  store(root, 'borrower').begin({
-    kind: 'worker',
-    parentThread: parent.thread,
-    parentId: main.id,
-    role: 'feature',
-    goal: 'borrow',
-    cwd: main.cwd,
-  })
-  assert.throws(() => child.registerSandbox(assignment), /Inactive parent/)
-  assert.equal(child.read(), null)
-})
-
 test('legacy readers reserve their checkout against sandbox registration', (t) => {
   const { root, assignment, child } = fixture(t)
   store(root, 'reader').begin({
@@ -233,7 +215,6 @@ test('registration recovers a lease published before the worker record', (t) => 
   const { parent, main, child, assignment } = fixture(t)
   mkdirSync(child.file)
   assert.throws(() => child.registerSandbox(assignment))
-  assert.throws(() => parent.assertFree(assignment.cwd), /leased/)
   rmdirSync(child.file)
   assert.throws(() => child.registerSandbox({ ...assignment, role: 'tester' }), /changed/)
   const resumed = child.registerSandbox(assignment)

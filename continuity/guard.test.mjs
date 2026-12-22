@@ -33,7 +33,7 @@ test('force pushes require a pinned lease for the destination branch', (t) => {
   assert.throws(() => run('git worktree remove --force fake'), /absolute_path/i)
 })
 
-test('worker lease fences the parent and expires on parent interruption', (t) => {
+test('worker edits stay in the assigned checkout and stop on parent interruption', (t) => {
   const { s, cwd, dir, main } = fixture(t)
   const child = store(dir, 'child')
   child.begin({
@@ -45,7 +45,7 @@ test('worker lease fences the parent and expires on parent interruption', (t) =>
     cwd,
   })
   const edit = { tool_name: 'Edit', tool_input: { file_path: 'x' }, cwd }
-  assert.throws(() => guard(s, edit), /leased/)
+  guard(s, edit)
   const assigned = { parent: 'parent', task: main, brief: { id: main.id, role: 'feature' }, worktreePath: null }
   const check = (input) => guard(child, input, { assigned })
   check(edit)

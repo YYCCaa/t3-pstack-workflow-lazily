@@ -102,12 +102,10 @@ test('workers require live parent, inherit a snapshot and rotate without mutatin
   assert.throws(() => run('child', 'finish', w.id))
   assert.ok(run('main', 'ack', id, 'child', w.id).acknowledged)
   assert.equal(run('child', 'status').active, null)
-  assert.throws(() => work('new', 'main', id, 'execute', HANDOFF.next), /already has a writer/)
   t3.end('child')
-  const replacement = run('new', 'worker', 'main', id, 'execute', HANDOFF.next).active
+  const replacement = work('new', 'main', id, 'execute', HANDOFF.next)
   assert.notEqual(replacement.id, w.id)
   assert.equal(replacement.models, w.models)
-  assert.equal(replacement.generation, w.generation + 1)
   tools('new', 48)
   assert.equal(fire('new', 'PostToolUse'), '')
   assert.deepEqual(run('new', 'save', replacement.id, 'built', 'test'), { saved: replacement.id })
@@ -255,14 +253,13 @@ test('high T3 usage cannot trigger rotation during a worker save', (t) => {
   assert.equal(run('main', 'status').active.id, main.id)
 })
 
-test('registration fences writers and parent interruption revokes recovery and saves', (t) => {
+test('registration binds the checkout and parent interruption revokes recovery and saves', (t) => {
   const { run, fire, root, work } = fixture(t)
   const p = run('p', 'begin', 'task').active
   const register = (thread, cwd) => run(thread, 'worker', 'p', p.id, 'feature', 'build', cwd).active
   const w = work('one', 'p', p.id, 'feature', 'build', root)
   assert.equal(register('one', root).id, w.id)
   assert.throws(() => register('one', process.cwd()))
-  assert.throws(() => work('two', 'p', p.id, 'feature', 'build', join(root, '.')))
   fire('p', 'Interrupt')
   assert.doesNotMatch(fire('one', 'SessionStart'), /Resume/)
   assert.throws(() => run('one', 'save', w.id, 'bad', 'bad'))

@@ -42,7 +42,7 @@ The agent parks an unfinished task before yielding. Recovery hooks prompt it to 
 
 ## The gate
 
-Every tool call in a Poteto thread passes one check in the pre-tool hook. It combines the T3 identity, the current assignment and the checkout lease.
+Every tool call in a Poteto thread passes one check in the pre-tool hook. It checks the T3 identity, assignment and worker role.
 
 ```text
 tool call -> T3 thread
@@ -51,13 +51,13 @@ tool call -> T3 thread
    |-- delegated local T3 child ------------> verify assignment and require registration
    |-- status save park handoff finish ----> pass, if it is the whole command
    |-- cancelled, handed off, orphaned ----> stop
-   |-- write without the current lease ----> stop
+   |-- read-only worker attempts an edit --> stop
    '-- force push or worktree removal ----> check Git constraints
 ```
 
 ### Registration
 
-After Windows setup, ordinary local T3 chats and Poteto main tasks dispatch workers with `delegate_task`, an explicit role, a unique `clientRequestId` and `isolation: "worktree"`. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone in the assigned worktree before other tools. Use the CLI path for the worker's own provider. Registration takes no arguments and returns the same ID on retry. In Poteto mode, parent `status` lists the worker ID, T3 assignment, role, checkout and generation.
+After Windows setup, ordinary local T3 chats and Poteto main tasks dispatch workers with `delegate_task`, an explicit role, a unique `clientRequestId` and `isolation: "worktree"`. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone in the assigned worktree before other tools. Use the CLI path for the worker's own provider. Registration takes no arguments and returns the same ID on retry. In Poteto mode, parent `status` lists the worker ID, T3 assignment, role and checkout.
 
 If Node is off PATH, use the exact executable and CLI paths from the hook's registration message. Keep the same command prefix for each subsequent call.
 
@@ -69,7 +69,7 @@ If Node is off PATH, use the exact executable and CLI paths from the hook's regi
 "<absolute path to node.exe>" "<absolute plugin root>/hooks/continuity.mjs" worker
 ```
 
-The hook matches the parent tool input to T3's assignment, child thread, provider and run. It checks the active Poteto parent record when present. Otherwise it verifies the user-created parent thread and project root in T3. Ordinary registration leaves the parent outside Poteto mode. It verifies the linked Git worktree against the parent repository. Only writers acquire a write lease. Missing or conflicting roles, shared checkouts, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
+The hook matches the parent tool input to T3's assignment, child thread, provider and run. It checks the active Poteto parent record when present. Otherwise it verifies the user-created parent thread and project root in T3. Ordinary registration leaves the parent outside Poteto mode. It verifies the linked Git worktree against the parent repository. Missing or conflicting roles, missing linked worktrees, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
 
 The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked.
 
@@ -110,13 +110,13 @@ Run the command alone. Use a simple filename like `report.txt` and up to 4096 UT
 
 ### Windows sandbox registration
 
-The [Windows sandbox implementation](../sandbox/README.md) uses a separate host-only registration API before provider launch. The default desktop hook provides registration and checkout ownership. MXC process containment requires the sandbox backend.
+The [Windows sandbox implementation](../sandbox/README.md) uses a separate host-only registration API before provider launch. The desktop hook verifies the assigned checkout. MXC process containment requires the sandbox backend.
 
 `store(root, childThread).registerSandbox(assignment)` expects an authenticated dispatcher to verify the linked worktree and supply its canonical path. The method trusts its caller. It has no CLI command.
 
 | Field | Meaning |
 | --- | --- |
-| `parentThread`, `parentId` | Thread and record ID of the active main task that owns its checkout |
+| `parentThread`, `parentId` | Thread and record ID of the active parent task |
 | `assignmentId` | T3 task ID |
 | `role`, `goal` | One of `implementation`, `tester`, or `auditor`, plus the assigned work |
 | `cwd`, `generation` | Separate checkout and next lease generation, starting at 1 |
@@ -126,19 +126,7 @@ The parent sees each reservation in `workers(parentId)`. An identical retry retu
 
 **Pending workers cannot use tools.** The provider hooks leave the reservation in place on stop or interrupt. The host probes MXC before activation, binds each provider session and calls `sandboxCall` for ownership and checkpoint checks. Run `node --test continuity/sandbox.test.mjs` from the project root to check registration and hook denials with temporary Git worktrees.
 
-### Checkout lease
-
-Each checkout has a lease file that names its last writer, with the T3 thread, parent record, worker record and a generation number. Finishing or acknowledging a record does not release the lease.
-
-```text
-parent writes      worker registers       worker finished,        parent writes again,
-                                          T3 proves it stopped    or a replacement registers
-generation 1  -->  generation 2      -->  still generation 2 -->  generation 3
-```
-
-Before takeover, T3 must show terminal runs and tool calls, idle providers with no pending background tasks, and completed child records throughout the writer's descendant tree. A provider-native child can have only a completed child record. Each app-owned child needs its own run and provider evidence. Missing evidence and unknown statuses block takeover.
-
-The lease must match the writer's thread, record, parent, checkout and generation. Losing the lease blocks further writes. Read-only workers can share the checkout, inspect files and report results. They cannot edit or delegate. The parent can still inspect the checkout and coordinate workers while it is leased.
+Only sandbox sessions reserve checkouts. A replacement needs a fresh assignment and the next lease generation. T3 must confirm that the previous worker and its descendants stopped.
 
 ### Manual checkpoints
 
@@ -150,13 +138,13 @@ The pre-tool hook checks forced pushes and worktree removal. Follow the manual i
 
 Desktop workers cannot start provider-native subagents.
 
-This hook can inspect only the tool names and arguments the provider supplies. It cannot enforce policy inside arbitrary scripts, shell aliases, external terminals or tools the host omits. If neither the environment nor T3 identifies a thread, the hook cannot map a call to a record. Once the thread is known, missing assignment evidence blocks registered workers. The lease check runs before a tool starts. It cannot stop a command that is already running, such as the parent's own background shell. A process with access to your account can change the plugin or its state. Keep host permissions and branch protection enabled.
+This hook can inspect only the tool names and arguments the provider supplies. It cannot enforce policy inside arbitrary scripts, shell aliases, external terminals or tools the host omits. If neither the environment nor T3 identifies a thread, the hook cannot map a call to a record. Once the thread is known, missing assignment evidence blocks registered workers. It cannot stop a command that is already running, such as the parent's own background shell. A process with access to your account can change the plugin or its state. Keep host permissions and branch protection enabled.
 
-### Worker ownership and handoffs
+### Worker assignments and handoffs
 
-Each writer registers the real checkout root under a lock. For older assignments where the parent lent its checkout, its edit tools stay blocked until T3 shows that the worker and its children stopped. T3 supplies the role for desktop registration. An interrupted parent revokes worker recovery, saves and guarded tool use. Stop any already running processes before replacement.
+Ordinary tasks can share a checkout. A worker can edit only within its assigned checkout. T3 supplies the role for desktop registration. An interrupted parent revokes worker recovery, saves and guarded tool use. Stop any already running processes before replacement.
 
-A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the parent thread, run `status` to retrieve pending handoffs. Save the remaining work in the parent checkpoint, confirm the previous writer stopped, then run `ack PARENT_RECORD_ID CHILD_THREAD CHILD_RECORD_ID`. The parent can now assign the checkout to a replacement. `status` also lists unfinished workers. If one died without a handoff, the same `ack` closes its record once T3 shows that it stopped.
+A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the parent thread, run `status` to retrieve pending handoffs. Save the remaining work in the parent checkpoint, confirm the previous writer stopped, then run `ack PARENT_RECORD_ID CHILD_THREAD CHILD_RECORD_ID`. Pass the saved progress to the replacement. `status` also lists unfinished workers. If one died without a handoff, the same `ack` closes its record once T3 shows that it stopped.
 
 ### Git and PR checks
 
@@ -185,5 +173,3 @@ node "C:/Users/Administrator/.codex/plugins/cache/t3-pstack/t3-pstack/3.1.2/hook
 ```
 
 To close a stale task, replace `status` with `finish <record-id>` using the ID from status. If the shell lacks a thread ID, put `--thread <T3-thread-id>` before the command. A record ID and a T3 thread ID are different.
-
-If T3 no longer has the last writer's thread, nothing can prove that it stopped and its checkout stays leased. Confirm yourself that nothing is running there. Then remove the `.lease` file in the checkpoint folder whose `cwd` names that checkout.

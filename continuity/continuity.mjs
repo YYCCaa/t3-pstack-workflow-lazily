@@ -217,14 +217,9 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
     if (!active) return { thread, active }
     if (active.kind === 'main')
       return { thread, active, handoffs: s.handoffs(active.id), workers: s.workers(active.id) }
-    let revoked = active.thread !== thread || !matchesAssignment(assigned(thread, dir, file), active)
-    if (!revoked && !active.readOnly) {
-      try {
-        revoked = !s.canWrite(active)
-      } catch {
-        revoked = true
-      }
-    }
+    const revoked = active.thread !== thread ||
+      !matchesAssignment(assigned(thread, dir, file), active) ||
+      (!active.readOnly && !s.canWrite(active))
     return { thread, active, revoked }
   }
   if (action === 'ack') return { acknowledged: s.acknowledge(id, ...values) }

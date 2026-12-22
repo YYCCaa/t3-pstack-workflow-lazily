@@ -12,7 +12,7 @@ import { cli, fixture, here, init, providers } from './hooks-fixture.mjs'
 for (const provider of providers) {
   for (const role of ['review', 'test']) {
     test(provider + ' ' + role + ' can switch only a clean assigned worktree to a required detached head', async t => {
-      const { repo, tree, t3, agent, parent } = fixture(t)
+      const { repo, tree, t3, agent, parent, env } = fixture(t)
       const git = init(repo)
       const base = git('rev-parse', 'HEAD').toString().trim()
       git('worktree', 'add', '-b', 'inspection', tree, base)
@@ -45,8 +45,11 @@ for (const provider of providers) {
       git('config', 'core.hooksPath', '.hooks')
       assert.match(await check(command), /hooksPath/)
       git('config', '--unset', 'core.hooksPath')
+      Object.assign(env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '' })
+      assert.match(await check(command), /hooksPath/)
+      env.GIT_CONFIG_COUNT = '0'
       writeFileSync(join(tree, 'dirty'), 'dirty')
-      assert.ok(await check(command))
+      assert.match(await check(command), /clean assigned worktree/)
     })
   }
 

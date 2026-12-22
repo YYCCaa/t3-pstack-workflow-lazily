@@ -28,7 +28,8 @@ export function fixture(t) {
   for (const dir of [repo, tree, join(home, '.config/t3-pstack')]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(home, '.config/t3-pstack/models.md'), 'feature: pinned/model')
   const t3 = t3Fixture(home)
-  const env = { ...process.env, ...gitFixture(home), T3CODE_HOME: home, LOCALAPPDATA: home }
+  // Desktop hooks run outside MXC and do not inherit its command-scope core.hooksPath.
+  const env = { ...process.env, ...gitFixture(home), GIT_CONFIG_COUNT: '0', T3CODE_HOME: home, LOCALAPPDATA: home }
   for (const key of ['T3CODE_THREAD_ID', 'XDG_CONFIG_HOME']) delete env[key]
   const state = join(home, '.local/state/t3-pstack/continuity')
 

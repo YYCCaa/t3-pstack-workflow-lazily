@@ -46,7 +46,7 @@ export function preparePlaybooks(dir) {
     ],
     [
       /^5\. .*$/m,
-      '5. Use `pull_request_read` to confirm the PR merged into trunk with a merge commit. Use `watch_pull_request` for pending checks or reviews. Stop if the outcome is unknown. Have the implementation worker retarget the next PR to trunk, merge trunk and push the branch. Run `require` again for the updated target. Leave force-pushes to the operator. Repeat independent verification and CI.',
+      '5. Use `pull_request_read` to confirm the PR merged into trunk with a merge commit. Use `watch_pull_request` for pending checks or reviews. Stop if the outcome is unknown. For the next PR, delegate retargeting to trunk, the trunk merge and branch publication to the implementation worker. Run `require` again for the updated target. Leave force-pushes to the operator. Repeat independent verification and CI.',
     ],
   ])
   edit('playbooks/autopilot-full.md', [

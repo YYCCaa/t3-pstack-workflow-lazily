@@ -199,7 +199,7 @@ const edits = {
     ],
     [
       /^   On the operator's go, arm an hourly audit .*$/m,
-      '   Review progress on worker completions and PR watches. The main chat cannot schedule prompts because they could supply an approval code as the operator. Leave optional schedules to the operator. Ask owners for missing evidence and update the trail. Check actual changes before treating a worker as stalled. Cancel a stuck worker and wait for it and its descendants to stop before replacing it.',
+      '   Review progress on worker completions and PR watches. The main chat cannot schedule prompts because they could supply an approval code as the operator. Leave optional schedules to the operator. Ask the owner to return the missing evidence. The main chat appends the trail row. If the owner has neither pushed nor returned evidence for the trail by the expected finish time, check for progress or a blocker. Cancel a stuck worker and wait for it and its descendants to stop before replacing it.',
     ],
   ],
   [book('worktree-cleanup')]: [

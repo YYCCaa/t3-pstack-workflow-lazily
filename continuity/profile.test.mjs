@@ -54,6 +54,8 @@ function checkMainWorkflow(dir) {
   assert.match(book('autopilot-full'), /owner to return the missing evidence.*main chat appends the trail row/)
   assert.match(book('autopilot-full'), /neither pushed nor returned evidence for the trail/)
   assert.doesNotMatch(book('autopilot-full'), /owner record it|written a trail row/)
+  for (const name of ['autopilot-full', 'autopilot-stack', 'autonomous-run', 'bug-fix'])
+    assert.doesNotMatch(book(name), /schedule_task|delete_scheduled_task/)
   for (const name of ['fix-ci', 'fix-merge-conflicts', 'deslop'])
     assert.match(skill(name), /Under Poteto, the main chat delegates .*Standalone use is unchanged/)
   assert.match(book('authoring-a-skill'), /Delegate skill authoring/)
@@ -62,6 +64,7 @@ function checkMainWorkflow(dir) {
   assert.match(book('shipping'), /independent `review` or `test` worker/)
   assert.match(book('shipping'), /Only the parent.*pull_request_merge.*squash.*expectedHeadSha/)
   assert.match(book('shipping'), /delegate.*branch publication.*force-pushes to the operator/)
+  assert.match(book('shipping'), /retarget.*implementation worker.*`require` again/)
   assert.match(book('worktree-cleanup'), /clean REPO ABSOLUTE_TARGET.*Only the operator removes worktrees/)
 }
 

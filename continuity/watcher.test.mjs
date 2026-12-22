@@ -1,29 +1,22 @@
+// test-environment: mxc
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { prepareWatcher, watcherFiles } from './watcher.mjs'
 
-// An installed overlay already contains the patch. Use the installer's original when available.
-const config = join(homedir(), '.config/t3-pstack/continuity-install.json')
-const original =
-  process.env.PSTACK_PLUGIN_ROOT ??
-  (existsSync(config)
-    ? join(JSON.parse(readFileSync(config, 'utf8')).backup, 'codex')
-    : join(homedir(), '.codex/plugins/cache/t3-pstack/t3-pstack/3.1.2'))
+const plugin = join(import.meta.dirname, '../plugin')
 const watch = 'skills/poteto-mode/scripts/watch-pr'
 const temp = mkdtempSync(join(tmpdir(), 'watcher-'))
 after(() => rmSync(temp, { recursive: true, force: true, maxRetries: 3 }))
 function fixture(name) {
   const root = join(temp, name)
-  cpSync(join(original, watch), join(root, watch), { recursive: true })
+  cpSync(join(plugin, watch), join(root, watch), { recursive: true })
   return root
 }
-const stage = fixture('patched')
-prepareWatcher(stage)
-const load = (name) => import(pathToFileURL(join(stage, watch, name + '.ts')))
+const load = (name) => import(pathToFileURL(join(plugin, watch, name + '.ts')))
 const { fakeReader, pendingCheck, passingCheck, failedCheck } = await load('fakes.test-helper')
 const { ChecksUnavailable, parsePullRequest } = await load('github')
 const {

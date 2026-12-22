@@ -1,3 +1,4 @@
+// test-environment: host
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync, readFileSync, linkSync, symlinkSync } from 'node:fs'

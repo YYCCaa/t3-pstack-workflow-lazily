@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 import { t3Fixture } from './t3-fixture.mjs'
+import { gitFixture } from './git-fixture.mjs'
 
 export async function verifyProfile(host, dir, manifest) {
   const json = JSON.parse(readFileSync(join(dir, manifest), 'utf8'))
@@ -33,6 +34,7 @@ export async function verifyProfile(host, dir, manifest) {
     const repo = join(home, 'repo')
     const tree = join(home, 'worker')
     const reviewTree = join(home, 'review')
+    Object.assign(env, gitFixture(home, repo, tree, reviewTree))
     const git = (...args) => execFileSync('git', args, { env, windowsHide: true, stdio: 'pipe' })
     git('init', '-b', 'main', repo)
     git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '--allow-empty', '-m', 'test')

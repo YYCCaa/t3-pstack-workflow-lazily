@@ -1,3 +1,4 @@
+// test-environment: host
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -9,7 +10,7 @@ import { fixture } from './fixture.mjs'
 
 const release = process.env.T3_MXC_TEST_RELEASE
 const server = release ? join(release, 'server') : process.env.T3_MXC_SERVER_ROOT
-test('protected-only profile admits fresh local user projects and rejects fallback on restart', { skip: !server }, t => {
+test('protected-only profile admits fresh local user projects and rejects fallback on restart', { skip: !server && 'Set T3_MXC_SERVER_ROOT to the protected T3 server directory' }, t => {
   const { home, repo } = fixture(t)
   const root = join(home, 'userdata/poteto-mxc')
   mkdirSync(root, { recursive: true })

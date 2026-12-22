@@ -1,13 +1,11 @@
+// test-environment: mxc
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { files, manifests, prepare } from './prepare.mjs'
+import { manifests } from './prepare.mjs'
 import { verifyProfile } from './verify-profile.mjs'
-
-const config = join(homedir(), '.config/t3-pstack/continuity-install.json')
-const originals = existsSync(config) && JSON.parse(readFileSync(config, 'utf8')).backup
 
 function checkMainWorkflow(dir) {
   const skill = (name) => readFileSync(join(dir, 'skills', name, 'SKILL.md'), 'utf8')
@@ -68,23 +66,15 @@ function checkMainWorkflow(dir) {
 }
 
 for (const [host, manifest] of Object.entries(manifests)) {
-  test(
-    `${host}: the staged plugin passes the installation probes`,
-    { skip: !originals },
-    async (t) => {
-      const dir = mkdtempSync(join(tmpdir(), 'poteto-profile-'))
-      t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
-      cpSync(join(originals, host), dir, { recursive: true })
-      prepare(host, dir)
-      checkMainWorkflow(dir)
-      for (const entry of readdirSync(dir, { recursive: true })) {
-        const name = entry.replaceAll('\\', '/')
-        if (!name.endsWith('.md')) continue
-        const original = join(originals, host, name)
-        if (!existsSync(original) || !readFileSync(original).equals(readFileSync(join(dir, name))))
-          assert.ok(files.has(name), 'Missing from publish and restore manifest ' + name)
-      }
-      await verifyProfile(host, dir, manifest)
-    },
-  )
+  test(host + ': the packaged plugin passes the installation probes', async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'poteto-profile-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+    cpSync(join(import.meta.dirname, '../plugin'), dir, { recursive: true })
+    if (host !== 'codex') {
+      for (const profile of ['shared', host])
+        cpSync(join(import.meta.dirname, '../profiles', profile), dir, { recursive: true })
+    }
+    checkMainWorkflow(dir)
+    await verifyProfile(host, dir, manifest)
+  })
 }

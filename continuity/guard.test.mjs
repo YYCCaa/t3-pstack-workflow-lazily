@@ -1,3 +1,4 @@
+// test-environment: mxc
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -7,6 +8,7 @@ import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'nod
 import { store } from './store.mjs'
 import { approve, completeRun, guard, protect } from './guard.mjs'
 import { t3Fixture } from './t3-fixture.mjs'
+import { gitFixture, useGitConfig } from './git-fixture.mjs'
 import { fileURLToPath } from 'node:url'
 
 const shell = (command, cwd) => ({ tool_name: 'Bash', tool_input: { command }, cwd })
@@ -157,6 +159,8 @@ test('all three provider hook formats deny a dangerous call and leave ordinary c
 test('only a clean separate verifier can attest the exact repository, PR, base and head', (t) => {
   const { s, cwd, home, main, dir } = fixture(t)
   const work = join(home, 'verifier')
+  const config = gitFixture(home, cwd, work)
+  useGitConfig(t, config)
   const git = (...args) =>
     execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe' }).trim()
   git('init', '-q', '-b', 'main')

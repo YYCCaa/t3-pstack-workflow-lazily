@@ -1,3 +1,4 @@
+// test-environment: mxc
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
@@ -9,6 +10,7 @@ import { lifecycle } from './continuity.mjs'
 import { guard } from './guard.mjs'
 import { store } from './store.mjs'
 import { t3Fixture } from './t3-fixture.mjs'
+import { gitFixture } from './git-fixture.mjs'
 
 function fixture(t) {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), 'sandbox-'))
@@ -16,11 +18,13 @@ function fixture(t) {
   const repo = join(home, 'main')
   const root = join(home, '.local/state/t3-pstack/continuity')
   mkdirSync(repo)
-  const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe', windowsHide: true })
+  const env = { ...process.env, ...gitFixture(home, repo) }
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe', windowsHide: true })
   git('init')
   git('-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'base')
   function checkout(name) {
     const path = join(home, name)
+    gitFixture(home, path)
     git('worktree', 'add', '--detach', path)
     return realpathSync.native(path)
   }

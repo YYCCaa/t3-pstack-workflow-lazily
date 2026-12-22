@@ -1,3 +1,4 @@
+// test-environment: host
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'

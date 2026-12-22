@@ -1,3 +1,4 @@
+// test-environment: host
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -98,6 +99,7 @@ function project(home, setupEnv, key, file, source) {
   mkdirSync(join(repo, 'src'))
   writeFileSync(join(repo, file), source)
   writeFileSync(join(repo, 'read-only.test.mjs'), [
+    '// test-environment: mxc',
     "import assert from 'node:assert/strict'",
     "import fs from 'node:fs'",
     `assert.throws(() => fs.appendFileSync('${file}', 'changed'), {code: /EACCES|EPERM/})`,
@@ -254,6 +256,10 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
   ]) await t.test((ordinary ? 'Plain desktop ' : 'Poteto ') + host + ' delegates ' + role + ' to ' + provider, () => {
     const key = (ordinary ? 'plain-' : 'poteto-') + provider + '-' + role
     const { env, t3, git, repo, parent, dispatchRun } = project(home, setupEnv, key, file, source)
+    if (!ordinary) {
+      git(repo, 'remote', 'add', 'origin', 'https://github.com/fixture/repo.git')
+      git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'head')
+    }
     const tree = join(home, key)
     git(repo, 'worktree', 'add', '-b', key, tree)
     const main = (...args) => JSON.parse(execFileSync(plugins.node,
@@ -303,6 +309,18 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
       assert.match(run(['verify', 'git', 'show', '--stat', 'HEAD']).toString(), /read-only.test.mjs/)
       assert.match(run(['verify', 'node', '--test', 'read-only.test.mjs']).toString(), /MXC checked/)
       assert.match(check(prefix + 'verify git status && git status'), /read-only/)
+    } else {
+      const head = git(repo, 'rev-parse', 'HEAD').trim()
+      const base = git(repo, 'rev-parse', 'HEAD^').trim()
+      const target = ['fixture/repo', '3', 'base', head, base]
+      main('require', active.id, ...target, 'read-only.test.mjs')
+      const attest = ['attest', record.id, ...target, 'PASS+NOTES']
+      run(attest, /Missing or failing verification runs/)
+      assert.match(run(['verify', 'node', '--test', 'read-only.test.mjs']).toString(), /MXC checked/)
+      run(attest)
+      const receipt = main('status').active.gate.receipts['fixture/repo#3']
+      assert.equal(receipt.verifier, record.id)
+      assert.equal(receipt.runs.suites['read-only.test.mjs'].pass, 1)
     }
     assert.equal(JSON.parse(run(['save', record.id, 'Read source', 'Write report'])).saved, record.id)
     const report = provider + ' verified UTF-8 ✓'

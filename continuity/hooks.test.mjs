@@ -1,3 +1,4 @@
+// test-environment: mxc
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { exec, execFile, execFileSync } from 'node:child_process'
@@ -23,6 +24,7 @@ import {
 import { store } from './store.mjs'
 import { assignment } from './t3.mjs'
 import { t3Fixture } from './t3-fixture.mjs'
+import { gitFixture } from './git-fixture.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const cli = join(here, 'continuity.mjs')
@@ -36,7 +38,7 @@ function fixture(t) {
   for (const dir of [repo, tree, join(home, '.config/t3-pstack')]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(home, '.config/t3-pstack/models.md'), 'feature: pinned/model')
   const t3 = t3Fixture(home)
-  const env = { ...process.env, HOME: home, USERPROFILE: home, T3CODE_HOME: home, LOCALAPPDATA: home }
+  const env = { ...process.env, ...gitFixture(home), T3CODE_HOME: home, LOCALAPPDATA: home }
   for (const key of ['T3CODE_THREAD_ID', 'XDG_CONFIG_HOME']) delete env[key]
   const state = join(home, '.local/state/t3-pstack/continuity')
 
@@ -100,7 +102,12 @@ function fixture(t) {
 }
 
 function init(cwd) {
-  const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe', windowsHide: true })
+  const home = dirname(cwd)
+  const env = { ...process.env, ...gitFixture(home, cwd) }
+  const git = (...args) => {
+    if (args[0] === 'worktree' && args[1] === 'add') gitFixture(home, args[2] === '--detach' ? args[3] : args[4])
+    return execFileSync('git', args, { cwd, env, stdio: 'pipe', windowsHide: true })
+  }
   git('init', '-b', 'main')
   git('-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '--allow-empty', '-m', 'base')
   return git
@@ -347,6 +354,10 @@ for (const provider of providers) {
     await assert.rejects(run(tree, 'read', 'tracked'), /project root/)
     await assert.rejects(run(repo, 'audit', 'plan.md', 'progress'), /Windows Worker Sandbox/)
     await assert.rejects(run(repo, 'verify', 'git', 'status'), /Windows Worker Sandbox/)
+    writeFileSync(join(repo, 'host.test.mjs'), "// test-environment: host\nimport 'koffi'")
+    for (const files of [[], ['tracked', 'host.test.mjs']])
+      await assert.rejects(run(repo, 'verify', 'node', '--test', ...files), /host.test.mjs is a host-only test/)
+    await assert.rejects(run(repo, 'verify', 'node', '--test', 'tracked'), /Windows Worker Sandbox/)
     await assert.rejects(run(repo, 'artifact', 'test.txt', 'progress'), /desktop main/)
     await main.run('save', id, 'inspected', 'delegate')
     await main.run('finish', id)

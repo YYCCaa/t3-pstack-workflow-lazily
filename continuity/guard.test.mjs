@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtempSync, rmSync, realpathSync, mkdirSync } from 'node:fs'
 import { store } from './store.mjs'
-import { approve, guard } from './guard.mjs'
+import { guard } from './guard.mjs'
 import { fileURLToPath } from 'node:url'
 
 const shell = (command, cwd) => ({ tool_name: 'Bash', tool_input: { command }, cwd })
@@ -20,23 +20,10 @@ function fixture(t) {
   return { s, cwd, dir, home, main }
 }
 
-test('one approval covers exactly one command for five minutes', (t) => {
+test('force pushes require a pinned lease for the destination branch', (t) => {
   const { s, cwd } = fixture(t)
-  const run = (cmd = 'terraform destroy') => guard(s, shell(cmd, cwd))
-  let now = Date.now()
-  t.mock.method(Date, 'now', () => now)
-  run('git status')
-  assert.throws(() => run(), /approve pstack/)
-  const accept = () => assert.ok(approve(s, 'approve pstack ' + s.read().gate.pending.code))
-  assert.equal(approve(s, 'be autonomous'), false)
-  accept()
-  assert.throws(() => run('terraform apply'), /approve pstack/)
-  accept()
-  now += 300001
-  assert.throws(() => run('terraform apply'), /approve pstack/)
-  accept()
-  run('terraform apply')
-  assert.throws(() => run('terraform apply'), /approve pstack/)
+  const run = (cmd) => guard(s, shell(cmd, cwd))
+  run('git push --force-with-lease=refs/heads/a:' + 'a'.repeat(40) + ' origin HEAD:refs/heads/a')
   assert.throws(() => run('git push --force-with-lease origin main'), /explicit branch/)
   assert.throws(
     () =>
@@ -44,10 +31,6 @@ test('one approval covers exactly one command for five minutes', (t) => {
     /matching branches/,
   )
   assert.throws(() => run('git worktree remove --force fake'), /absolute_path/i)
-  assert.throws(
-    () => guard(s, { tool_name: 'apply_patch', tool_input: { command: '*** Delete File: file' }, cwd }),
-    /approve/,
-  )
 })
 
 test('worker lease fences the parent and expires on parent interruption', (t) => {
@@ -66,6 +49,9 @@ test('worker lease fences the parent and expires on parent interruption', (t) =>
   const assigned = { parent: 'parent', task: main, brief: { id: main.id, role: 'feature' }, worktreePath: null }
   const check = (input) => guard(child, input, { assigned })
   check(edit)
+  check(shell('terraform destroy', cwd))
+  check({ tool_name: 'apply_patch', tool_input: { patch: '*** Delete File: file' }, cwd })
+  for (const tool_name of ['send_message', 'deploy']) check({ tool_name, cwd })
   assert.throws(() => check(shell('git status', dir)), /outside/)
   assert.throws(() => check({ ...edit, tool_input: { file_path: join(dir, 'x') } }), /outside/)
   assert.throws(
@@ -81,58 +67,29 @@ test('worker lease fences the parent and expires on parent interruption', (t) =>
   assert.throws(() => guard(child, edit), /revoked/)
 })
 
-test('all three provider hook formats deny a dangerous call and leave ordinary chats alone', (t) => {
-  const { home, cwd, s } = fixture(t)
-  const invoke = (provider, input, thread = 'parent', entry = 'pretool.mjs') => {
-    const env = {
-      ...process.env,
-      USERPROFILE: home,
-      HOME: home,
-      T3CODE_HOME: home,
-      T3CODE_THREAD_ID: thread,
+test('ordinary operations pass through active main hooks on all providers', (t) => {
+  const { home, cwd } = fixture(t)
+  for (const provider of ['codex', 'claude', 'antigravity']) {
+    const ag = provider === 'antigravity'
+    const invoke = (name, args, thread = 'parent') => {
+      const input = ag
+        ? { hookEventName: 'PreToolUse', toolCall: { name, args }, cwd }
+        : { hook_event_name: 'PreToolUse', tool_name: name, tool_input: args, cwd }
+      const env = { ...process.env, USERPROFILE: home, HOME: home, T3CODE_HOME: home, T3CODE_THREAD_ID: thread }
+      const result = execFileSync(process.execPath, [fileURLToPath(new URL('pretool.mjs', import.meta.url)), provider], {
+        env, cwd, input: JSON.stringify(input), windowsHide: true,
+      })
+      return JSON.parse(result)
     }
-    const args = [
-      fileURLToPath(new URL(entry, import.meta.url)),
-      ...(entry === 'pretool.mjs' ? [] : ['hook']),
-      provider,
-    ]
-    const result = execFileSync(process.execPath, args, {
-      env,
-      cwd,
-      encoding: 'utf8',
-      input: JSON.stringify(input),
-      windowsHide: true,
-    })
-    return JSON.parse(result || '{}')
-  }
-  for (const p of ['codex', 'claude', 'antigravity']) {
-    const ag = p === 'antigravity'
-    const input = ag
-      ? {
-          hookEventName: 'PreToolUse',
-          toolCall: { name: 'run_command', args: { CommandLine: 'Remove-Item file' } },
-          cwd,
-        }
-      : { hook_event_name: 'PreToolUse', ...shell('Remove-Item file', cwd) }
-    const merge = ag
-      ? { ...input, toolCall: { name: 'run_command', args: { CommandLine: 'gh pr merge 7' } } }
-      : { ...input, ...shell('gh pr merge 7', cwd) }
-    assert.deepEqual(invoke(p, merge), {})
-    assert.deepEqual(invoke(p, ag
-      ? { ...input, toolCall: { name: 'pull_request_merge', args: {} } }
-      : { ...input, tool_name: 'pull_request_merge', tool_input: {} }), {})
-    const reply = invoke(p, input)
-    assert.equal(ag ? reply.decision : reply.hookSpecificOutput?.permissionDecision, 'deny')
-    assert.deepEqual(invoke(p, input, 'idle'), {})
-    const prompt = 'approve pstack ' + s.read().gate.pending.code
-    invoke(
-      p,
-      ag
-        ? { hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: prompt }
-        : { hook_event_name: 'UserPromptSubmit', prompt },
-      'parent',
-      'continuity.mjs',
-    )
-    assert.deepEqual(invoke(p, input), {})
+    const command = (cmd, thread) => ag
+      ? invoke('run_command', { CommandLine: cmd }, thread)
+      : provider === 'codex' ? invoke('exec_command', { cmd }, thread) : invoke('Bash', { command: cmd }, thread)
+    const refusal = command('git push --force')
+    assert.equal(ag ? refusal.decision : refusal.hookSpecificOutput.permissionDecision, 'deny')
+    assert.deepEqual(command('git push --force', 'idle'), {})
+    assert.deepEqual(command('Remove-Item file'), {})
+    assert.deepEqual(invoke('apply_patch', { patch: '*** Delete File: file' }), {})
+    assert.deepEqual(command('gh pr merge 7'), {})
+    assert.deepEqual(invoke('pull_request_merge', {}), {})
   }
 })

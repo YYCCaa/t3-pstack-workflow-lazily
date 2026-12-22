@@ -163,6 +163,14 @@ try {
   const hooks = join(home, '.codex/plugins/cache/t3-pstack/t3-pstack', version, 'hooks/codex-hooks.json')
   const command = json(hooks).hooks.PreToolUse[0].hooks[0].commandWindows
   assert.ok(command.startsWith('"' + node.replaceAll('\\', '/') + '" '))
+  const probe = { cwd: home, env: { ...env, T3CODE_THREAD_ID: 'smoke' }, windowsHide: true }
+  execFileSync(node, [join(dirname(hooks), 'continuity.mjs'), 'begin', 'Check hooks'], probe)
+  const check = cmd => JSON.parse(execFileSync(node, [join(dirname(hooks), 'pretool.mjs'), 'codex'], {
+    ...probe, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'exec_command', tool_input: { cmd } }),
+  }))
+  assert.equal(check('git push --force').hookSpecificOutput.permissionDecision, 'deny')
+  assert.deepEqual(check('gh pr merge 7'), {})
+  assert.deepEqual(check('Remove-Item file'), {})
   assert.equal(read(pointer), before[2])
   console.log('Installer smoke tests passed.')
 } finally {

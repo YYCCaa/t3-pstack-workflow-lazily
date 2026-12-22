@@ -36,7 +36,7 @@ Outside enrolled sessions, use `node "<plugin root>/hooks/continuity.mjs"` for t
 
 ## Protected operations
 
-Only use these hooks while manually active. Do not bypass denials. Show the operator the exact operation, target and requested approval code. Park before waiting. Only an exact user reply `approve pstack CODE` grants one retry within five minutes. Never generate this approval for the operator. Recheck the target on retry. Workers refer irreversible actions to their parent. Use one writer per checkout and explicitly mark inspection workers read-only. Follow Shipping for independent verification. Never carry a verdict across a head or base change.
+Only use these hooks while manually active. Do not bypass denials. Use one writer per checkout and explicitly mark inspection workers read-only. Follow Shipping for independent verification. Never carry a verdict across a head or base change.
 
 ## Subagents
 

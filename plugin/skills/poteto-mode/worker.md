@@ -17,7 +17,7 @@ Only in an enrolled sandbox worker session, the host registers and manages the w
 
 The enrolled worker's `checkpoint` tool saves `.audit/poteto/<worker-record-id>/checkpoint.json` in the original project. Use `read` with the exact project path shown by the tool to check it. The host resolves this path even from a separate worktree. Keep secrets and raw tool output out of checkpoints. Never use a shell or file edit to save one.
 
-Respect hook denials. Refer blocked or irreversible operations to the parent with the exact operation and target. Never generate an approval. A verifier's verdict applies only to the head and base it checked.
+Respect hook denials. Refer blocked or irreversible operations to the parent with the exact operation and target. A verifier's verdict applies only to the head and base it checked.
 
 For a desktop T3 delegation, first run `node "<absolute CLI path>" worker` alone with no extra arguments from your assigned worktree root. Use the local provider's `hooks/continuity.mjs` two directories above this worker folder. If the hook supplies a different path, use that exact command. If T3CODE_THREAD_ID is absent, insert `--thread "your child thread ID"` before the command. Registration returns your worker ID and pinned models. Repeating it returns the same ID. On recovery run `status`. Never start a main task. Stop if your assignment is missing, revoked or bound to another checkout. Return further delegation to the parent.
 

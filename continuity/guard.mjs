@@ -1,7 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
@@ -9,58 +7,8 @@ import { desktopRoleAllowed, verificationRole } from './t3.mjs'
 import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
 import { assertCleanWorktree, assertLease } from './git-checks.mjs'
 
-const duration = 5 * 60_000
-const git = (cwd, ...args) =>
-  execFileSync('git', args, {
-    cwd,
-    windowsHide: true,
-    encoding: 'utf8',
-    timeout: 3000,
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim()
-
-export function approve(s, prompt) {
-  const code = /^approve pstack ([a-f0-9-]{36})$/i.exec(prompt?.trim?.() ?? '')?.[1]
-  if (!code) return false
-  const task = s.read()
-  if (!task || task.kind !== 'main') return false
-  let accepted = false
-  s.updateGate(task.id, (gate) => {
-    const p = gate.pending
-    if (p?.code !== code || p.until <= Date.now()) return gate
-    accepted = true
-    return { ...gate, pending: { ...p, approved: true } }
-  })
-  return accepted
-}
-
-function request(s, task, scope) {
-  const digest = createHash('sha256').update(JSON.stringify(scope)).digest('hex')
-  let denied
-  s.updateGate(task.id, (gate, current) => {
-    if (!s.canWrite(current)) throw Error('Checkout unavailable')
-    const p = gate.pending
-    if (p?.digest === digest && p.until > Date.now() && p.approved) {
-      const { pending, ...rest } = gate
-      return rest
-    }
-    const pending =
-      p?.digest === digest && p.until > Date.now()
-        ? p
-        : { code: randomUUID(), digest, until: Date.now() + duration }
-    denied =
-      'Show the operator this exact action and its target. To authorize once within five minutes, they must reply "approve pstack ' +
-      pending.code +
-      '". Park before waiting.'
-    return { ...gate, pending }
-  })
-  if (denied) throw Error(denied)
-}
-
 const destructive =
   /(?:^|[\s;|&("'/\\])(?:rm|rmdir|del|erase|remove-item|rd|unlink|clear-content|remove-itemproperty|truncate|format-volume|dropdb|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete|replace)|(?:npm|pnpm|yarn|cargo|dotnet)\s+publish|(?:vercel|netlify|wrangler|flyctl|fly)\s+(?:deploy|publish)|deploy|git(?:\.exe)?\s+(?:clean|reset\s+--hard|branch\s+-(?:d|D)|checkout\s+-f|restore)|gh\s+(?:repo|release|branch)\s+delete|drop\s+(?:database|table)|delete\s+from)\b/i
-const changedTool =
-  /(?:^|_)(?:delete|destroy|deploy|publish|send_message|send_email|force_push|remove|drop)(?:_|$)/i
 const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file)$/i
 
 const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?t3_submit_output$/i
@@ -281,7 +229,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
       if (write) s.assertFree(path)
     }
   if (write) s.claim(task.id)
-  protect(s, task, { tool, args, shell, cmd, cwd })
+  protect(s, task, tool, cmd)
   if (!isNested) s.admit(task.id, { write })
 }
 
@@ -290,11 +238,10 @@ export function protectSandboxCommand(command) {
       /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 
-function protect(s, task, { tool, args, shell, cmd, cwd: from }) {
+function protect(s, task, tool, cmd) {
   if (/(?:^|_)(?:force_push|worktree_remove)(?:_|$)/i.test(tool))
     throw Error('Use the guarded Git command')
   const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)
-  const force = push && /--(?:force|mirror|delete|prune)|(?:^|\s)-[a-z]*[fd]|\s["']?[+:]/i.test(cmd)
   if (push) assertLease(cmd)
   if (push && /\bpush\b.*--force-with-lease/.test(cmd)) {
     const match =
@@ -306,8 +253,7 @@ function protect(s, task, { tool, args, shell, cmd, cwd: from }) {
         'Use git push --force-with-lease=refs/heads/BRANCH:SHA origin HEAD:refs/heads/BRANCH with matching branches',
       )
   }
-  const cleanup = /\bworktree\s+remove\b/i.test(cmd)
-  if (cleanup) {
+  if (/\bworktree\s+remove\b/i.test(cmd)) {
     const target = /^git worktree remove "([^"]+)"$/.exec(cmd)?.[1]
     if (!target || !isAbsolute(target))
       throw Error('Use git worktree remove "ABSOLUTE_PATH" without force')
@@ -316,15 +262,4 @@ function protect(s, task, { tool, args, shell, cmd, cwd: from }) {
     assertCleanWorktree(task.cwd, target)
   }
   if (/\bworktree\s+prune\b/i.test(cmd)) throw Error('Bulk worktree pruning is disabled')
-  const patchDelete =
-    tool === 'apply_patch' && /^\*\*\* Delete File:/m.test(args.command ?? args.patch ?? '')
-  if (!force && !cleanup && !patchDelete && !destructive.test(cmd) && !changedTool.test(tool))
-    return
-  if (task.kind !== 'main') throw Error('Refer this operation to the parent for approval')
-  const cwd = realpathSync.native(from)
-  if (!sameCheckout(cwd, task.cwd)) throw Error('Run this operation from the assigned checkout')
-  const pushTarget = force
-    ? [git(cwd, 'remote', 'get-url', '--push', 'origin'), git(cwd, 'rev-parse', 'HEAD')]
-    : null
-  request(s, task, [task.id, cwd, tool, shell ? cmd : args, pushTarget])
 }

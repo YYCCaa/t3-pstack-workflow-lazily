@@ -479,14 +479,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         })
       })
     },
-    updateGate(id, update) {
-      return change((current) => {
-        active(current, id)
-        const gate = update(current.gate ?? {}, current)
-        if (JSON.stringify(gate).length > 131072) throw Error('Too many pending verification records')
-        save({ ...current, gate })
-      })
-    },
     handoffs(parentId) {
       return records()
         .filter((r) => r.reason === 'handoff' && r.parentThread === threadId && r.parentId === parentId)
@@ -611,7 +603,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         if (
           automatic &&
           (current.reason === 'parked' ||
-            current.gate?.pending?.until > Date.now() ||
             (current.kind === 'main' && records().some((r) => r.parentId === id)))
         )
           return false

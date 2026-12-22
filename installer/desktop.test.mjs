@@ -173,6 +173,8 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
       assert.deepEqual(run(['guide', 'skill']), readFileSync(join(plugins.codex, 'skills/poteto-mode/SKILL.md')))
     }
     assert.match(check('git diff'), /read-only/)
+    assert.match(check('gh pr merge 7'), /read-only/)
+    assert.match(hook('pull_request_merge', {}), /read-only/)
     assert.match(check(prefix + 'read "' + file + '" > copy'), /read-only/)
     assert.match(hook('apply_patch', { patch: 'change' }), /read-only/)
     assert.deepEqual(run(['read', file]), source)

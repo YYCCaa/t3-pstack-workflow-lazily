@@ -16,7 +16,7 @@ Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. O
 
 ## Main chat writes
 
-During Poteto the main chat uses the session task tool for todos. Its only project writes go under `.audit/poteto/<active-main-record-id>/`. Keep `plan.md`, `decisions.tsv`, `resume.md`, `evidence/` and `scratch/` there. Ignore `/.audit/poteto/` before use and keep it out of the index. The host stores continuity records separately. Workers handle production edits, reviewer copies, builds that write elsewhere and deliverables outside the audit directory. Use controlled Git operations and retain the existing approval and verification gates.
+During Poteto the main chat uses the session task tool for todos. Its only project writes go under `.audit/poteto/<active-main-record-id>/`. Keep `plan.md`, `decisions.tsv`, `resume.md`, `evidence/` and `scratch/` there. Ignore `/.audit/poteto/` before use and keep it out of the index. The host stores continuity records separately. Workers handle production edits, reviewer copies, builds that write elsewhere and deliverables outside the audit directory. Use controlled Git operations and follow Shipping for verification.
 
 This installer changes workflow instructions. It does not enable filesystem containment. The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.
 
@@ -38,7 +38,7 @@ Codex and Claude Code search only the last 1 MiB of the session transcript. A co
 
 A worker returns a HANDOFF report with the remaining work. The parent verifies the checkout and dispatches a fresh worker with that report after the old writer stops. This requires the agents to follow the installed instructions. A hook cannot start a T3 worker itself. A sudden crash can lose progress since the last save.
 
-The agent parks an unfinished task before yielding. Recovery hooks prompt it to read the checkpoint, check the latest user request and resume with the saved model sheet. Completion closes the record. Stop closes a record only when T3 confirms there are no pending children, the record is unparked and no approval, child registration or handoff is outstanding. A failed database lookup keeps the checkpoint. Codex interrupts and explicit clear events reset activation. Ordinary records expire after seven days without an update. Pending handoffs remain available until acknowledgement. Expiry makes the record inactive. It does not erase the stored data.
+The agent parks an unfinished task before yielding. Recovery hooks prompt it to read the checkpoint, check the latest user request and resume with the saved model sheet. Completion closes the record. Stop closes a record only when T3 confirms there are no pending children, the record is unparked and no child registration or handoff is outstanding. A failed database lookup keeps the checkpoint. Codex interrupts and explicit clear events reset activation. Ordinary records expire after seven days without an update. Pending handoffs remain available until acknowledgement. Expiry makes the record inactive. It does not erase the stored data.
 
 ## The gate
 
@@ -52,7 +52,7 @@ tool call -> T3 thread
    |-- status save park handoff finish ----> pass, if it is the whole command
    |-- cancelled, handed off, orphaned ----> stop
    |-- write without the current lease ----> stop
-   '-- destructive ------------------------> verify or approve
+   '-- force push or worktree removal ----> check Git constraints
 ```
 
 ### Registration
@@ -146,7 +146,7 @@ You can save progress at milestones even when native usage is unavailable. A sav
 
 ## Protected operations
 
-The pre-tool hook runs for a recognized thread with an active Poteto record. It checks common destructive commands, named deployment and messaging tools, patch deletions, worktree removal, and forced pushes. A blocked request shows a code. Review the full command, repository and target. To authorize one retry, reply in the parent thread with exactly `approve pstack CODE` within five minutes. A changed request replaces the pending code. Approval cannot override a failed Git check.
+The pre-tool hook checks forced pushes and worktree removal. Follow the manual instructions for irreversible actions. The sandbox enforces its own command restrictions.
 
 Desktop workers cannot start provider-native subagents.
 

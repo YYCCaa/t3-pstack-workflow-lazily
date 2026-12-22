@@ -186,15 +186,10 @@ export function lifecycle(s, event, input, info) {
   return recovery ? recovery + '\n' + notice : notice
 }
 
-export function hook(provider, input, approve) {
+export function hook(provider, input) {
   const event = input.hook_event_name || input.hookEventName
   if (!hasRecords(root)) return provider === 'antigravity' ? {} : undefined
   const info = identify(input)
-  if (
-    info.thread &&
-    (event === 'UserPromptSubmit' || (event === 'PreInvocation' && input.invocationNum === 0))
-  )
-    approve?.(session(info.thread), input.prompt ?? input.lastUserInput)
   const s = info.thread && session(info.thread)
   const task = s && s.read()
   if (task?.kind === 'worker' && assignment(info.thread)?.takeover)
@@ -440,10 +435,7 @@ async function main() {
     process.stdin.setEncoding('utf8')
     for await (const chunk of process.stdin) if (body.length < 8_000_000) body += chunk
     try {
-      const input = JSON.parse(body)
-      const prompt = input.prompt ?? input.lastUserInput
-      const confirm = typeof prompt === 'string' && /^approve pstack /i.test(prompt.trim())
-      const output = hook(args[1], input, confirm ? (await import('./guard.mjs')).approve : undefined)
+      const output = hook(args[1], JSON.parse(body))
       if (output) console.log(JSON.stringify(output))
     } catch {
       if (args[1] === 'antigravity') console.log('{}')

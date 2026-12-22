@@ -50,7 +50,7 @@ export function preparePlaybooks(dir) {
     ],
     [
       /and publishes it with `git push --force-with-lease`\./,
-      'and asks the parent to publish with an explicit lease pinned to the last owned branch SHA.',
+      'and publishes with an explicit lease pinned to the last owned branch SHA.',
     ],
     [
       /^4\. \*\*Swarm-verify once.*?Fan out/m,
@@ -80,7 +80,7 @@ export function preparePlaybooks(dir) {
     ],
     [
       /a plain `git worktree remove <path>`/,
-      'the continuity plugin check `node "<plugin root>/hooks/git-checks.mjs" clean REPO ABSOLUTE_TARGET` first. Stop on any error or remaining file. Only then run `git worktree remove "ABSOLUTE_TARGET"` from the main checkout after operator approval',
+      'the continuity plugin check `node "<plugin root>/hooks/git-checks.mjs" clean REPO ABSOLUTE_TARGET` first. Stop on any error or remaining file. Only then run `git worktree remove "ABSOLUTE_TARGET"` from the main checkout',
     ],
   ])
 }

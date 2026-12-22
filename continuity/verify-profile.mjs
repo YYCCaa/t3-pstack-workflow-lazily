@@ -75,10 +75,9 @@ export async function verifyProfile(host, dir, manifest) {
     t3.turn(env.T3CODE_THREAD_ID)
     const main = session.begin({ goal: 'check', cwd: repo })
     assert.deepEqual(run('git status'), {})
-    for (const command of ['git push --force', 'Remove-Item important.txt']) {
-      const result = run(command)
-      assert.equal(ag ? result.decision : result.hookSpecificOutput?.permissionDecision, 'deny')
-    }
+    assert.match(denied('git push --force'), /explicit branch/)
+    assert.deepEqual(run('Remove-Item important.txt'), {})
+    assert.deepEqual(run('gh pr merge 7'), {})
 
     const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', tree, 'check', host)
     const cli = join(dir, 'hooks/continuity.mjs')

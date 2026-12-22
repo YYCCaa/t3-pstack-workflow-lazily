@@ -188,7 +188,7 @@ const edits = {
   [book('worktree-cleanup')]: [
     [
       /1\. Snapshot and audit\./,
-      '1. Delegate the audit to a worker. Route all Git mutations below through authorized host operations. Keep every approval and clean check.',
+      '1. Delegate the audit to a worker. Route all Git mutations below through authorized host operations. Keep every clean check.',
     ],
     [/Only then run/, 'Only then request the host operation'],
   ],

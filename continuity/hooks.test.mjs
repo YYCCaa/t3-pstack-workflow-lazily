@@ -16,26 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { store } from './store.mjs'
-import { cli, fixture, here, init, providers } from './hooks-fixture.mjs'
-
-function testRuntime(home) {
-  const install = join(home, 'Programs/T3WorkerSandbox')
-  const id = '1234567890abcdef'
-  const root = join(install, 'releases/pstack-' + id)
-  for (const dir of [join(install, 'ops'), join(root, 'bin'), join(root, 'sandbox')])
-    mkdirSync(dir, { recursive: true })
-  writeFileSync(join(install, 'ops/pstack-release.txt'), id)
-  copyFileSync(process.execPath, join(root, 'bin/node.exe'))
-  writeFileSync(join(root, 'sandbox/desktop.mjs'), `
-    import { spawnSync } from 'node:child_process'
-    export function verify({ cwd }, [, ...args]) {
-      if (process.env.INTERRUPT_RUN) throw Error('interrupted')
-      delete process.env.NODE_TEST_CONTEXT
-      const { stdout, stderr, status } = spawnSync(process.execPath, ['--test-reporter=tap', ...args], { cwd, encoding: 'utf8' })
-      return { stdout, stderr, exitCode: status }
-    }
-  `)
-}
+import { cli, fixture, here, init, providers, testRuntime } from './hooks-fixture.mjs'
 
 test('a failing required suite blocks PASS+NOTES', async t => {
   const { home, repo, tree, t3, agent, parent, record, env } = fixture(t)

@@ -9,7 +9,7 @@ const root = join(import.meta.dirname, '..')
 const read = file => readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n')
 
 test('every test file declares its environment on the first line', () => {
-  const files = globSync('**/*.test.mjs', { cwd: root, exclude: ['**/node_modules/**', '**/.git/**'] })
+  const files = globSync('**/*.{test,integration}.mjs', { cwd: root, exclude: ['**/node_modules/**', '**/.git/**'] })
   assert.ok(files.length)
   for (const file of files) assert.match(read(file), /^\/\/ test-environment: (host|mxc)\n/, file)
 })

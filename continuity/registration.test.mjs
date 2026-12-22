@@ -10,6 +10,36 @@ import { assignment } from './t3.mjs'
 import { cli, fixture, here, init, providers } from './hooks-fixture.mjs'
 
 for (const provider of providers) {
+  for (const role of ['review', 'test']) {
+    test(provider + ' ' + role + ' can switch only a clean assigned worktree to a required detached head', async t => {
+      const { repo, tree, t3, agent, parent } = fixture(t)
+      const git = init(repo)
+      const base = git('rev-parse', 'HEAD').toString().trim()
+      git('worktree', 'add', '-b', 'inspection', tree, base)
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'head')
+      const head = git('rev-parse', 'HEAD').toString().trim()
+      const { main, id } = await parent(provider)
+      const thread = t3.desktop('p', role, role, tree, 'Verify', provider)
+      const worker = agent(provider, thread, tree)
+      await worker.run('worker')
+      const check = (cmd, cwd = tree) => provider === 'codex'
+        ? worker.call('exec_command', { cmd, workdir: cwd })
+        : agent(provider, thread, cwd).check(cmd)
+      const command = 'git switch --detach ' + head
+      assert.ok(await check(command))
+      await main.run('require', id, 'fixture/repo', '7', 'main', head, base, 'suite.mjs')
+      assert.equal(await check(command), null)
+      git('-C', tree, 'switch', '--detach', head)
+      assert.equal(git('-C', tree, 'rev-parse', 'HEAD').toString().trim(), head)
+      assert.equal(git('-C', tree, 'branch', '--show-current').toString().trim(), '')
+      assert.ok(await check(command, repo))
+      for (const cmd of ['git switch inspection', 'git switch --detach ' + base, command + ' --force', command + ' && git status'])
+        assert.ok(await check(cmd))
+      writeFileSync(join(tree, 'dirty'), 'dirty')
+      assert.ok(await check(command))
+    })
+  }
+
   test(provider + ' requires explicit registration and confines verification roles', async t => {
     const { t3, home, repo, state, agent, parent, record, env } = fixture(t)
     const git = init(repo)

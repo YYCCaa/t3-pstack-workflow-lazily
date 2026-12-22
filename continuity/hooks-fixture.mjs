@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -100,4 +101,23 @@ export function init(cwd) {
   git('init', '-b', 'main')
   git('-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '--allow-empty', '-m', 'base')
   return git
+}
+
+export function testRuntime(home) {
+  const install = join(home, 'Programs/T3WorkerSandbox')
+  const id = '1234567890abcdef'
+  const root = join(install, 'releases/pstack-' + id)
+  for (const dir of [join(install, 'ops'), join(root, 'bin'), join(root, 'sandbox')])
+    mkdirSync(dir, { recursive: true })
+  writeFileSync(join(install, 'ops/pstack-release.txt'), id)
+  copyFileSync(process.execPath, join(root, 'bin/node.exe'))
+  writeFileSync(join(root, 'sandbox/desktop.mjs'), `
+    import { spawnSync } from 'node:child_process'
+    export function verify({ cwd }, [, ...args]) {
+      if (process.env.INTERRUPT_RUN) throw Error('interrupted')
+      delete process.env.NODE_TEST_CONTEXT
+      const { stdout, stderr, status } = spawnSync(process.execPath, ['--test-reporter=tap', ...args], { cwd, encoding: 'utf8' })
+      return { stdout, stderr, exitCode: status }
+    }
+  `)
 }

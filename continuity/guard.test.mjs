@@ -55,6 +55,62 @@ test('desktop main accepts only standalone literal commands for this CLI, thread
     assert.throws(() => guard(s, { tool_name }), /Poteto main/, tool_name)
 })
 
+const merge = { repository: 'fixture/repo', number: 7, method: 'squash', expectedHeadSha: 'a'.repeat(40) }
+
+test('only T3 server aliases can enter the merge gate', t => {
+  const { s, cwd } = fixture(t)
+  const check = tool_name => guard(s, { tool_name, tool_input: merge, cwd })
+  for (const alias of ['t3-code-direct', 't3_code_direct', 't3-code', 't3_code', 't3code']) {
+    assert.throws(() => check(alias + '.pull_request_merge'), /receipt/)
+    assert.throws(() => check('mcp__' + alias + '__pull_request_merge'), /receipt/)
+  }
+  for (const alias of ['t3_code-direct', 't3-code_direct', 'evil'])
+    assert.throws(() => check(alias + '.pull_request_merge'), /Poteto main/)
+})
+
+test('deferred T3 calls enforce the direct tool rules', t => {
+  const { s, cwd } = fixture(t)
+  const call = (ToolName, args) => guard(s, { workspacePaths: [cwd], toolCall: {
+    name: 'call_mcp_tool', args: { ServerName: 't3-code', ToolName, Arguments: JSON.stringify(args) },
+  } })
+  const invoke = (name, args) => call('tool_call', { name, arguments: args })
+  call('tool_search', { query: 'pull_request' })
+  invoke('pull_request_read', { number: 7 })
+  assert.throws(() => invoke('pull_request_merge', merge), /receipt/)
+  assert.throws(() => invoke('delegate_task', { isolation: 'shared' }), /worktree/)
+  assert.throws(() => invoke('pull_request_read', { environmentId: 'remote' }), /Poteto main/)
+  for (const name of ['tool_call', 'pull_request_create', 'apply_patch', 'run_command'])
+    assert.throws(() => invoke(name, {}), /Poteto main/)
+})
+
+test('Antigravity checks the workspace when the hook runs in the plugin directory', async t => {
+  const { cwd, home } = fixture(t)
+  const check = workspacePaths => JSON.parse(execFileSync(process.execPath, [
+    join(import.meta.dirname, 'pretool.mjs'), 'antigravity',
+  ], {
+    cwd: import.meta.dirname, windowsHide: true,
+    env: { ...process.env, HOME: home, USERPROFILE: home, T3CODE_HOME: home, T3CODE_THREAD_ID: 'parent' },
+    input: JSON.stringify({ workspacePaths, toolCall: { name: 'call_mcp_tool', args: {
+      ServerName: 't3-code', ToolName: 'pull_request_merge', Arguments: merge,
+    } } }),
+  })).reason
+  assert.match(check([cwd]), /receipt/)
+  for (const paths of [undefined, [], [home], [cwd, home]]) assert.match(check(paths), /project root/)
+})
+
+test('Antigravity bounded commands accept timeout metadata and refuse daemons', t => {
+  const { s, cwd } = fixture(t)
+  const CommandLine = 'node "' + join(import.meta.dirname, 'continuity.mjs') + '" status'
+  const run = IsDaemon => guard(s, { toolCall: { name: 'run_command',
+    args: { CommandLine, Cwd: cwd, IsDaemon, NotificationTimeoutSeconds: 12 } } })
+  run(false)
+  assert.throws(() => run(true), /Poteto main/)
+})
+
+test('Antigravity can update the main checklist', t => {
+  guard(fixture(t).s, { toolCall: { name: 'update_steps', args: {} } })
+})
+
 test('the operation gate scopes approval to one command for five minutes', (t) => {
   const { s, cwd } = fixture(t)
   const run = (cmd = 'terraform destroy') => protect(s, s.read(), { tool: 'Bash', shell: true, cmd, cwd })

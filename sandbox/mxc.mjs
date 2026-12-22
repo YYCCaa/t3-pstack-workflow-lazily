@@ -30,7 +30,8 @@ function policy(a, commit) {
   }
   const environment = {
     SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
-    PATH: [join(gitRoot, 'mingw64/bin'), join(process.env.SystemRoot, 'System32')].join(';'),
+    PATH: [...(commit ? [] : [dirname(process.execPath)]), join(gitRoot, 'mingw64/bin'),
+      join(process.env.SystemRoot, 'System32')].join(';'),
     LOCALAPPDATA: home, APPDATA: home, USERPROFILE: home, HOME: home, TEMP: home, TMP: home,
     DOTNET_CLI_HOME: home, NUGET_PACKAGES: join(home, 'nuget-cache'), XDG_DATA_HOME: home,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1',

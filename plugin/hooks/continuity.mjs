@@ -1,6 +1,6 @@
 import {
   closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync,
-  readdirSync, realpathSync, statSync,
+  globSync, readSync, readdirSync, realpathSync, statSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -400,10 +400,14 @@ function desktopRead(thread, action, values) {
     if (values.length !== 1 || !guides.has(values[0])) throw Error('Expected guide worker, agent, skill or dispatch')
     return process.stdout.write(readFileSync(guides.get(values[0])))
   }
+  return checkoutFile(record.cwd, values, fd => process.stdout.write(readFileSync(fd)))
+}
+
+function checkoutFile(cwd, values, read) {
   const parts = readInput(values)
   if (!parts) throw Error('Expected one checkout-relative file path')
   const invalid = Error('Expected a regular file without links in the assigned checkout')
-  let path = record.cwd
+  let path = cwd
   let entry
   for (const part of parts) {
     path = join(path, part)
@@ -415,9 +419,21 @@ function desktopRead(thread, action, values) {
   try {
     const file = fstatSync(fd, { bigint: true })
     if (file.dev !== entry.dev || file.ino !== entry.ino || file.nlink !== 1n || !file.isFile()) throw invalid
-    process.stdout.write(readFileSync(fd))
+    return read(fd)
   } finally {
     closeSync(fd)
+  }
+}
+
+export function checkTestEnvironment(cwd, files) {
+  const paths = files.length ? files : globSync('**/*.test.mjs', { cwd, exclude: ['**/node_modules/**', '**/.git/**'] })
+  for (const file of paths) {
+    checkoutFile(cwd, [file], fd => {
+      const buffer = Buffer.alloc(256)
+      const first = buffer.toString('utf8', 0, readSync(fd, buffer)).split(/\r?\n/, 1)[0]
+      if (/^\uFEFF?\/\/\s*test-environment:\s*host\s*$/.test(first))
+        throw Error(file + ' is a host-only test. Run it on the host and report the result separately.')
+    })
   }
 }
 
@@ -429,6 +445,7 @@ async function desktopVerification(thread, action, values) {
   if (!input) throw Error(action === 'artifact' ? 'Expected artifact NAME.EXT "short literal text" in a T3 worker' :
     'Expected verify git diff or verify node --test with literal arguments')
 
+  if (action === 'verify' && values[0] === 'node') checkTestEnvironment(record.cwd, values.slice(2))
   const runtime = verificationRuntime(action)
   if (!sameCheckout(process.execPath, runtime.node)) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^NODE_/i.test(key)))

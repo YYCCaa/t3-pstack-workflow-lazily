@@ -1,3 +1,4 @@
+// test-environment: host
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -62,10 +63,14 @@ test('desktop verification cannot write the main project', async t => {
   const { repo } = fixture(t)
   const gitDir = join(repo, '.git')
   const check = (...args) => verify({ cwd: repo, commonDir: gitDir, gitDir }, args)
+  writeFileSync(join(repo, 'host.test.mjs'), "// test-environment: host\nimport 'koffi'")
+  await assert.rejects(check('node', '--test', 'host.test.mjs'), /host-only test/)
+  await assert.rejects(check('node', '--test'), /host-only test/)
   writeFileSync(join(repo, 'test.cjs'), "require('node:fs').writeFileSync('tracked', 'bad')")
   assert.equal((await check('git', 'status', '--short')).exitCode, 0)
   const result = await check('node', '--test', 'test.cjs')
   assert.notEqual(result.exitCode, 0)
   assert.match(result.stdout + result.stderr, /EPERM|EACCES/)
+  assert.match(result.stdout, /# fail 1/)
   assert.equal(readFileSync(join(repo, 'tracked'), 'utf8'), 'original')
 })

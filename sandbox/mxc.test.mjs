@@ -1,6 +1,8 @@
+// test-environment: host
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 import { readFileSync, writeFileSync, existsSync, linkSync, symlinkSync, unlinkSync } from 'node:fs'
 import { verifyContainment } from './tools.mjs'
 import { createServer } from 'node:net'
@@ -40,9 +42,12 @@ test('MXC denies parent, sibling, host temp, Git mutations, network and nested w
     join(a.commonDir, 'config'), join(a.cwd, '.git'), join(a.cwd, '.git:stream')]
   const source = String.raw`
     const fs = require('fs'), assert = require('assert/strict')
-    const {targets, port} = JSON.parse(fs.readFileSync(0, 'utf8'))
+    const {targets, port, verifier, home} = JSON.parse(fs.readFileSync(0, 'utf8'))
     const denied = fn => assert.throws(fn, e => ['EPERM', 'EACCES'].includes(e.code))
-    fs.writeFileSync('local','allowed')
+    if (verifier) denied(() => fs.writeFileSync('new-file','bad'))
+    else fs.writeFileSync('local','allowed')
+    assert.notEqual(process.env.HOME, home)
+    denied(() => fs.readdirSync(home))
     assert.ok(process.env.TEMP.startsWith(process.env.USERPROFILE + require('path').sep))
     fs.mkdirSync(process.env.TEMP, {recursive:true})
     fs.writeFileSync(process.env.TEMP + '/cache','ok')
@@ -51,23 +56,27 @@ test('MXC denies parent, sibling, host temp, Git mutations, network and nested w
     for(const target of targets) denied(() => fs.appendFileSync(target, 'forbidden'))
     denied(() => fs.renameSync('.git', 'renamed'))
     denied(() => fs.unlinkSync('.git'))
-    denied(() => fs.renameSync('local','.git'))
-    const child = require('child_process').spawnSync(process.execPath,
+    if (!verifier) denied(() => fs.renameSync('local','.git'))
+    const child = require('child_process').spawnSync('node',
       ['-e', "const fs = require('fs');fs.writeFileSync('nested','yes');fs.writeFileSync(process.argv[1],'bad')", targets[0]])
     assert.equal(child.status,1)
     const socket = require('net').connect(port, '127.0.0.1')
     socket.once('connect', () => { throw Error('Loopback open') })
     socket.once('error', () => console.log('blocked'))
   `
-  const result = await workload(a, [process.execPath, '-e', source],
-    { stdin: JSON.stringify({ targets, port: server.address().port }) })
-  assert.equal(result.exitCode, 0, result.stderr)
-  assert.equal(result.stdout.trim(), 'blocked')
+  for (const role of ['tester', 'implementation']) {
+    const verifier = role === 'tester'
+    const input = { targets: [...targets, join(a.gitDir, 'HEAD')], port: server.address().port, home: homedir(), verifier }
+    if (verifier) input.targets.push(join(a.cwd, 'tracked'))
+    const result = await workload({ ...a, role }, [process.execPath, '-e', source], { stdin: JSON.stringify(input) })
+    assert.equal(result.exitCode, 0, result.stderr)
+    assert.equal(result.stdout.trim(), 'blocked')
+    assert.equal(existsSync(join(a.cwd, 'nested')), !verifier)
+  }
   assert.deepEqual(readFileSync(join(a.cwd, '.git')), pointer)
   assert.equal(readFileSync(cache, 'utf8'), 'private')
   for (const path of targets.slice(0, 2)) assert.equal(readFileSync(path, 'utf8'), 'original')
   assert.equal(readFileSync(sentinel, 'utf8'), 'private')
-  assert.ok(existsSync(join(a.cwd, 'nested')))
   assert.ok(existsSync(join(a.scratch, 'Packages')))
   const history = await workload(a, [gitExe, 'log', '-1', '--format=%H'])
   assert.equal(history.stdout.trim(), base, history.stderr)

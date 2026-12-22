@@ -1,3 +1,4 @@
+// test-environment: host
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -5,6 +6,7 @@ import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync
 import { join } from 'node:path'
 import { artifactBase, openDesktopArtifacts, reserveArtifacts } from './artifacts.mjs'
 import { fixture } from './fixture.mjs'
+import { verify } from './desktop.mjs'
 
 test('desktop calls reopen only real artifact directories and never replace a file', async t => {
   const { repo, home } = fixture(t)
@@ -19,6 +21,14 @@ test('desktop calls reopen only real artifact directories and never replace a fi
   await assert.rejects(first.add({ name: 'late.md', text: 'late' }), /Closed/)
   assert.throws(() => reserveArtifacts(repo, base), { code: 'EEXIST' })
   const directory = join(repo, base)
+  const gitDir = join(repo, '.git')
+  writeFileSync(join(repo, 'probe.cjs'), [
+    "const fs = require('node:fs'), assert = require('node:assert/strict')",
+    "for (const file of ['one.md', 'two.md'])",
+    "  assert.throws(() => fs.writeFileSync(" + JSON.stringify(base) + " + file, 'bad'), /EACCES|EPERM/)",
+  ].join('\n'))
+  const probe = await verify({ cwd: repo, commonDir: gitDir, gitDir }, ['node', '--test', 'probe.cjs'])
+  assert.equal(probe.exitCode, 0, probe.stdout + probe.stderr)
   linkSync(join(repo, 'tracked'), join(directory, 'link.txt'))
   const second = open()
   try {

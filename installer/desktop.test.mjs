@@ -318,9 +318,13 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
       run(attest, /Missing or failing verification runs/)
       assert.match(run(['verify', 'node', '--test', 'read-only.test.mjs']).toString(), /MXC checked/)
       run(attest)
-      const receipt = main('status').active.gate.receipts['fixture/repo#3']
+      const { receipts, targets } = main('status').active.gate
+      const receipt = receipts['fixture/repo#3']
       assert.equal(receipt.verifier, record.id)
-      assert.equal(receipt.runs.suites['read-only.test.mjs'].pass, 1)
+      assert.equal(receipt.runs, undefined)
+      const result = targets['fixture/repo#3'].runs['read-only.test.mjs']
+      assert.equal(result.verifier, record.id)
+      assert.equal(result.pass, 1)
     }
     assert.equal(JSON.parse(run(['save', record.id, 'Read source', 'Write report'])).saved, record.id)
     const report = provider + ' verified UTF-8 ✓'

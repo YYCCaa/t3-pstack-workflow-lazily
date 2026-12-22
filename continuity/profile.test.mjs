@@ -61,8 +61,8 @@ function checkMainWorkflow(dir) {
   assert.match(book('babysit'), /Never rebase, retarget, or force-push/)
   assert.match(book('shipping'), /independent `review` or `test` worker/)
   assert.match(book('shipping'), /Only the parent.*pull_request_merge.*squash.*expectedHeadSha/)
-  assert.match(book('shipping'), /delegate.*branch publication.*--force-with-lease/)
-  assert.match(book('worktree-cleanup'), /clean REPO ABSOLUTE_TARGET.*operator approval/)
+  assert.match(book('shipping'), /delegate.*branch publication.*force-pushes to the operator/)
+  assert.match(book('worktree-cleanup'), /clean REPO ABSOLUTE_TARGET.*Only the operator removes worktrees/)
 }
 
 for (const [host, manifest] of Object.entries(manifests)) {

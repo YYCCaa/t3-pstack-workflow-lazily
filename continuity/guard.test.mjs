@@ -40,6 +40,8 @@ test('desktop main accepts only standalone literal commands for this CLI, thread
     prefix + '--thread other status', prefix + '--thread parent --thread other status',
     prefix + 'audit plan.md "$(whoami)"', prefix + 'audit plan.md "bad%PATH%"',
     prefix + 'audit plan.md "bad\`n"', prefix + 'audit plan.md "bad” & whoami & “text"',
+    prefix + 'save ' + main.id + ' done next checks "node%3Atask"',
+    prefix + 'park ' + main.id + ' done next checks "node%3Atask"',
     prefix + 'audit plan.md "ok" extra', prefix + 'audit decisions.tsv "a" > decisions.tsv',
     prefix + 'verify git diff --output=tracked', prefix + 'verify git log --ext-diff',
     prefix + 'artifact a.txt "bad"', prefix + 'begin task', prefix + 'handoff ' + main.id + ' a b',
@@ -79,11 +81,11 @@ test('deferred T3 calls enforce the direct tool rules', t => {
   assert.throws(() => invoke('pull_request_merge', merge), /receipt/)
   assert.throws(() => invoke('delegate_task', { isolation: 'shared' }), /worktree/)
   assert.throws(() => invoke('pull_request_read', { environmentId: 'remote' }), /Poteto main/)
-  for (const name of ['tool_call', 'pull_request_create', 'apply_patch', 'run_command'])
+  for (const name of ['tool_call', 'tool_search', 'pull_request_create', 'apply_patch', 'run_command'])
     assert.throws(() => invoke(name, {}), /Poteto main/)
 })
 
-test('Antigravity checks the workspace when the hook runs in the plugin directory', async t => {
+test('Antigravity checks the workspace when the hook runs in the plugin directory', t => {
   const { cwd, home } = fixture(t)
   const check = workspacePaths => JSON.parse(execFileSync(process.execPath, [
     join(import.meta.dirname, 'pretool.mjs'), 'antigravity',
@@ -273,12 +275,15 @@ test('only a clean separate verifier can attest the exact repository, PR, base a
   assert.throws(() => record('PASS'), /target/)
   const key = 'fixture/repo#7'
   const file = 'suite.mjs'
-  const target = { head, base, baseName: 'main', suites: [file], revision: 'first' }
+  const target = { head, base, baseName: 'main', suites: [file], runs: {} }
   s.updateGate(main.id, () => ({ targets: { [key]: target } }))
   const child = store(dir, 'child')
-  const start = () => child.updateRuns(worker.id, () => ({
-    key, target, verifier: worker.id, suites: { [file]: { argv: ['node', '--test', file], startedAt: Date.now(), exitCode: null } },
-  }))
+  let serial = 0
+  const start = () => child.updateRuns(worker.id, gate => {
+    const id = ++serial
+    gate.targets[key].runs[file] = { id, verifier: worker.id, argv: ['node', '--test', file], startedAt: Date.now() }
+    return { keys: [key], id, verifier: worker.id }
+  })
   const summary = (pass, fail) => [
     '# tests ' + (pass + fail), '# suites 0', '# pass ' + pass, '# fail ' + fail,
     '# cancelled 0', '# skipped 0', '# todo 0', '# duration_ms 2.01', '',
@@ -288,24 +293,35 @@ test('only a clean separate verifier can attest the exact repository, PR, base a
     completeRun(child, start(), file, { exitCode, stdout })
     assert.throws(() => record('PASS'), /suite.mjs/)
   }
-  completeRun(child, start(), file, { exitCode: 0, stdout: summary(0, 1) + summary(1, 0) })
-  const runs = child.read().runs
-  child.updateRuns(worker.id, () => ({ ...runs, verifier: 'another-worker' }))
+  const late = start()
+  start()
+  completeRun(child, late, file, { exitCode: 0, stdout: summary(1, 0) })
   assert.throws(() => record('PASS'), /suite.mjs/)
-  child.updateRuns(worker.id, () => runs)
+  completeRun(child, start(), file, { exitCode: 0, stdout: summary(0, 1) + summary(1, 0) })
   record('PASS')
   const gate = s.read().gate
   s.updateGate(main.id, value => {
-    delete value.receipts[key].runs
+    value.targets[key].runs[file].verifier = 'another-worker'
     return value
   })
+  assert.throws(() => record('PASS'), /suite.mjs/)
   assert.throws(() => run(), /suite.mjs/)
+  s.updateGate(main.id, value => {
+    value.receipts[key].runs = gate.targets[key].runs
+    delete value.targets[key].runs
+    return value
+  })
+  assert.throws(() => run(), /target/)
+  assert.throws(() => record('PASS'), /target/)
   s.updateGate(main.id, () => gate)
   assert.throws(() => run({ headRefOid: base }), /exact/)
   assert.throws(() => run({ baseRefOid: head }), /exact/)
   assert.throws(() => run({ baseRefName: 'parent' }), /destination/)
   assert.throws(() => run(), /approve pstack/)
+  assert.equal(s.read().gate.pending.key, key)
   approve(s, 'approve pstack ' + s.read().gate.pending.code)
+  input.tool_input.repository = 'Fixture/REPO'
+  input.tool_name = 'mcp__t3_code_direct__pull_request_merge'
   run()
   writeFileSync(join(work, 'dirty'), 'x')
   assert.throws(() => record('PASS'), /clean/)

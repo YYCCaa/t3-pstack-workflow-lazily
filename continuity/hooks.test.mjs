@@ -8,7 +8,6 @@ import { promisify } from 'node:util'
 import { dirname, join } from 'node:path'
 import {
   cpSync,
-  copyFileSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -45,18 +44,19 @@ test('a failing required suite blocks PASS+NOTES', async t => {
   await assert.rejects(verify(), error => fails(error) && /Inspection only/.test(error.stderr))
   await assert.rejects(attest(), /broken\.test\.mjs/)
   await assert.rejects(verify(suite), fails)
-  assert.equal(record(thread).runs.suites[suite].fail, 1)
+  assert.equal(record('p').gate.targets['fixture/repo#3'].runs[suite].fail, 1)
   await assert.rejects(attest(), /broken\.test\.mjs/)
   env.RETRY_RUN = '1'
   await verify(suite)
   await attest()
   const receipt = () => record('p').gate.receipts['fixture/repo#3']
-  assert.equal(receipt().runs.suites[suite].pass, 1)
+  assert.equal(receipt().runs, undefined)
+  assert.equal(record('p').gate.targets['fixture/repo#3'].runs[suite].pass, 1)
   await main.run(...requireArgs)
   assert.ok(receipt())
   env.INTERRUPT_RUN = '1'
   await assert.rejects(verify(suite), /interrupted/)
-  assert.equal(record(thread).runs.suites[suite].exitCode, null)
+  assert.equal(record('p').gate.targets['fixture/repo#3'].runs[suite].exitCode, null)
   assert.equal(receipt(), undefined)
   await assert.rejects(attest(), /broken\.test\.mjs/)
   delete env.INTERRUPT_RUN

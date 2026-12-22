@@ -472,13 +472,15 @@ async function desktopVerification(thread, action, values) {
     const { startRuns, completeRun } = await import('./guard.mjs')
     const s = session(thread)
     const tests = values[0] === 'node'
-    const files = [...new Set(values.slice(2))]
-    const batch = tests && record.kind === 'worker' && startRuns(s, record, files)
+    const batch = tests && record.kind === 'worker' && startRuns(s, record, values.slice(2))
     if (tests && !batch) console.error('Inspection only. No matching target and named verifier suites. No runs recorded.')
     const { verify } = await import(pathToFileURL(runtime.module))
-    for (const argv of batch ? files.map(file => batch.suites[file].argv) : [values]) {
+    for (const argv of batch ? batch.names.map(file => ['node', '--test', file]) : [values]) {
       const result = await verify({ cwd, commonDir, gitDir }, argv)
-      if (batch) completeRun(s, batch, argv[2], result)
+      if (batch) {
+        const keys = completeRun(s, batch, argv[2], result)
+        console.error(argv[2] + ': ' + (keys?.length ? 'Recorded for ' + keys.join(', ') : 'No runs recorded.'))
+      }
       process.stdout.write(result.stdout)
       process.stderr.write(result.stderr)
       if (result.exitCode) process.exitCode = result.exitCode

@@ -1,3 +1,4 @@
+// test-environment: host
 import { codexEvents } from './native-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'

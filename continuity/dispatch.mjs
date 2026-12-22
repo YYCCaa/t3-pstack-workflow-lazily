@@ -78,6 +78,7 @@ export function prepareDispatch(dir) {
   const rules = original
     .slice(subagents, reply)
     .replace('**Dispatch on T3.** ', () => '### Dispatch on T3\n\n' + brief + '\n\n')
+    .replace('keep each returned `taskId`', 'use the returned `taskId` for live calls only')
     .replace('the worker.md pointer still comes first', 'registration comes first, then the worker.md pointer')
     .replaceAll("this file's absolute path", 'the absolute path to `skills/poteto-mode/SKILL.md`')
   write(dispatch, template('main.md') + '\n\n' + rules + original.slice(models))

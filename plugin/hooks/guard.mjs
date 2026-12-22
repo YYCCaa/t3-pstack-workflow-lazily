@@ -29,13 +29,21 @@ function canAttest(worker, delegation) {
     matchesAssignment(delegation, worker)
 }
 
+const prKey = (repo, pr) => repo.toLowerCase() + '#' + pr
+const suiteKey = file => process.platform === 'win32' ? file.toLowerCase() : file
+
+function revoke(gate, key) {
+  if (gate.receipts) delete gate.receipts[key]
+  if (gate.pending?.key === key) delete gate.pending
+}
+
 function targetInput([repo, pr, baseName, head, base, files, ...extra]) {
-  const suites = files?.split(' ').sort()
+  const suites = files?.split(' ').map(suiteKey).sort()
   if (extra.length || !repoName.test(repo) || !/^[1-9]\d*$/.test(pr) ||
       !/^\w[\w./-]*$/.test(baseName) || !oid.test(head) || !oid.test(base) ||
       !suites?.length || !verificationInput(['node', '--test', ...suites]) ||
       new Set(suites).size !== suites.length) throw Error('Expected OWNER/REPO PR TRUNK HEAD BASE "test files"')
-  return { key: repo + '#' + pr, head, base, baseName, suites }
+  return { key: prKey(repo, pr), head, base, baseName, suites }
 }
 
 export function requireSuites(s, id, values) {
@@ -44,13 +52,10 @@ export function requireSuites(s, id, values) {
     if (owner.kind !== 'main' || !sameCheckout(realpathSync.native(process.cwd()), owner.cwd))
       throw Error('Run from the active desktop main project root')
     const previous = gate.targets?.[key]
-    if (previous && sameTarget(previous, target)) return gate
+    if (previous?.runs && sameTarget(previous, target)) return gate
     gate.targets ??= {}
-    gate.targets[key] = { ...target, revision: randomUUID() }
-    if (gate.receipts?.[key]) {
-      delete gate.receipts[key]
-      delete gate.pending
-    }
+    gate.targets[key] = { ...target, runs: {} }
+    revoke(gate, key)
     return gate
   })
   return { key, ...target }
@@ -61,40 +66,46 @@ function sameTarget(a, b) {
     JSON.stringify(a.suites) === JSON.stringify(b.suites)
 }
 
-function linked(runs, key, target, verifier) {
-  return runs?.key === key && runs.verifier === verifier && runs.target?.revision === target.revision &&
-    sameTarget(runs.target, target)
-}
-
 export function startRuns(s, worker, files) {
   if (!files.length || !canAttest(worker, assigned(s.thread))) return
   const head = git(worker.cwd, ['rev-parse', 'HEAD'])
   if (git(worker.cwd, ['status', '--porcelain', '-uall'])) return
-  return s.updateRuns(worker.id, (previous, targets) => {
-    const matches = Object.entries(targets).filter(([, target]) => target.head === head)
-    if (matches.length !== 1) return
-    const [[key, target]] = matches
-    const verifier = worker.id
-    const suites = Object.assign(Object.create(null), linked(previous, key, target, verifier) && previous.suites)
-    for (const file of files) {
-      const startedAt = Math.max(Date.now(), (suites[file]?.startedAt ?? 0) + 1)
-      suites[file] = { argv: ['node', '--test', file], exitCode: null, pass: null, fail: null, skipped: null, startedAt }
+  const names = [...new Set(files.map(suiteKey))]
+  return s.updateRuns(worker.id, gate => {
+    const matches = Object.entries(gate.targets).filter(([, target]) =>
+      target.head === head && target.runs && names.some(file => target.suites.includes(file)))
+    if (!matches.length) return
+    // Extra files in the same command supply diagnostics for the approval prompt.
+    const required = new Set(matches.flatMap(([, target]) => target.suites))
+    const id = randomUUID()
+    const startedAt = Date.now()
+    for (const [key, target] of matches) {
+      revoke(gate, key)
+      const runs = Object.assign(Object.create(null), target.runs)
+      for (const file of names) {
+        if (required.has(file) && !target.suites.includes(file)) continue
+        runs[file] = { id, verifier: worker.id, argv: ['node', '--test', file], startedAt, exitCode: null }
+      }
+      target.runs = runs
     }
-    return { key, target, verifier, suites }
+    return { id, keys: matches.map(([key]) => key), names, verifier: worker.id }
   })
 }
 
 export function completeRun(s, batch, file, { exitCode, stdout }) {
   const summary = /(?:^|\n)# tests \d+\n# suites \d+\n# pass (\d+)\n# fail (\d+)\n# cancelled 0\n# skipped (\d+)\n# todo \d+\n# duration_ms [\d.]+$/.exec(
     stdout.replaceAll('\r\n', '\n').trimEnd())
-  s.updateRuns(batch.verifier, (runs, targets) => {
-    const { key, target, verifier } = batch
-    if (targets[key]?.revision !== target.revision || !linked(runs, key, target, verifier) ||
-        runs.suites[file]?.startedAt !== batch.suites[file].startedAt) return
-    const run = runs.suites[file]
-    run.exitCode = exitCode
-    if (summary) [run.pass, run.fail, run.skipped] = summary.slice(1).map(Number)
-    return runs
+  return s.updateRuns(batch.verifier, gate => {
+    const recorded = []
+    for (const key of batch.keys) {
+      const target = gate.targets[key]
+      const run = target?.runs?.[file]
+      if (run?.id !== batch.id) continue
+      run.exitCode = exitCode
+      if (summary) [run.pass, run.fail, run.skipped] = summary.slice(1).map(Number)
+      recorded.push(key)
+    }
+    return recorded
   })
 }
 
@@ -104,13 +115,13 @@ function passing(file, run) {
     JSON.stringify(run.argv) === JSON.stringify(['node', '--test', file])
 }
 
-function checkRuns(gate, key, { head, base, baseName, verifier, runs }) {
+function checkRuns(gate, key, { head, base, baseName, verifier }) {
   const target = gate.targets?.[key]
-  if (!verifier || !target?.revision || !Array.isArray(target.suites) || !target.suites.length ||
+  if (!verifier || !target?.runs || !Array.isArray(target.suites) || !target.suites.length ||
       target.head !== head || target.base !== base || target.baseName !== baseName)
     throw Error('Missing matching verification target for ' + key)
-  const suites = linked(runs, key, target, verifier) ? runs.suites : {}
-  const failed = target.suites.filter(file => !passing(file, suites?.[file]))
+  const failed = target.suites.filter(file =>
+    target.runs[file]?.verifier !== verifier || !passing(file, target.runs[file]))
   if (failed.length) throw Error('Missing or failing verification runs: ' + failed.join(', '))
 }
 
@@ -142,7 +153,7 @@ export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict, 
   if (git(worker.cwd, ['rev-parse', 'HEAD']) !== head || git(worker.cwd, ['status', '--porcelain', '-uall']))
     throw Error('Verify the exact clean PR head')
   git(worker.cwd, ['merge-base', '--is-ancestor', base, head])
-  const key = repo + '#' + pr
+  const key = prKey(repo, pr)
   parent.updateGate(worker.parentId, (gate, owner) => {
     const current = s.read()
     if (
@@ -154,10 +165,8 @@ export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict, 
     )
       throw Error('Separate verifier checkout required')
     const receipt = { head, base, baseName, verdict, verifier: id }
-    if (verdict !== 'FAIL') {
-      receipt.runs = current.runs
-      checkRuns(gate, key, receipt)
-    }
+    if (verdict !== 'FAIL') checkRuns(gate, key, receipt)
+    else revoke(gate, key)
     return { ...gate, receipts: { ...gate.receipts, [key]: receipt } }
   })
   return { recorded: key, verdict, head, base }
@@ -193,7 +202,7 @@ function verifyMerge(args, task, inspect) {
       auto !== false || stack !== false || Object.keys(extra).length)
     throw Error('Specify one local repository, PR number, squash method and exact expectedHeadSha')
   const pr = String(number)
-  const key = repo + '#' + pr
+  const key = prKey(repo, pr)
   const receipt = task.gate?.receipts?.[key]
   if (!receipt || !['PASS', 'PASS+NOTES'].includes(receipt.verdict) || receipt.head !== sha)
     throw Error('Missing passing verifier receipt for this head')
@@ -211,7 +220,7 @@ function verifyMerge(args, task, inspect) {
   )
     throw Error('PR destination or readiness changed')
   assertVerified(task.cwd, receipt.head, receipt.base, current.headRefOid, current.baseRefOid)
-  return receipt
+  return key
 }
 
 export function approve(s, prompt) {
@@ -229,13 +238,13 @@ export function approve(s, prompt) {
   return accepted
 }
 
-function request(s, task, scope, receipt) {
+function request(s, task, scope, key) {
   const digest = createHash('sha256').update(JSON.stringify(scope)).digest('hex')
   let denied
   s.updateGate(task.id, (gate, current) => {
     if (!s.canWrite(current)) throw Error('Checkout unavailable')
-    if (receipt && (JSON.stringify(gate.receipts) !== JSON.stringify(task.gate.receipts) ||
-        JSON.stringify(gate.targets) !== JSON.stringify(task.gate.targets)))
+    if (key && (JSON.stringify(gate.receipts?.[key]) !== JSON.stringify(task.gate.receipts[key]) ||
+        JSON.stringify(gate.targets?.[key]) !== JSON.stringify(task.gate.targets[key])))
       throw Error('Verification changed')
     const p = gate.pending
     if (p?.digest === digest && p.until > Date.now() && p.approved) {
@@ -245,18 +254,18 @@ function request(s, task, scope, receipt) {
     const pending =
       p?.digest === digest && p.until > Date.now()
         ? p
-        : { code: randomUUID(), digest, until: Date.now() + duration }
+        : { key, code: randomUUID(), digest, until: Date.now() + duration }
     denied =
       'Show the operator this exact action and its target. To authorize once within five minutes, they must reply "approve pstack ' +
       pending.code +
       '". Park before waiting.'
-    if (receipt) {
-      const { key, suites, target } = receipt.runs
-      const results = Object.entries(suites)
+    if (key) {
+      const target = gate.targets[key]
+      const results = Object.entries(target.runs)
         .filter(([file, run]) => target.suites.includes(file) || !passing(file, run))
         .map(([file, run]) => file + ': ' + (run.pass ?? '?') + ' passed, ' + (run.fail ?? '?') +
           ' failed, ' + (run.skipped ?? '?') + ' skipped, exit ' + (run.exitCode ?? 'unfinished'))
-      denied = [key + ' at ' + receipt.head, ...results, denied].join('\n')
+      denied = [key + ' at ' + target.head, ...results, denied].join('\n')
     }
     return { ...gate, pending }
   })
@@ -359,22 +368,28 @@ const shellOptions = new Set([
   'command', 'CommandLine', 'cmd', 'workdir', 'Cwd', 'cwd', 'timeout', 'description',
   'yield_time_ms', 'max_output_tokens', 'login', 'tty', 'sandbox_permissions', 'justification',
   'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
+  'NotificationTimeoutSeconds', 'IsDaemon',
 ])
+
+function knownOptions(args) {
+  return (!('toolSummary' in args) || (typeof args.toolSummary === 'string' && 'CommandLine' in args)) &&
+    Object.keys(args).every(key => shellOptions.has(key)) &&
+    ['command', 'CommandLine', 'cmd'].filter(key => key in args).length === 1
+}
+
+function foreground(tool, args, cmd) {
+  const field = { exec_command: 'cmd', run_command: 'CommandLine', Bash: 'command',
+    PowerShell: 'command', shell_command: 'command' }[tool]
+  return field && args[field] === cmd && !args.tty && !args.IsBackground && !args.IsDaemon &&
+    !args.run_in_background && args.sandbox_permissions !== 'require_escalated'
+}
 
 function continuityVerb(cmd, args, thread, task, assigned, tool) {
   const main = task?.kind === 'main'
   const command = cmd.replace(/^& +(?=")/, '')
-  if (main) {
-    const field = { exec_command: 'cmd', run_command: 'CommandLine', Bash: 'command',
-      PowerShell: 'command', shell_command: 'command' }[tool]
-    if (!field || args[field] !== cmd || args.tty || args.IsBackground || args.run_in_background ||
-        args.sandbox_permissions === 'require_escalated' || /[%;&|<>^]/.test(command)) return
-  }
+  if (main && (!foreground(tool, args, cmd) || /[%;&|<>^]/.test(command))) return
   if (!/^(?:node(?:\.exe)?|"[^"]+") +(?:--no-warnings +)?"/i.test(command) ||
-      /[\x00-\x1f!\u2018-\u201f]/.test(cmd) ||
-      ('toolSummary' in args && (typeof args.toolSummary !== 'string' || !('CommandLine' in args))) ||
-      Object.keys(args).some(key => !shellOptions.has(key)) ||
-      ['command', 'CommandLine', 'cmd'].filter(key => key in args).length !== 1) return
+      /[\x00-\x1f!\u2018-\u201f]/.test(cmd) || !knownOptions(args)) return
   const [exe, ...rest] = words(command)
   if (command.startsWith('"') && !exactPath(exe, process.execPath)) return
   if (rest[0] === '--no-warnings') rest.shift()
@@ -448,32 +463,49 @@ const t3Coordination = new Set([
 
 const discovery = new Set(['ToolSearch', 'tool_search', 'list_mcp_tools'])
 const mainTools = new Set([
-  'web_search', 'update_plan', 'TodoWrite', 'WebSearch', 'WebFetch',
+  'web_search', 'update_plan', 'update_steps', 'TodoWrite', 'WebSearch', 'WebFetch',
   'ListMcpResourcesTool', 'ReadMcpResourceTool',
   'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
   'list_resources', 'read_resource', 'view_file_outline', 'view_code_item', 'search_web', 'read_url_content',
 ])
 
+const servers = new Set(['t3-code', 't3_code', 't3code', 't3-code-direct', 't3_code_direct'])
+
 function mainCoordination(s, task, input, tool, args, inspect) {
   let host
   if (tool === 'call_mcp_tool') {
-    if (!['t3-code', 't3-code-direct'].includes(args.ServerName) ||
+    if (!args.ServerName ||
         Object.keys(args).some(key => !['ServerName', 'ToolName', 'Arguments'].includes(key))) return false
-    host = args.ServerName === 't3-code'
+    host = args.ServerName
     tool = args.ToolName
     args = typeof args.Arguments === 'string' ? JSON.parse(args.Arguments) : args.Arguments
   } else {
-    host = /^(?:mcp__t3[-_]code__|t3-code\.)/.test(tool)
-    tool = tool.replace(/^(?:mcp__t3[-_]code(?:[-_]direct)?__|t3-code(?:-direct)?\.)/, '')
+    const match = /^(?:mcp__([\w-]+?)__|([\w-]+)\.)(\w+)$/.exec(tool)
+    if (match) {
+      host = match[1] ?? match[2]
+      tool = match[3]
+    }
+  }
+  if (host !== undefined && !servers.has(host)) return false
+  if (tool === 'tool_call') {
+    if (!host || !args || Object.keys(args).some(key => !['name', 'arguments'].includes(key)) ||
+        ['tool_search', 'tool_call'].includes(args.name)) return false
+    tool = args.name
+    args = args.arguments === undefined ? {} : args.arguments
   }
   if (!args || typeof args !== 'object' || Array.isArray(args) || args.environmentId) return false
+  if (tool === 'tool_search') return true
   if (tool === 'pull_request_merge') {
     if (!host) return false
-    const cwd = input.cwd ?? process.cwd()
-    if (!isAbsolute(cwd) || !sameCheckout(realpathSync.native(cwd), task.cwd))
-      throw Error('Run from the active desktop main project root')
-    const receipt = verifyMerge(args, task, inspect)
-    request(s, task, [task.id, task.cwd, 't3-code.pull_request_merge', args, receipt], receipt)
+    const paths = input.workspacePaths === undefined ? [input.cwd] : input.workspacePaths
+    const matches = path => typeof path === 'string' && isAbsolute(path) &&
+      sameCheckout(realpathSync.native(path), task.cwd)
+    if (!Array.isArray(paths) || paths.length !== 1 || !matches(paths[0]) ||
+        (input.cwd !== undefined && !matches(input.cwd)))
+      throw Error('Expected one verified workspace at the active desktop main project root')
+    const key = verifyMerge(args, task, inspect)
+    const action = { ...args, repository: args.repository.toLowerCase() }
+    request(s, task, [task.id, task.cwd, 't3-code.pull_request_merge', action, task.gate.receipts[key]], key)
     return true
   }
   if (tool === 'delegate_task') {
@@ -519,9 +551,10 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
   if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
   const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned, tool) : undefined
+  const head = task?.readOnly && /^git switch --detach ([a-f0-9]{40})$/.exec(cmd)?.[1]
   const workerRoot = desktopRoot || (task?.kind === 'worker' && task.cwd)
   if (workerRoot && (verb || desktopRoot)) {
-    const allowed = verb || !task ? sameCheckout : within
+    const allowed = verb || head || !task ? sameCheckout : within
     for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
       if (path === undefined) continue
       if (!isAbsolute(path) || !allowed(workerRoot, realpathSync.native(path)))
@@ -557,6 +590,13 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     throw Error('Worker revoked or awaiting acknowledgement')
   }
   const verifier = task.kind === 'worker' && verificationRole(task.role)
+  if (head && desktopRoot && canAttest(task, assigned) && knownOptions(args) && foreground(tool, args, cmd) &&
+      (input.cwd || (tool === 'run_command' && args.Cwd) || (tool === 'exec_command' && args.workdir)) &&
+      Object.values(assigned.task.gate?.targets ?? {}).some(target => target.head === head) &&
+      !git(desktopRoot, ['status', '--porcelain', '-uall', '--ignored'])) {
+    s.admit(task.id)
+    return
+  }
   const inspection = readTool.test(tool) || discovery.has(tool) || replyTool.test(tool) || verb === 'attest' ||
     (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
   if ((task.readOnly || verifier) && !inspection)

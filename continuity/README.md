@@ -45,7 +45,7 @@ The hook checks calls the provider reports. MXC isolates the selected commands. 
 
 Checkpoints belong to a single T3 thread on this machine. The hooks use the T3 thread ID or a matching active provider session in T3's read-only local database. Another thread in the same directory cannot resume the task by opening the folder. A portable handoff to another machine does not transfer the local record.
 
-The agent saves its goal, progress, next action and checks. It records each child task ID, role and checkout immediately after dispatch and checks for outstanding work on recovery. Workers register their assigned checkout by absolute path. Hooks record the Git branch and HEAD when context usage crosses the threshold. They do not copy transcripts, stash edits or make commits. The worker's checkout must remain available.
+The agent saves its goal, progress, next action and checks. It records each child’s `clientRequestId`, role and checkout immediately after dispatch and checks for outstanding work on recovery. Workers register their assigned checkout by absolute path. Hooks record the Git branch and HEAD when context usage crosses the threshold. They do not copy transcripts, stash edits or make commits. The worker's checkout must remain available.
 
 At 75% context usage, the hook asks the main chat to save a checkpoint or the worker to hand off. Each task gets one notice until a native reading falls below 75%. Missing or invalid usage leaves the last state unchanged and never blocks a tool. T3 estimates, tool counts and compaction do not trigger notices.
 
@@ -93,7 +93,7 @@ If Node is off PATH, use the exact executable and CLI paths from the hook's regi
 
 The hook matches the parent tool input to T3's assignment, child thread, provider and run. It checks the active Poteto parent record when present. Otherwise it verifies the user-created parent thread and project root in T3. Ordinary registration leaves the parent outside Poteto mode. It verifies the linked Git worktree against the parent repository. Only writers acquire a write lease. Missing or conflicting roles, shared checkouts, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
 
-The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked.
+The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked. A registered desktop reviewer or tester can run `git switch --detach HEAD_SHA` alone in a clean assigned worktree for a head the parent required.
 
 ### Desktop reads
 
@@ -164,7 +164,7 @@ The lease must match the writer's thread, record, parent, checkout and generatio
 
 ### Manual checkpoints
 
-You can save progress at milestones even when native usage is unavailable. A save leaves the context notice state unchanged. Write the progress and next action in any language. The CLI rejects blanks and placeholders such as `none`, `tbd` and `wip`. Update the progress, next action, checks or workers before saving again. The command must stand alone. Write plain quoted text without `$`, backticks or curly double quotes. The hook accepts a copy of the CLI only if its code matches the installed hooks.
+You can save progress at milestones even when native usage is unavailable. A save leaves the context notice state unchanged. Write the progress and next action in any language. The CLI rejects blanks and placeholders such as `none`, `tbd` and `wip`. Update the progress, next action, checks or workers before saving again. The command must stand alone. Use the installed CLI path. In main and read-only worker commands, use plain double-quoted text. Avoid single quotes, curly quotes, backticks and `! $ % ; & | < > ^`. Save the `clientRequestId` because T3 task IDs can contain `%3A`. Repeat the same request ID to recover the task. Run `status` to see registered worker IDs.
 
 ## Protected operations
 
@@ -182,17 +182,17 @@ A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the p
 
 ### Git and PR checks
 
-- Cleanup inventories ignored files in every directory. The guard checks the linked checkout, active records, local merge ancestry and reflog before `git worktree remove "ABSOLUTE_TARGET"`. Refresh the intended base first. Check T3 for pinned chats separately.
-- Delegate branch publication and any required fetch to the implementation worker. The desktop main cannot run Git mutations or force pushes. Stop if a protected operation is unavailable.
+- Leave force-pushes and worktree removal to the operator. The guard blocks both for every role. Check ignored files, merge ancestry, reflogs and pinned chats before recommending cleanup.
+- Have the implementation worker fetch trunk, merge it into the branch and push normally.
 - Before verification, run `require MAIN_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA "a.test.mjs b.test.mjs"`. List one or more checkout-relative files. The gate can require only MXC suites. Show host results separately to the operator. A change to the repository, PR, destination, head, base or file list requires fresh runs. Repeat the same command to keep the receipt.
-- Delegate `review` or `test` in a separate clean worktree at that head. Run `verify node --test a.test.mjs b.test.mjs` with the files the parent required. A bare run or an inspection records no evidence. The latest run of each file replaces the previous one, even on interruption. Each required file must exit zero with a readable summary, at least one pass and no failures. Report skips and any other failures.
-- Before finishing, the registered worker runs `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`. PASS and PASS+NOTES require this worker’s passing runs. FAIL needs no runs. The approval prompt shows the PR, head, required counts, skips and other failing files.
+- Delegate `review` or `test` in a separate clean worktree at that head. Run `verify node --test a.test.mjs b.test.mjs` with the files the parent required. A bare run or an inspection records no evidence. Each file updates every target requiring it at that head. Starting a run replaces the last result across all verifiers and revokes that PR’s receipt and pending approval, even on interruption. Each required file must exit zero with a readable summary, at least one pass and no failures. Report skips and any other failures.
+- Before finishing, the registered worker runs `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`. PASS and PASS+NOTES require this worker to own every latest passing run. FAIL needs no runs. The approval prompt shows the PR, head, required counts, skips and other failing files.
 - Only the parent can request T3's local `pull_request_merge` with an explicit `repository`, PR `number`, `method: "squash"` and `expectedHeadSha`. Omit `auto`, `stack` and `environmentId`. Each attempt checks the origin, receipt, local commits and live GitHub PR through `gh pr view`. The operator must authorize the exact request before retry. Keep required checks enabled because the base can change after the read.
 - The GitHub watcher uses Bun and authenticated GitHub CLI. Pass `--expected-base TRUNK` with `--queued-stack`. A queue can complete only when each PR reports a merge commit and timestamp on that branch. A missing CLI, unsupported forge or unavailable check is a reason to stop.
 
 ## Check or restore the installation
 
-Run these commands from the project root. The installer verifies the known pre-installation files and refuses unknown changes. The upstream installer can replace custom hooks and its stock diagnostic can flag them as modified.
+Run these commands from the project root. The host preparation tests stage copies of the original plugins from the installer backup. Set `PSTACK_ORIGINALS` to another folder containing the original `codex`, `claude` and `antigravity` directories if needed. The installer verifies the known pre-installation files and refuses unknown changes. The upstream installer can replace custom hooks and its stock diagnostic can flag them as modified.
 
 ```powershell
 node --test continuity/*.test.mjs

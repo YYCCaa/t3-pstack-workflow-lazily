@@ -40,7 +40,7 @@ export function fixture(t) {
       : { shell: 'Bash', edit: 'Edit', read: 'Read' }
     async function call(tool, args = {}) {
       const payload = ag
-        ? { hookEventName: 'PreToolUse', conversationId: native, toolCall: { name: tool, args } }
+        ? { hookEventName: 'PreToolUse', conversationId: native, workspacePaths: [cwd], toolCall: { name: tool, args } }
         : { hook_event_name: 'PreToolUse', session_id: native, tool_name: tool, tool_input: args, cwd }
       const run = promisify(execFile)(process.execPath, [join(here, 'pretool.mjs'), provider], {
         env: extra.session_id ? { ...env, T3CODE_THREAD_ID: thread } : env,

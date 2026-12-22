@@ -11,6 +11,20 @@ import { fixture } from './fixture.mjs'
 import { gitExe } from './worktree.mjs'
 import { workload, commitGit } from './mxc.mjs'
 
+test('MXC trusts only the assigned Git checkout and excludes host PATH entries', async t => {
+  const { worker, home } = fixture(t)
+  const a = worker()
+  const original = process.env.PATH
+  process.env.PATH = home + ';' + original
+  t.after(() => { process.env.PATH = original })
+  const config = await workload(a, [gitExe, 'config', '--get-all', 'safe.directory'])
+  assert.equal(config.exitCode, 0, config.stderr)
+  assert.equal(config.stdout.trim(), a.cwd)
+  const path = await workload(a, [process.execPath, '-p', 'process.env.PATH'])
+  assert.equal(path.exitCode, 0, path.stderr)
+  assert.ok(!path.stdout.toLowerCase().includes(home.toLowerCase()))
+})
+
 test('admission refuses pre-existing hard links and junctions and probes link creation', async t => {
   const { repo, worker } = fixture(t)
   const a = worker()

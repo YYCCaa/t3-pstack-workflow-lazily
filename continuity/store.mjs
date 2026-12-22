@@ -337,6 +337,11 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
     }
   }
 
+  function saveGate(path, record, gate) {
+    if (JSON.stringify(gate).length > 131072) throw Error('Too many pending verification records')
+    publish(path, { ...record, gate })
+  }
+
   function change(action) {
     mkdirSync(root, { recursive: true, mode: 0o700 })
     // A registration checks other threads' records and publishes its own under one lock.
@@ -487,8 +492,7 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
       return change((current) => {
         active(current, id)
         const gate = update(current.gate ?? {}, current)
-        if (JSON.stringify(gate).length > 131072) throw Error('Too many pending verification records')
-        save({ ...current, gate })
+        saveGate(file, current, gate)
       })
     },
     updateRuns(id, update) {
@@ -497,17 +501,11 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         if (current.kind !== 'worker' || !current.readOnly || current.plain) throw Error('Verifier required')
         const parent = store(root, current.parentThread)
         const owner = parent.read()
-        const runs = update(current.runs, owner.gate?.targets ?? {})
-        if (!runs) return
-        if (JSON.stringify(runs).length > 131072) throw Error('Too many verification runs')
-        // Revoke the snapshot before publishing a rerun, under the same lock as attest.
-        if (owner.gate.receipts?.[runs.key]?.verifier === id) {
-          delete owner.gate.receipts[runs.key]
-          delete owner.gate.pending
-          publish(parent.file, owner)
-        }
-        save({ ...current, runs })
-        return runs
+        if (owner?.kind !== 'main' || owner.id !== current.parentId) throw Error('Inactive parent')
+        if (!owner.gate?.targets) return
+        const result = update(owner.gate)
+        if (result) saveGate(parent.file, owner, owner.gate)
+        return result
       })
     },
     handoffs(parentId) {

@@ -38,7 +38,7 @@ export function preparePlaybooks(dir) {
     ],
     [
       /^3\. \*\*Re-check.*$/m,
-      '3. Require a fresh verdict for the exact repository, PR, head, base commit and destination branch. Any change invalidates it. Before finishing, the registered worker runs the continuity CLI in its clean worktree with `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`. Substitute PASS+NOTES or FAIL as appropriate. Both commits must be available in the parent repository. Delegate any required fetch to an implementation worker.',
+      '3. Before verification, run `require MAIN_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA "a.test.mjs b.test.mjs"`. List one or more checkout-relative files. The gate can require only MXC suites. Show host results separately to the operator. The independent worker runs `verify node --test a.test.mjs b.test.mjs` at the clean head. Before finishing, it runs `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`. PASS and PASS+NOTES require this worker’s latest passing run for each file. FAIL needs no runs. Repeat verification after any target change. Delegate any required fetch to an implementation worker.',
     ],
     [
       /^4\. \*\*Land bottom-up.*$/m,

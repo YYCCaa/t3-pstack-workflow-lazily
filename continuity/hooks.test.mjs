@@ -106,6 +106,48 @@ function init(cwd) {
   return git
 }
 
+function testRuntime(home) {
+  const install = join(home, 'Programs/T3WorkerSandbox')
+  const id = '1234567890abcdef'
+  const root = join(install, 'releases/pstack-' + id)
+  for (const dir of [join(install, 'ops'), join(root, 'bin'), join(root, 'sandbox')])
+    mkdirSync(dir, { recursive: true })
+  writeFileSync(join(install, 'ops/pstack-release.txt'), id)
+  copyFileSync(process.execPath, join(root, 'bin/node.exe'))
+  writeFileSync(join(root, 'sandbox/desktop.mjs'), `
+    import { spawnSync } from 'node:child_process'
+    export function verify({ cwd }, [, ...args]) {
+      delete process.env.NODE_TEST_CONTEXT
+      const { stdout, stderr, status } = spawnSync(process.execPath, args, { cwd, encoding: 'utf8' })
+      return { stdout, stderr, exitCode: status }
+    }
+  `)
+}
+
+test('a failing required suite blocks PASS+NOTES', async t => {
+  const { home, repo, tree, t3, agent, parent, state, env } = fixture(t)
+  testRuntime(home)
+  const git = init(repo)
+  git('remote', 'add', 'origin', 'https://github.com/fixture/repo.git')
+  const base = git('rev-parse', 'HEAD').toString().trim()
+  writeFileSync(join(repo, 'broken.test.mjs'), "import test from 'node:test'; test('broken', () => { throw Error('broken') })")
+  git('add', 'broken.test.mjs')
+  git('-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '-m', 'broken')
+  const head = git('rev-parse', 'HEAD').toString().trim()
+  git('worktree', 'add', '--detach', tree, head)
+  const { id } = await parent()
+  const target = { head, base, baseName: 'main', suites: ['broken.test.mjs'] }
+  store(state, 'p').updateGate(id, () => ({ targets: { 'fixture/repo#3': target } }))
+  const thread = t3.desktop('p', 'verify', 'test', tree, 'Check the head', 'codex')
+  const worker = agent('codex', thread, tree)
+  const { active } = await worker.run('worker')
+  await assert.rejects(promisify(execFile)(process.execPath, [cli, 'verify', 'node', '--test', 'broken.test.mjs'], {
+    cwd: tree, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true,
+  }), error => error.code === 1 && /fail 1/.test(error.stdout))
+  await assert.rejects(worker.run('attest', active.id, 'fixture/repo', '3', 'main', head, base, 'PASS+NOTES'),
+    /broken\.test\.mjs/)
+})
+
 for (const provider of providers) {
   test(provider + ' discovers tools and coordinates local PR tracking', async t => {
     const { main } = await fixture(t).parent(provider)

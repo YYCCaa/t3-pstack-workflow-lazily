@@ -11,7 +11,7 @@ import { fixture } from './fixture.mjs'
 function setup(t, options = {}) {
   let service
   t.after(() => service?.close())
-  const { repo, base, home } = fixture(t)
+  const { repo, base, home, git } = fixture(t)
   writeFileSync(join(repo, '.gitignore'), '/.audit/poteto/\n')
   const root = join(home, 'host')
   mkdirSync(root)
@@ -21,7 +21,7 @@ function setup(t, options = {}) {
   const owner = { parentThread: 'main', parentId: main.id, base }
   const config = { root, registry, authorize: () => true, enabled: () => true, ...options }
   service = host(config)
-  return { service, owner, parent, repo, config }
+  return { service, owner, parent, repo, config, git }
 }
 
 const job = { clientRequestId: 'one', role: 'tester', goal: 'test' }
@@ -273,6 +273,18 @@ test('concurrent workers commit new files through MXC and retry without losing u
   assert.equal(git('rev-parse', 'HEAD'), owner.base)
   assert.notEqual(results[0].newTip, results[1].newTip)
   git('fsck', '--full')
+})
+
+test('MXC fsck blocks publication of a disguised .git entry', async t => {
+  const { service, owner, git } = setup(t)
+  const s = await service.dispatch(owner, { ...job, role: 'implementation' })
+  const path = '.g\u200cit'
+  assert.equal((await s.call({ op: 'edit', path, text: 'test' })).exitCode, 0)
+  await assert.rejects(s.call({ op: 'commit', request: { requestId: 'fsck', message: 'test',
+    expectedTip: owner.base, paths: [path] } }), /Required tree check failed/)
+  assert.equal(git('rev-parse', service.read(s.assignmentId).ref), owner.base)
+  assert.equal(git('rev-parse', 'refs/heads/main'), owner.base)
+  assert.equal(git('-C', s.cwd, 'diff', '--cached', '--name-only'), '')
 })
 
 test('cancellation after ref publication reconciles the index before handoff', async t => {

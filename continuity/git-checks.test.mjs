@@ -123,6 +123,8 @@ test('only explicit branch leases with full object IDs may force', () => {
 
 for (const command of [
   'bash -lc "gh repo delete team/demo --yes"',
+  'bash -euo pipefail -c "gh repo delete team/demo"',
+  'powershell -NoProfile -ExecutionPolicy Bypass -Command "gh repo delete team/demo"',
   "sh -c 'git push origin --delete demo'",
   'zsh -c "cd demo && gh repo archive"',
   'pwsh -Command "git push origin :demo"',
@@ -186,6 +188,8 @@ test('remote repositories, releases, branches and settings cannot be deleted or 
     'GH_TOKEN=$(gh auth token) gh pr merge 7 --squash',
     'gh api https://api.github.com/repos/team/demo/issues/1/comments -f body=x',
     'git branch -D demo',
+    "git stash push -- ':!package-lock.json'",
+    'git -C repo stash push -- ":!dist"',
     'git push -u origin HEAD:demo',
     'git push --dry-run origin demo',
     'git push --dry-run origin --delete demo',

@@ -187,7 +187,7 @@ function checkShell(exe, words, raw, start) {
   const flag = exe === 'cmd' ? /^\/c$/i
     : exe === 'pwsh' || exe === 'powershell' ? /^-(?:c|command)$/i
     : /^-[a-z]*c$/
-  for (let i = start; i < words.length && /^[-/]/.test(words[i]); i++) {
+  for (let i = start; i < words.length; i++) {
     if (!flag.test(words[i])) continue
     // Strip only the outer quotes so quoted messages stay one argument.
     const script = /^(["'])(.*)\1$/s.exec(raw[i + 1])
@@ -206,6 +206,7 @@ export function assertRemoteKept(command) {
     for (const [i, word] of words.entries()) {
       const exe = /(?:^|[/\\({])(gh|git|bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?$/i.exec(word)?.[1].toLowerCase()
       if (exe === 'git') git = true
+      else if (git && word === 'stash') git = false
       else if (exe && exe !== 'gh') checkShell(exe, words, raw, i + 1)
       else if (exe === 'gh' ? changesRemote(words, i + 1) : git && word === 'push' && deletesRef(words.slice(i + 1)))
         throw Error('This deletes or reconfigures the remote repository. Ask the user to do it themselves')

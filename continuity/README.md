@@ -141,7 +141,8 @@ The hook also refuses these remote changes from the main chat and its workers. N
 
 - Deleting a repository or a release with `gh`.
 - Deleting a remote branch with `gh pr merge --delete-branch`, `gh pr close --delete-branch` or `gh api`. The hook also refuses `git push` deletions and pruning, which can remove branches or tags. Dry runs are allowed.
-- Changing repository settings with `gh`. This covers `gh repo edit`, `rename`, `archive` and `deploy-key`, and writes through `gh api` to the repository, rulesets, branch protection, transfers, collaborators, deploy keys and Actions permissions. Secrets and variables are not covered.
+- Changing repository settings with `gh`. This covers `gh repo edit`, `rename`, `archive`, `unarchive` and `deploy-key`. It also covers branch renames and writes through `gh api` to the repository, rulesets, branch protection, transfers, collaborators, deploy keys and Actions permissions. Secrets and variables are not covered.
+- Using `gh api graphql` to delete a branch with `deleteRef`, update, delete, archive or unarchive a repository, or create, update or delete a repository ruleset or branch protection rule.
 
 Desktop workers cannot start provider-native subagents.
 

@@ -52,6 +52,7 @@ tool call -> T3 thread
    |-- status save park handoff finish ----> pass, if it is the whole command
    |-- cancelled, handed off, orphaned ----> stop
    |-- read-only worker attempts an edit --> stop
+   |-- deletes or reconfigures the remote -> stop
    '-- force push or worktree removal ----> check Git constraints
 ```
 
@@ -135,6 +136,12 @@ You can save progress at milestones even when native usage is unavailable. A sav
 ## Protected operations
 
 The pre-tool hook checks forced pushes and worktree removal. Follow the manual instructions for irreversible actions. The sandbox enforces its own command restrictions.
+
+The hook also refuses these remote changes from the main chat and its workers. No approval overrides it. Make the change yourself on GitHub or in your own terminal.
+
+- Deleting a repository or a release with `gh`.
+- Deleting a remote branch with `gh pr merge --delete-branch`, `gh pr close --delete-branch` or `gh api`. The hook also refuses `git push` deletions and pruning, which can remove branches or tags. Dry runs are allowed.
+- Changing repository settings with `gh`. This covers `gh repo edit`, `rename`, `archive` and `deploy-key`, and writes through `gh api` to the repository, rulesets, branch protection, transfers, collaborators, deploy keys and Actions permissions. Secrets and variables are not covered.
 
 Desktop workers cannot start provider-native subagents.
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
 import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
-import { assertCleanWorktree, assertLease } from './git-checks.mjs'
+import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks.mjs'
 
 const destructive =
   /(?:^|[\s;|&("'/\\])(?:rm|rmdir|del|erase|remove-item|rd|unlink|clear-content|remove-itemproperty|truncate|format-volume|dropdb|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete|replace)|(?:npm|pnpm|yarn|cargo|dotnet)\s+publish|(?:vercel|netlify|wrangler|flyctl|fly)\s+(?:deploy|publish)|deploy|git(?:\.exe)?\s+(?:clean|reset\s+--hard|branch\s+-(?:d|D)|checkout\s+-f|restore)|gh\s+(?:repo|release|branch)\s+delete|drop\s+(?:database|table)|delete\s+from)\b/i
@@ -221,6 +221,9 @@ export function protectSandboxCommand(command) {
 function protect(s, task, tool, cmd) {
   if (/(?:^|_)(?:force_push|worktree_remove)(?:_|$)/i.test(tool))
     throw Error('Use the guarded Git command')
+  if (/(?:^|[_.])delete_(?:repo|repository|branch|release)$/i.test(tool))
+    throw Error('This deletes part of the remote repository. Ask the user to do it themselves')
+  assertRemoteKept(cmd)
   const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)
   if (push) assertLease(cmd)
   if (push && /\bpush\b.*--force-with-lease/.test(cmd)) {

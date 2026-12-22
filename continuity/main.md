@@ -36,4 +36,4 @@ Outside enrolled sessions, use `node "<plugin root>/hooks/continuity.mjs"` for t
 
 ## Protected operations
 
-Only use these hooks while manually active. Do not bypass denials. Mark inspection workers read-only. Follow Shipping for independent verification. Never carry a verdict across a head or base change.
+Only use these hooks while manually active. Do not bypass denials. Mark inspection workers read-only. Follow Shipping for independent verification. Never carry a verdict across a head or base change. The hook refuses to delete a remote repository, release or branch, or to change repository settings. Ask the user to do these themselves.

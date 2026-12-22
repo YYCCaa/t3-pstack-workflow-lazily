@@ -52,6 +52,8 @@ test('worker edits stay in the assigned checkout and stop on parent interruption
   check(shell('terraform destroy', cwd))
   check({ tool_name: 'apply_patch', tool_input: { patch: '*** Delete File: file' }, cwd })
   for (const tool_name of ['send_message', 'deploy']) check({ tool_name, cwd })
+  assert.throws(() => check(shell('gh repo delete team/demo', cwd)), /Ask the user/)
+  assert.throws(() => check({ tool_name: 'mcp__github__delete_branch', cwd }), /Ask the user/)
   assert.throws(() => check(shell('git status', dir)), /outside/)
   assert.throws(() => check({ ...edit, tool_input: { file_path: join(dir, 'x') } }), /outside/)
   assert.throws(
@@ -87,6 +89,11 @@ test('ordinary operations pass through active main hooks on all providers', (t) 
     const refusal = command('git push --force')
     assert.equal(ag ? refusal.decision : refusal.hookSpecificOutput.permissionDecision, 'deny')
     assert.deepEqual(command('git push --force', 'idle'), {})
+    for (const cmd of ['gh repo delete team/demo --yes', 'git push origin --delete demo']) {
+      const reply = command(cmd)
+      assert.match(ag ? reply.reason : reply.hookSpecificOutput.permissionDecisionReason, /Ask the user/)
+      assert.deepEqual(command(cmd, 'idle'), {})
+    }
     assert.deepEqual(command('Remove-Item file'), {})
     assert.deepEqual(invoke('apply_patch', { patch: '*** Delete File: file' }), {})
     assert.deepEqual(command('gh pr merge 7'), {})

@@ -138,6 +138,65 @@ export function assertLease(command) {
   }
 }
 
+const settingsPath =
+  /^repos\/[^/]+\/[^/]+(?:\/(?:rulesets(?:\/[^/]+)?|transfer|collaborators\/[^/]+|keys(?:\/[^/]+)?|actions\/permissions(?:\/.*)?|branches\/.+\/(?:protection(?:\/.*)?|rename)))?$/i
+const deletablePath = /^repos\/[^/]+\/[^/]+\/(?:git\/refs\/heads\/.+|releases\/[^/]+)$/i
+
+function changesApi(args) {
+  let endpoint, method, data
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    const verb = /^(?:-X=?|--method(?:=|$))(.*)$/.exec(arg)
+    if (verb) method = (verb[1] || args[++i])?.toUpperCase()
+    else if (/^(?:-[fF]|--(?:raw-field|field|input)(?:=|$))/.test(arg)) {
+      data = true
+      if (/^(?:-[fF]|--(?:raw-field|field|input))$/.test(arg)) i++
+    } else if (/^(?:-H|-q|-t|--header|--hostname|--cache|--jq|--template|--preview)$/.test(arg)) i++
+    else if (!arg.startsWith('-')) endpoint ??= arg
+  }
+  const path = endpoint?.split('?')[0].replace(/^\/|\/$/g, '')
+  if (path === 'graphql')
+    return /\b(?:deleteRef|createRepositoryRuleset|createBranchProtectionRule|(?:update|delete|archive|unarchive)(?:Repository|RepositoryRuleset|BranchProtectionRule))\b/.test(args.join(' '))
+  method ??= data ? 'POST' : 'GET'
+  return (method === 'DELETE' && deletablePath.test(path)) ||
+    (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && settingsPath.test(path))
+}
+
+function changesRemote(args) {
+  const command = []
+  for (let i = 0; i < args.length && command.length < 3; i++) {
+    const arg = args[i]
+    if (arg === '-R' || arg === '--repo') i++
+    else if (arg === 'api' && !command.length) return changesApi(args.slice(i + 1))
+    else if (!arg.startsWith('-')) command.push(arg)
+  }
+  const gh = command.join(' ')
+  if (/^repo (?:delete|edit|rename|archive|unarchive|deploy-key (?:add|delete))(?: |$)/i.test(gh)) return true
+  if (/^release delete(?: |$)/i.test(gh)) return true
+  return /^pr (?:merge|close)(?: |$)/.test(gh) &&
+    args.some(arg => /^(?:-[amrs]*d[amrs]*|--delete-branch)(?:=true)?$/.test(arg))
+}
+
+function deletesRef(args) {
+  if (args.some(arg => (arg.length >= 4 && '--dry-run'.startsWith(arg)) || /^-[qvud]*n[qvud]*$/.test(arg))) return false
+  return args.some(arg => /^(?::.|-[qvu]*d)/.test(arg) ||
+    (arg.length > 3 && ['--delete', '--prune'].some(flag => flag.startsWith(arg))))
+}
+
+export function assertRemoteKept(command) {
+  if (!/\b(?:git|gh)\b/i.test(command)) return
+  const plain = command.replace(/[\\\x60]\r?\n/g, '')
+  for (const part of plain.match(/(?:"[^"]*"|'[^']*'|[^;&|\r\n'"])+/g) ?? []) {
+    const words = part.match(/(?:"[^"]*"|'[^']*'|[^\s'")])+/g)?.map(word => word.replace(/['"\x60]/g, '')) ?? []
+    const index = words.findIndex(word => /(?:^|[/\\(])(?:gh|git)(?:\.exe)?$/i.test(word))
+    if (index < 0) continue
+    const args = words.slice(index + 1)
+    const push = args.indexOf('push')
+    if (/gh(?:\.exe)?$/i.test(words[index]) ? changesRemote(args) : push >= 0 && deletesRef(args.slice(push + 1)))
+      throw Error('This deletes or reconfigures the remote repository. Ask the user to do it themselves')
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [, , action, ...args] = process.argv

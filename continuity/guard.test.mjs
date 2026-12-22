@@ -158,6 +158,28 @@ function writer(t) {
   return { s, cwd, dir, main, child, check }
 }
 
+test('other MCP servers keep their own tool names and worker restrictions', t => {
+  const { check, s } = writer(t)
+  for (const ToolName of ['resolve-library-id', 'tool_call', 'delegate_task']) {
+    for (const input of [
+      { tool_name: 'mcp__other__' + ToolName },
+      { tool_name: 'call_mcp_tool', tool_input: { ServerName: 'other', ToolName } },
+    ]) {
+      assert.throws(() => guard(s, input), /Poteto main/)
+      if (ToolName === 'delegate_task') assert.throws(() => check(input), /delegation/)
+      else check(input)
+    }
+  }
+})
+
+test('workers cannot schedule or start scheduled prompts', t => {
+  const { check } = writer(t)
+  for (const name of ['schedule_task', 'run_scheduled_task_now']) {
+    assert.throws(() => check({ tool_name: 'mcp__t3_code_direct__' + name }), /delegation/)
+    assert.throws(() => check({ tool_name: 'mcp__t3-code__tool_call', tool_input: { name } }), /delegation/)
+  }
+})
+
 test('workers cannot start threads, delegate or merge through deferred T3 calls', t => {
   const { check } = writer(t)
   const invoke = args => check({ tool_name: 'mcp__t3-code__tool_call', tool_input: args })

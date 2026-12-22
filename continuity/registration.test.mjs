@@ -29,7 +29,13 @@ for (const provider of providers) {
       assert.ok(await check(command))
       await main.run('require', id, 'fixture/repo', '7', 'main', head, base, 'suite.mjs')
       assert.equal(await check(command), null)
+      if (provider === 'codex')
+        assert.ok(await agent(provider, thread, repo).call('exec_command', { cmd: command, workdir: tree }))
+      if (provider === 'claude') assert.ok(await worker.call('Bash', { command, cwd: repo }))
       if (provider === 'antigravity') {
+        assert.ok(await worker.call('run_command', { CommandLine: command, workdir: repo }))
+        assert.ok(await worker.call('run_command', { CommandLine: command, Cwd: repo }))
+        assert.equal(await worker.call('run_command', { CommandLine: command, Cwd: tree }), null)
         const run = extra => agent(provider, thread, tree, extra).check(command)
         assert.equal(await run({ cwd: undefined }), null)
         assert.equal(await run({ workspacePaths: [tree, repo] }), null)
@@ -152,6 +158,15 @@ for (const provider of providers) {
     t3.turn('parent')
     const main = agent(provider, 'parent', repo)
     assert.equal(await main.edit(), null)
+    if (provider === 'antigravity') {
+      for (const args of [
+        { ToolName: 'resolve-library-id', Arguments: '{}' },
+        { ToolName: 'list' },
+        { ToolName: 'tool_call', Arguments: {} },
+        { ToolName: 'custom', Arguments: 'opaque' },
+        {},
+      ]) assert.equal(await main.call('call_mcp_tool', { ServerName: 'context7', ...args }), null)
+    }
     assert.match(await main.call('mcp__t3_code_direct__delegate_task', { role: 'test' }), /worktree/)
     assert.match(await main.call('mcp__t3-code__tool_call', { name: ' delegate_task ', arguments: {} }), /worktree/)
     assert.equal(await main.dispatch(), null)

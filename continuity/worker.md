@@ -1,6 +1,6 @@
 ## Delegated task continuity
 
-Only in an enrolled sandbox worker session, the host registers and manages the worker. Use only the advertised tools and checkout-relative paths. Use `checkpoint` with done and next at milestones instead of the CLI below. Only an implementation worker may request `commit` for approved paths at the expected tip. Report blocked operations to the parent. Never write the main audit directory.
+Only in an enrolled sandbox worker session, the host registers and manages the worker. Use only the advertised tools and checkout-relative paths. Use `checkpoint` with done and next at milestones instead of the CLI below. Only an implementation worker may request `commit` at the expected tip. List the paths to include on your worker branch. Report blocked operations to the parent. Never write the main audit directory.
 
 The enrolled worker's `checkpoint` tool saves `.audit/poteto/<worker-record-id>/checkpoint.json` in the original project. Use `read` with the exact project path shown by the tool to check it. The host resolves this path even from a separate worktree. Keep secrets and raw tool output out of checkpoints. Never use a shell or file edit to save one.
 

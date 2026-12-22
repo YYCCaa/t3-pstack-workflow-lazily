@@ -118,7 +118,7 @@ const edits = {
   [book('pause-safely')]: [
     [
       /Commit uncommitted edits as one clear/,
-      'Have the owning worker preserve only its scoped edits through an authorized controlled commit before stopping. If unavailable, retain the checkout and document pending changes. For a commit use one clear',
+      'Have the owning worker preserve only its scoped edits through a controlled commit before stopping. If unavailable, retain the checkout and document pending changes. For a commit use one clear',
     ],
     [
       /For the compaction trigger .*?resume\.md`\./,

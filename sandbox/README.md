@@ -4,6 +4,8 @@ This opt-in source integration for T3 v0.1.16 uses your existing T3 subscription
 
 ## Use the Windows deployment
 
+Finish or cancel assignments before upgrading because you cannot reuse the same request ID to dispatch an unstarted assignment reserved under the previous policy.
+
 The [Windows installer](../installer/README.md) targets T3 Code 0.1.16. Ordinary desktop projects use the bundled MXC runtime directly for [Git inspection and Node tests](../continuity/README.md#desktop-checks) and create-only reports. They need no pairing. Each local T3 worker must [register its assigned worktree](../continuity/README.md#registration) for checkout leases and checkpoint tracking. For automatic host registration, isolation of arbitrary shell commands and host-controlled commits, select **Windows Worker Sandbox**. It runs on loopback port 37731 with a separate database in `%USERPROFILE%\.t3-mxc`.
 
 After pairing once, sign in to Windows and open T3 Code normally. The **T3 Worker Sandbox** scheduled task starts the protected backend for the signed-in user. T3 reconnects with the saved pairing, even if you open the desktop first. A reboot alone does not require another token. If a credential expires or is revoked, use the pairing shortcut.
@@ -18,7 +20,9 @@ The Windows Start menu contains three optional shortcuts.
 
 Open a fresh local thread in the registered project and choose a model in T3. The dedicated profile has a `userdata/poteto-mxc/protected-only` marker. It begins the main continuity record on a fresh user-created thread after checking the project root and T3 projection. It refuses unmanaged sessions, forks, native resume, unknown models and stale children. The global session hook remains off. Keep one active parent per checkout. Finish or hand off its continuity record before starting another.
 
-In this profile an unlisted assignment gets an isolated worktree with no commit paths, extra executables or evidence. A host grant can add exact paths, programs and evidence for a role and base. Publishing still needs approval for the precise tree. The standalone opt-in preload without the marker still requires explicit grants.
+In this profile an unlisted assignment gets an isolated worktree without extra executables or evidence. A host grant can add programs and evidence for a role and base. The standalone preload without the marker requires a matching assignment entry.
+
+Implementation workers can commit any valid file in their worktree to `refs/heads/workers/<id>/run`. Each request lists the paths to include and the expected tip. The host runs `git fsck --strict` on the proposed tree before it updates the worker branch.
 
 The deployment reuses the desktop's Antigravity instance through a directory junction under `userdata/providers/antigravity`. Sign-in, sign-out and changes to that provider profile affect both environments. Never recursively clean through the junction. Codex and Claude Agent use the existing Windows user's sign-ins. Setup updates the provider plugins and leaves the T3 desktop application intact.
 
@@ -74,7 +78,6 @@ This example enrolls one instance of each driver and lets one parent start an im
 			"parentThread": "<parent T3 thread ID>",
 			"role": "implementation",
 			"base": "<full commit hash>",
-			"allowedPaths": ["src/example.mjs"],
 			"tools": [],
 			"evidence": []
 		}
@@ -89,8 +92,7 @@ Restart T3 after you add an instance or change its driver. The host checks `enab
 | `enabled` | Set to `true` to protect every thread that has an active continuity record. A managed thread on an unenrolled provider is refused. Remote dispatch remains unavailable. |
 | `providers` | Set `verified` to `true` for each enrolled instance. Omit `models` to allow every available noncustom model on that instance. An array of exact model IDs restricts that catalog. An empty array denies all models. |
 | `claudeVerified` | If `providers` is absent, `true` enrolls the default `claudeAgent` instance. Codex and Antigravity have no equivalent. |
-| `assignments` | Entries match `parentThread`, `role`, and pinned `base`. Each lists exact `allowedPaths`, trusted read-only `tools`, and approved `evidence` paths. Grant only isolated public snapshots. |
-| `approvedTrees` | The host records `proposedTree` in the assignment. Git integrity checks and an approval matching `assignmentId` and `tree` must pass before publication. Leave approvals empty when repository checks or signing requirements are unmet. |
+| `assignments` | Entries match `parentThread`, `role`, and pinned `base`. Each lists trusted read-only `tools` and approved `evidence` paths. Grant only isolated public snapshots. |
 | `replacements` | Map a fresh `requestId` and `parentThread` to a stopped `previous` assignment ID. The new lease preserves the checkout and uses fresh scratch space. |
 | `transcripts` | An auditor receives only the `text` snapshot for its `assignmentId`. The host must prepare and redact it. |
 
@@ -330,7 +332,7 @@ The offline tests cannot verify a subscription's current model access or package
 | Provider tools | Each installed CLI completed its turns with the expected tools for each role. The parent wrote its plan. The parent's tracked file and Git HEAD stayed intact. | Verify the installed configuration and provider-side writes outside the generated test environment. Repeat the suites after a CLI update. |
 | Model requests | The subscription tests check instance and model selection, options, CLI arguments, tool validation, and cancellation. All 31 signed-in routes replied with default options. | The live checks do not exhaust option combinations or test model-driven delegation. Repeat after catalog or entitlement changes. |
 | Filesystem | Tests cover nested processes, the Git pointer, hard links, junctions, named streams, open-file replacement, loopback, and private caches. | Validate every approved installation and evidence path. A host-created hard link can defeat path isolation, so protect the checkout from concurrent outside writers. |
-| Git | Tests cover concurrent MXC commits, exact paths, private indexes, and an unchanged parent. They interrupt publication on both sides of the ref update. Cancellation after publication reconciles the index before a dirty handoff. | An unexplained tip or loss of the active host requires operator reconciliation. Repository-specific validation and signatures require separate verification. |
+| Git | Tests cover concurrent MXC commits, explicit file selection, private indexes, and an unchanged parent. They interrupt publication on both sides of the ref update. Cancellation after publication reconciles the index before a dirty handoff. | An unexplained tip or loss of the active host requires operator reconciliation. Repository-specific validation and signatures require separate verification. |
 | Game, Claude only | The enrolled T3 tester and standalone worker both completed restore, build, 71 simulation tests, one scene test, Vulkan frames, save, reload, and quit. A second assignment could not access the save or caches. The later process snapshot found zero Godot processes. | The tests use an offline feed and report a .NET workload verification warning. Repeat on any new GPU or toolchain before granting access. |
 | Audit and handoff | Tests cover a scoped fixture transcript, snapshot digest, dirty worktree recovery, and stale session rejection. | Verify production evidence provenance, transcript redaction, and provider handoff. |
 

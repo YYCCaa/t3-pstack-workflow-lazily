@@ -82,7 +82,7 @@ const api = bridge({
   },
   grants(thread, role, base) {
     const grant = policy().assignments?.find(g => g.parentThread === thread && g.role === role && g.base === base)
-    if (!grant && dedicated) return { allowedPaths: [], evidence: [], tools: [] }
+    if (!grant && dedicated) return { evidence: [], tools: [] }
     if (!grant) throw Error('No host grant for this role and base')
     for (const file of grant.evidence ?? []) verifyFiles(file)
     return grant
@@ -91,9 +91,6 @@ const api = bridge({
     const snapshot = policy().transcripts?.find(entry => entry.assignmentId === id)
     if (!snapshot) throw Error('Unavailable transcript')
     return snapshot.text
-  },
-  check(id, tree) {
-    return !!policy().approvedTrees?.some(r => r.assignmentId === id && r.tree === tree)
   },
 })
 Object.defineProperty(globalThis, 't3WorkerSandbox', { value: Object.freeze(api) })

@@ -11,17 +11,17 @@ import { fixture } from './fixture.mjs'
 function setup(t, options = {}) {
   let service
   t.after(() => service?.close())
-  const { repo, base, home } = fixture(t)
+  const { repo, base, home, git } = fixture(t)
   writeFileSync(join(repo, '.gitignore'), '/.audit/poteto/\n')
   const root = join(home, 'host')
   mkdirSync(root)
   const registry = join(home, 'registry')
   const parent = store(registry, 'main')
   const main = parent.begin({ goal: 'test', cwd: repo })
-  const owner = { parentThread: 'main', parentId: main.id, base, allowedPaths: ['tracked'] }
+  const owner = { parentThread: 'main', parentId: main.id, base }
   const config = { root, registry, authorize: () => true, enabled: () => true, ...options }
   service = host(config)
-  return { service, owner, parent, repo, config }
+  return { service, owner, parent, repo, config, git }
 }
 
 const job = { clientRequestId: 'one', role: 'tester', goal: 'test' }
@@ -218,7 +218,6 @@ test('duplicates share admission, tools stay contained and handoff preserves edi
   assert.equal((await send({ op: 'edit', path: 'tracked', text: 'test' })).exitCode, 0)
   assert.equal((await send({ op: 'patch', path: 'tracked', before: 'test', after: 'dirty' })).exitCode, 0)
   assert.notEqual((await send({ op: 'edit', path: '../tracked', text: 'bad' })).exitCode, 0)
-  await assert.rejects(send({ op: 'commit' }), /unavailable/)
   await assert.rejects(send({ op: 'shell', argv: ['git', 'push', '--force'] }), /parent/)
   assert.equal(readFileSync(join(repo, 'tracked'), 'utf8'), 'original')
   await service.stop(first.assignmentId)
@@ -254,22 +253,18 @@ test('failed containment cannot fall back to a normal session', async t => {
   await assert.rejects(service.dispatch(owner, job), /failed/)
 })
 
-test('concurrent workers publish through MXC and retry without losing unstaged files', async t => {
-  const checked = new Set()
-  const { service, owner, repo } = setup(t, {
-    check(id, tree) { checked.add(id + tree); return true },
-  })
+test('concurrent workers commit new files through MXC and retry without losing unstaged files', async t => {
+  const { service, owner, repo } = setup(t)
   const { execFileSync } = await import('node:child_process')
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
   const results = await Promise.all(['left', 'right'].map(async label => {
     const s = await service.dispatch(owner, { ...job, role: 'implementation', clientRequestId: label })
-    for (const path of ['tracked', 'other'])
+    for (const path of [label, 'other'])
       assert.equal((await s.call({ op: 'edit', path, text: label })).exitCode, 0)
     const input = { op: 'commit', request: { requestId: label, message: 'publish ' + label,
-      expectedTip: owner.base, paths: ['tracked'] } }
+      expectedTip: owner.base, paths: [label] } }
     const result = await s.call(input)
-    assert.ok(checked.has(s.assignmentId + result.treeId))
-    assert.equal(git('show', result.newTip + ':tracked'), label)
+    assert.equal(git('show', result.newTip + ':' + label), label)
     assert.equal(git('rev-parse', result.newTip + '^'), owner.base)
     assert.deepEqual(await s.call(input), result)
     assert.equal(git('-C', s.cwd, 'status', '--porcelain'), '?? other')
@@ -280,11 +275,22 @@ test('concurrent workers publish through MXC and retry without losing unstaged f
   git('fsck', '--full')
 })
 
+test('MXC fsck blocks publication of a disguised .git entry', async t => {
+  const { service, owner, git } = setup(t)
+  const s = await service.dispatch(owner, { ...job, role: 'implementation' })
+  const path = '.g\u200cit'
+  assert.equal((await s.call({ op: 'edit', path, text: 'test' })).exitCode, 0)
+  await assert.rejects(s.call({ op: 'commit', request: { requestId: 'fsck', message: 'test',
+    expectedTip: owner.base, paths: [path] } }), /Required tree check failed/)
+  assert.equal(git('rev-parse', service.read(s.assignmentId).ref), owner.base)
+  assert.equal(git('rev-parse', 'refs/heads/main'), owner.base)
+  assert.equal(git('-C', s.cwd, 'diff', '--cached', '--name-only'), '')
+})
+
 test('cancellation after ref publication reconciles the index before handoff', async t => {
   const published = Promise.withResolvers()
   const release = Promise.withResolvers()
   const { service, owner } = setup(t, {
-    check: () => true,
     onPublished() { published.resolve(); return release.promise },
   })
   const request = { ...job, role: 'implementation' }

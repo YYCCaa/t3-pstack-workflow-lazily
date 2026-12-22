@@ -17,19 +17,19 @@ function validate(a, request, journal) {
   if (a.role !== 'implementation' || !text(a.assignmentId) || !Number.isSafeInteger(a.generation)
     || a.generation < 1 || !text(a.workerId) || !/^[a-zA-Z0-9_-]+$/.test(a.workerId)
     || !component(a.workerId) || a.ref !== 'refs/heads/workers/' + a.workerId + '/run'
-    || ![a.cwd, a.gitDir, a.commonDir, a.commitScratch, journal].every(isAbsolute)
-    || !Array.isArray(a.allowedPaths)) throw new Error('Invalid implementation assignment')
+    || ![a.cwd, a.gitDir, a.commonDir, a.commitScratch, journal].every(isAbsolute)) {
+    throw new Error('Invalid implementation assignment')
+  }
 
   if (!request || Object.keys(request).sort().join() !== 'expectedTip,message,paths,requestId'
     || !text(request.requestId) || !text(request.message) || !isOid(request.expectedTip)
     || !Array.isArray(request.paths) || !request.paths.length) {
     throw new Error('Invalid commit request')
   }
-  const allowed = new Set(a.allowedPaths)
   const seen = new Set()
   for (const path of request.paths) {
-    if (!text(path) || !path.split('/').every(component) || !allowed.has(path)
-      || seen.has(path.toLowerCase())) throw new Error('Invalid or unauthorized commit path')
+    if (!text(path) || !path.split('/').every(component)
+      || seen.has(path.toLowerCase())) throw new Error('Invalid commit path')
     seen.add(path.toLowerCase())
   }
 }

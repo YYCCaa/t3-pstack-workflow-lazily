@@ -81,7 +81,7 @@ export function bridge(config) {
     const session = await service.dispatch({
       parentThread, parentId: parent.id, assignmentId, childThread, base,
       parentSessionId: sessions.get(parentThread)?.providerSessionId,
-      allowedPaths: grants.allowedPaths, tools: grants.tools, evidence: grants.evidence,
+      tools: grants.tools, evidence: grants.evidence,
       canDelegate: grants.canDelegate, instanceId, model, driver, isolation,
     }, { clientRequestId: requestId, role: roles.get(role), goal, previous })
     if (!sessions.has(childThread)) sessions.set(childThread, { instanceId, model, driver, factory, session })

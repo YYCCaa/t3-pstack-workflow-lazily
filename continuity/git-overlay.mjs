@@ -14,19 +14,12 @@ export function prepareGit(dir) {
     'Expected the original pstack 3.1.2 worktree audit',
   )
   const updated = source
-    .replace('ignored files outside build\n# and cache directories', 'all ignored files')
-    .replace(/^disposable=[\s\S]*?\n\n/m, '')
     .replace(
       /\t# Squash-merged.*\n\t# real signal;.*/,
       '\t# Only ancestry proves this exact head merged.',
     )
-    .replace(
-      '--untracked-files=normal --ignored=matching',
-      '--untracked-files=all --ignored --ignore-submodules=none',
-    )
-    .replace(/grep '\^!! ' \| grep -cvE .*/, "grep -c '^!! ')")
     .replace(' || [ "$pr" != "-" ]', '')
-  assert.doesNotMatch(updated, /disposable|\[ "\$pr" != "-" \]|real signal/)
+  assert.doesNotMatch(updated, /\[ "\$pr" != "-" \]|real signal/)
   assert.match(updated, /elif \[ "\$merged" = YES \]; then bucket=safe/)
   writeFileSync(file, updated)
 }

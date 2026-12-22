@@ -64,11 +64,10 @@ export function assertCleanWorktree(repo, absoluteTarget) {
       '--porcelain',
       '-z',
       '--untracked-files=all',
-      '--ignored',
       '--ignore-submodules=none',
     ])
   ) {
-    throw Error('Worktree has changes, untracked files or ignored files')
+    throw Error('Worktree has changes or untracked files')
   }
   const head = git(target, ['rev-parse', '--verify', 'HEAD'])
   const base = cleanupBase(repo)

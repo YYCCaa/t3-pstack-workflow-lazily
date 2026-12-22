@@ -71,16 +71,8 @@ export function preparePlaybooks(dir) {
   ])
   edit('playbooks/worktree-cleanup.md', [
     [
-      /ignored paths outside the build and cache directories the audit names/,
-      'ignored files including build and cache directories',
-    ],
-    [
-      /--untracked-files=normal --ignored=matching/,
-      '--untracked-files=all --ignored --ignore-submodules=none',
-    ],
-    [
       /a plain `git worktree remove <path>`/,
-      'the continuity plugin check `node "<plugin root>/hooks/git-checks.mjs" clean REPO ABSOLUTE_TARGET` first. Stop on any error or remaining file. Only then run `git worktree remove "ABSOLUTE_TARGET"` from the main checkout',
+      'the continuity plugin check `node "<plugin root>/hooks/git-checks.mjs" clean REPO ABSOLUTE_TARGET` first. Stop on any error. Only then run `git worktree remove "ABSOLUTE_TARGET"` from the main checkout',
     ],
   ])
 }

@@ -66,11 +66,12 @@ test('only clean, merged linked worktrees of the requested repo pass', (t) => {
   git('worktree', 'unlock', wt)
   git('config', 'status.showUntrackedFiles', 'no')
   mkdirSync(join(wt, 'dist'))
-  for (const file of ['dist/only-copy', '.env', 'notes']) {
-    writeFileSync(join(wt, file), 'unique')
-    assert.throws(clean, /changes/)
-    rmSync(join(wt, file))
-  }
+  writeFileSync(join(wt, 'dist/only-copy'), 'ignored')
+  writeFileSync(join(wt, '.env'), 'ignored')
+  clean()
+  writeFileSync(join(wt, 'notes'), 'untracked')
+  assert.throws(clean, /changes/)
+  for (const file of ['notes', 'dist/only-copy', '.env']) rmSync(join(wt, file))
   writeFileSync(join(wt, '.gitignore'), 'edited')
   assert.throws(clean, /changes/)
   git('-C', wt, 'add', '.gitignore')
@@ -151,7 +152,7 @@ test('verification binds both full commit IDs even when the trees match', (t) =>
   }
 })
 
-test('the pinned audit counts ignored files inside dist and holds closed unmerged PRs', (t) => {
+test('the pinned audit excludes build output and holds closed unmerged PRs', (t) => {
   const { root, wt, run, git } = fixture(t)
   const plugin =
     process.env.PSTACK_FIXTURE_PLUGIN ??
@@ -187,6 +188,6 @@ test('the pinned audit counts ignored files inside dist and holds closed unmerge
   mkdirSync(join(wt, 'dist'))
   for (const file of ['dist/a', 'dist/b', '.env']) writeFileSync(join(wt, file), 'unique')
   const dirty = audit()
-  assert.equal(dirty[3], 'ignored:3')
+  assert.equal(dirty[3], 'ignored:1')
   assert.equal(dirty[7], 'hold-ignored')
 })

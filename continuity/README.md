@@ -160,7 +160,7 @@ A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the p
 
 ### Git and PR checks
 
-- Cleanup inventories ignored files in every directory. The guard checks the linked checkout, active records, local merge ancestry and reflog before `git worktree remove "ABSOLUTE_TARGET"`. Refresh the intended base first. Check T3 for pinned chats separately.
+- The clean check skips ignored files. It checks the linked checkout, tracked changes, untracked files, local merge ancestry and reflog. The hook also checks for active tasks before `git worktree remove "ABSOLUTE_TARGET"`. Refresh the intended base first. Check T3 for pinned chats separately.
 - For a force push, use `git push --force-with-lease=refs/heads/BRANCH:LAST_OWNED_SHA origin HEAD:refs/heads/BRANCH`. The expected SHA must come from the last confirmed push or takeover.
 - Before merging, get an independent verdict for the exact repository, PR, head, base and destination branch. The verifier names both commits. Any change requires a fresh verdict. Follow Shipping and keep required checks enabled on the forge.
 - The GitHub watcher uses Bun and authenticated GitHub CLI. Pass `--expected-base TRUNK` with `--queued-stack`. A queue can complete only when each PR reports a merge commit and timestamp on that branch. A missing CLI, unsupported forge or unavailable check is a reason to stop.

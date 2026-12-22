@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Worktree prune audit, read-only unless --fetch is given. Classifies every git
-# worktree by size, merge state, uncommitted work, all ignored files, commits only its HEAD or HEAD reflog reaches,
+# worktree by size, merge state, uncommitted work, ignored files outside build
+# and cache directories, commits only its HEAD or HEAD reflog reaches,
 # remote/PR state, and the most recent chat that operated in it. Emits a table
 # sorted by size with a suggested bucket. Never deletes anything; deletion stays
 # a human-gated step in the playbook.
@@ -65,6 +66,10 @@ done < <(git remote)
 git rev-parse --verify --quiet "$base_ref^{commit}" >/dev/null 2>&1 \
 	|| { echo "error: base ref not found: $base; --fetch fetches an origin/* base" >&2; exit 1; }
 
+disposable='(\.build|\.cache|\.dart_tool|\.DS_Store|\.gradle|\.lake|\.lycheecache|\.mypy_cache|\.next|\.nuxt'
+disposable+='|\.parcel-cache|\.pytest_cache|\.ruff_cache|\.svelte-kit|\.tox|\.turbo|\.venv|__pycache__|build'
+disposable+='|coverage|DerivedData|dist|node_modules|target|venv)'
+
 # Branch reflogs live in the shared logs and outlive a worktree, so a rebased
 # branch's old tip is not lost with it.
 branch_logged=$(git rev-list --walk-reflogs --branches 2>/dev/null | awk '!seen[$0]++ { print "^" $0 }')
@@ -115,10 +120,10 @@ git worktree list --porcelain | awk '/^worktree /{print substr($0, 10)}' | while
 	# --untracked-files beats a status.showUntrackedFiles=no config, which would
 	# hide scratch and make --ignored fail.
 	dirty=""
-	if porcelain=$(git -C "$wt" status --porcelain --untracked-files=all --ignored --ignore-submodules=none 2>/dev/null); then
+	if porcelain=$(git -C "$wt" status --porcelain --untracked-files=normal --ignored=matching 2>/dev/null); then
 		wip=$(printf '%s\n' "$porcelain" | grep -cvE '^(\?\?|!!) |^$')
 		scratch=$(printf '%s\n' "$porcelain" | grep -c '^?? ')
-		ignored=$(printf '%s\n' "$porcelain" | grep -c '^!! ')
+		ignored=$(printf '%s\n' "$porcelain" | grep '^!! ' | grep -cvE "^!! \"?(.*/)?$disposable/?\"?\$")
 		[ "$wip" -gt 0 ] && dirty="wip:$wip"
 		[ "$scratch" -gt 0 ] && dirty="${dirty:+$dirty,}scratch:$scratch"
 		[ "$ignored" -gt 0 ] && dirty="${dirty:+$dirty,}ignored:$ignored"

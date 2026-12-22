@@ -65,6 +65,7 @@ test('only T3 server aliases can enter the merge gate', t => {
   for (const alias of ['t3-code-direct', 't3_code_direct', 't3-code', 't3_code', 't3code']) {
     assert.throws(() => check(alias + '.pull_request_merge'), /receipt/)
     assert.throws(() => check('mcp__' + alias + '__pull_request_merge'), /receipt/)
+    assert.throws(() => check('mcp_' + alias + '_pull_request_merge'), /receipt/)
   }
   for (const alias of ['t3_code-direct', 't3-code_direct', 'evil'])
     assert.throws(() => check(alias + '.pull_request_merge'), /Poteto main/)
@@ -85,26 +86,38 @@ test('deferred T3 calls enforce the direct tool rules', t => {
     assert.throws(() => invoke(name, {}), /Poteto main/)
 })
 
+test('Antigravity summaries on deferred calls and merge arguments are metadata', t => {
+  const { s, cwd } = fixture(t)
+  const call = toolSummary => guard(s, { cwd, toolCall: {
+    name: 'call_mcp_tool', args: { ServerName: 't3-code', ToolName: 'tool_call', toolSummary,
+      Arguments: { name: ' pull_request_merge ', toolSummary, arguments: { ...merge, toolSummary } } },
+  } })
+  assert.throws(() => call('merge'), /receipt/)
+  assert.throws(() => call(1))
+})
+
 test('Antigravity checks the workspace when the hook runs in the plugin directory', t => {
   const { cwd, home } = fixture(t)
-  const check = workspacePaths => JSON.parse(execFileSync(process.execPath, [
+  const check = (workspacePaths, cwd) => JSON.parse(execFileSync(process.execPath, [
     join(import.meta.dirname, 'pretool.mjs'), 'antigravity',
   ], {
     cwd: import.meta.dirname, windowsHide: true,
     env: { ...process.env, HOME: home, USERPROFILE: home, T3CODE_HOME: home, T3CODE_THREAD_ID: 'parent' },
-    input: JSON.stringify({ workspacePaths, toolCall: { name: 'call_mcp_tool', args: {
+    input: JSON.stringify({ cwd, workspacePaths, toolCall: { name: 'call_mcp_tool', args: {
       ServerName: 't3-code', ToolName: 'pull_request_merge', Arguments: merge,
     } } }),
   })).reason
   assert.match(check([cwd]), /receipt/)
+  assert.match(check([cwd, home], cwd), /receipt/)
+  assert.match(check([cwd], home), /project root/)
   for (const paths of [undefined, [], [home], [cwd, home]]) assert.match(check(paths), /project root/)
 })
 
 test('Antigravity bounded commands accept timeout metadata and refuse daemons', t => {
   const { s, cwd } = fixture(t)
   const CommandLine = 'node "' + join(import.meta.dirname, 'continuity.mjs') + '" status'
-  const run = IsDaemon => guard(s, { toolCall: { name: 'run_command',
-    args: { CommandLine, Cwd: cwd, IsDaemon, NotificationTimeoutSeconds: 12 } } })
+  const run = IsDaemon => guard(s, { cwd, workspacePaths: [cwd], toolCall: { name: 'run_command',
+    args: { CommandLine, IsDaemon, NotificationTimeoutSeconds: 12 } } })
   run(false)
   assert.throws(() => run(true), /Poteto main/)
 })
@@ -144,7 +157,7 @@ test('the operation gate scopes approval to one command for five minutes', (t) =
   )
 })
 
-test('worker lease fences the parent and expires on parent interruption', (t) => {
+function writer(t) {
   const { s, cwd, dir, main } = fixture(t)
   const child = store(dir, 'child')
   child.begin({
@@ -155,10 +168,34 @@ test('worker lease fences the parent and expires on parent interruption', (t) =>
     goal: 'g',
     cwd,
   })
-  const edit = { tool_name: 'Edit', tool_input: { file_path: 'x' }, cwd }
-  assert.throws(() => guard(s, edit), /Poteto main/)
   const assigned = { parent: 'parent', task: main, brief: { id: main.id, role: 'feature' }, worktreePath: null }
   const check = (input) => guard(child, input, undefined, { assigned })
+  return { s, cwd, dir, main, child, check }
+}
+
+test('workers cannot start threads, delegate or merge through deferred T3 calls', t => {
+  const { check } = writer(t)
+  const invoke = args => check({ tool_name: 'mcp__t3-code__tool_call', tool_input: args })
+  for (const name of ['pull_request_merge', 'delegate_task', 't3_thread_launch'])
+    assert.throws(() => invoke({ name: ' ' + name + ' ', arguments: {} }), /guarded|delegation/)
+  for (const args of [{}, { name: 'tool_call' }, { name: 'call_mcp_tool' }, { name: '  ' },
+    { name: 'pull_request_read', arguments: [] }, { name: 'pull_request_read', extra: true }])
+    assert.throws(() => invoke(args))
+})
+
+test('Antigravity workers can create a PR through T3', t => {
+  const { check } = writer(t)
+  const call = (ToolName, Arguments) => check({ toolCall: { name: 'call_mcp_tool',
+    args: { ServerName: 't3-code', ToolName, Arguments } } })
+  call('pull_request_create', {})
+  call('tool_call', { name: 'pull_request_create', arguments: {}, toolSummary: 'create' })
+  assert.throws(() => call('tool_call', { name: 'pull_request_merge', arguments: merge }), /guarded/)
+})
+
+test('worker lease fences the parent and expires on parent interruption', (t) => {
+  const { s, cwd, dir, main, child, check } = writer(t)
+  const edit = { tool_name: 'Edit', tool_input: { file_path: 'x' }, cwd }
+  assert.throws(() => guard(s, edit), /Poteto main/)
   check(edit)
   assert.throws(() => check(shell('git status', dir)), /outside/)
   assert.throws(() => check({ ...edit, tool_input: { file_path: join(dir, 'x') } }), /outside/)
@@ -321,6 +358,7 @@ test('only a clean separate verifier can attest the exact repository, PR, base a
   assert.equal(s.read().gate.pending.key, key)
   approve(s, 'approve pstack ' + s.read().gate.pending.code)
   input.tool_input.repository = 'Fixture/REPO'
+  input.tool_input.toolSummary = 'retry merge'
   input.tool_name = 'mcp__t3_code_direct__pull_request_merge'
   run()
   writeFileSync(join(work, 'dirty'), 'x')

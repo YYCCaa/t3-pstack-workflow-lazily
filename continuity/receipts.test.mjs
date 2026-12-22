@@ -19,7 +19,16 @@ async function setup(t) {
   git('remote', 'add', 'origin', 'https://github.com/fixture/repo.git')
   const base = git('rev-parse', 'HEAD').toString().trim()
   for (const file of [suite, 'other.mjs'])
-    writeFileSync(join(repo, file), "import test from 'node:test'; test('suite', () => { if (process.env.FAIL_RUN) throw Error('failed') })")
+    writeFileSync(join(repo, file), `
+      import test from 'node:test'
+      import { execFileSync } from 'node:child_process'
+      import { writeFileSync } from 'node:fs'
+      test('suite', () => {
+        if (process.env.FAIL_RUN) throw Error('failed')
+        if (process.env.DRIFT === 'dirty') writeFileSync('untracked', 'x')
+        if (process.env.DRIFT === 'head') execFileSync('git', ['switch', '--detach', 'HEAD^'])
+      })
+    `)
   git('add', suite, 'other.mjs')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'tests')
   const head = git('rev-parse', 'HEAD').toString().trim()
@@ -41,14 +50,35 @@ async function setup(t) {
     })
     const attest = (pr = '3', slug = 'fixture/repo') =>
       worker.run('attest', active.id, slug, pr, 'main', head, base, 'PASS')
-    return { verify, attest }
+    return { verify, attest, worker }
   }
   const first = await verifier('first')
   await require()
   await first.verify(suite)
   await first.attest()
-  return { ...first, verifier, gate, require, env, pending }
+  return { ...first, verifier, gate, require, env, pending, base, main, id }
 }
+
+for (const drift of ['head', 'dirty']) {
+  test('a passing suite stays unfinished after ' + drift + ' worktree drift', async t => {
+    const { verify, gate, env } = await setup(t)
+    env.DRIFT = drift
+    const { stderr } = await verify(suite)
+    assert.equal(gate().targets[key].runs[suite].exitCode, null)
+    assert.match(stderr, /unfinished/i)
+  })
+}
+
+test('finished and interrupted runs pin only their verifier across targets', async t => {
+  const { worker, verify, verifier, main, id, base, env } = await setup(t)
+  await main.run('require', id, 'fixture/repo', '4', 'main', base, base, suite)
+  const command = 'git switch --detach ' + base
+  assert.equal(await (await verifier('second')).worker.check(command), null)
+  assert.match(await worker.check(command), /new verifier/)
+  env.INTERRUPT_RUN = '1'
+  await assert.rejects(verify(suite), /interrupted/)
+  assert.match(await worker.check(command), /new verifier/)
+})
 
 test('a completed failing rerun under different Windows casing replaces a pass', async t => {
   const { verify, attest, env, require } = await setup(t)

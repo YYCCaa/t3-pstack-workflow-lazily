@@ -35,6 +35,9 @@ for (const provider of providers) {
       assert.ok(await check(command, repo))
       for (const cmd of ['git switch inspection', 'git switch --detach ' + base, command + ' --force', command + ' && git status'])
         assert.ok(await check(cmd))
+      git('config', 'core.hooksPath', '.hooks')
+      assert.match(await check(command), /hooksPath/)
+      git('config', '--unset', 'core.hooksPath')
       writeFileSync(join(tree, 'dirty'), 'dirty')
       assert.ok(await check(command))
     })
@@ -140,6 +143,7 @@ for (const provider of providers) {
     const main = agent(provider, 'parent', repo)
     assert.equal(await main.edit(), null)
     assert.match(await main.call('mcp__t3_code_direct__delegate_task', { role: 'test' }), /worktree/)
+    assert.match(await main.call('mcp__t3-code__tool_call', { name: ' delegate_task ', arguments: {} }), /worktree/)
     assert.equal(await main.dispatch(), null)
     for (const role of ['implementation', 'test', 'review']) {
       const cwd = join(tree, role)

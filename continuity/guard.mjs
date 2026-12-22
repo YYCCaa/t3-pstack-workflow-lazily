@@ -366,7 +366,7 @@ function workerGuide(path) {
 }
 
 const shellOptions = new Set([
-  'command', 'CommandLine', 'cmd', 'workdir', 'cwd', 'timeout', 'description',
+  'command', 'CommandLine', 'cmd', 'workdir', 'cwd', 'Cwd', 'timeout', 'description',
   'yield_time_ms', 'max_output_tokens', 'login', 'tty', 'sandbox_permissions', 'justification',
   'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
   'NotificationTimeoutSeconds', 'IsDaemon',
@@ -465,10 +465,14 @@ const mainTools = new Set([
 
 const servers = ['t3-code-direct', 't3_code_direct', 't3-code', 't3_code', 't3code']
 
-function normalize(input) {
+function normalize(input, delegationOnly = false) {
   let tool = input.tool_name ?? input.toolCall?.name
   let args = input.tool_input ?? input.toolCall?.args ?? {}
-  if (typeof tool !== 'string' || !tool || (input.toolCall && ('tool_name' in input || 'tool_input' in input)))
+  if (typeof tool !== 'string' || !tool) {
+    if (delegationOnly) return
+    throw Error('Missing or ambiguous tool identity')
+  }
+  if (!delegationOnly && input.toolCall && ('tool_name' in input || 'tool_input' in input))
     throw Error('Missing or ambiguous tool identity')
   let host
   const invalid = () => { throw Error('Malformed or nested MCP call') }
@@ -480,27 +484,35 @@ function normalize(input) {
     }
     return value
   }
-  if (tool === 'call_mcp_tool') {
-    if (typeof args.ServerName !== 'string' || typeof args.ToolName !== 'string') invalid()
-    host = args.ServerName.trim()
-    if (!host || Object.keys(argumentsOf(args)).some(key => !['ServerName', 'ToolName', 'Arguments'].includes(key)))
+  tool = tool.trim()
+  if (/^call_mcp_tool$/i.test(tool)) {
+    host = typeof args.ServerName === 'string' && args.ServerName.trim().toLowerCase()
+    if (delegationOnly && !servers.includes(host)) return
+    if (!host || typeof args.ToolName !== 'string') invalid()
+    if (servers.includes(host) &&
+        Object.keys(argumentsOf(args)).some(key => !['ServerName', 'ToolName', 'Arguments'].includes(key)))
       invalid()
     tool = args.ToolName.trim()
-    args = typeof args.Arguments === 'string' ? JSON.parse(args.Arguments) : args.Arguments
+    const { Arguments = servers.includes(host) ? undefined : {} } = args
+    args = typeof Arguments === 'string' ? JSON.parse(Arguments) : Arguments
   } else {
-    const match = /^(?:mcp__([\w-]+?)__|([\w-]+)\.)(\w+)$/.exec(tool)
+    const match = /^(?:mcp__([\w-]+?)__|([\w-]+)\.)(.+)$/i.exec(tool)
     if (match) {
-      host = match[1] ?? match[2]
-      tool = match[3]
+      host = (match[1] ?? match[2]).toLowerCase()
+      tool = match[3].trim()
     } else {
-      host = servers.find(server => tool.startsWith('mcp_' + server + '_'))
-      if (host) tool = tool.slice(('mcp_' + host + '_').length)
+      host = servers.find(server => tool.toLowerCase().startsWith('mcp_' + server + '_'))
+      if (host) tool = tool.slice(('mcp_' + host + '_').length).trim()
     }
   }
+  if (!servers.includes(host)) {
+    if (delegationOnly && (host || !/^delegate_task$/i.test(tool))) return
+    if (host) return { host, tool, args }
+  }
   args = argumentsOf(args)
-  if (tool === 'tool_call') {
+  if (host && /^tool_call$/i.test(tool)) {
     const { name, arguments: inner = {}, ...extra } = args
-    if (!servers.includes(host) || typeof name !== 'string' || Object.keys(extra).length) invalid()
+    if (typeof name !== 'string' || Object.keys(extra).length) invalid()
     tool = name.trim()
     if (tool === 'tool_search') invalid()
     args = argumentsOf(inner)
@@ -510,14 +522,21 @@ function normalize(input) {
 }
 
 export function delegationInput(input) {
-  const { host, tool, args } = normalize(input)
-  if ((!host || servers.includes(host)) && /^delegate_task$/i.test(tool)) return args
+  if (input.toolCall && ('tool_name' in input || 'tool_input' in input)) {
+    const { toolCall, ...direct } = input
+    if (delegationInput(direct) || delegationInput({ toolCall })) throw Error('Ambiguous delegation')
+    return
+  }
+  const call = normalize(input, true)
+  if (call && /^delegate_task$/i.test(call.tool)) return call.args
 }
 
-function atRoot(input, root, workdir) {
-  const path = workdir ?? input.cwd ??
-    (Array.isArray(input.workspacePaths) && input.workspacePaths.length === 1 && input.workspacePaths[0])
-  return typeof path === 'string' && isAbsolute(path) && sameCheckout(realpathSync.native(path), root)
+function atRoot(input, root, args = {}) {
+  const paths = [input.cwd, args.workdir, args.Cwd, args.cwd].filter(path => path !== undefined)
+  if (!paths.length && Array.isArray(input.workspacePaths) && input.workspacePaths.length === 1)
+    paths.push(input.workspacePaths[0])
+  return paths.length > 0 && paths.every(path =>
+    typeof path === 'string' && isAbsolute(path) && sameCheckout(realpathSync.native(path), root))
 }
 
 function mainCoordination(s, task, input, { host, tool, args }, inspect) {
@@ -619,8 +638,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     const targets = Object.values(assigned.task.gate?.targets ?? {})
     if (targets.some(target => Object.values(target.runs ?? {}).some(run => run.verifier === task.id)))
       throw Error('Recorded runs pin this verifier to its commit. Request a new verifier for another head.')
-    const workdir = tool === 'exec_command' || tool === 'shell_command' ? args.workdir : undefined
-    if (!atRoot(input, desktopRoot, workdir) || !targets.some(target => target.head === head))
+    if (!atRoot(input, desktopRoot, args) || !targets.some(target => target.head === head))
       throw Error('Switch only to a required head from the assigned worktree root')
     if (/^core\.hookspath$/im.test(git(desktopRoot, ['config', '--list', '--name-only'])))
       throw Error('Cannot switch with core.hooksPath configured')
@@ -635,7 +653,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the installed Windows Worker Sandbox via the same CLI with verify git diff, verify node --test or artifact report.txt "result".`)
   if (task.kind === 'worker' && !task.readOnly && !s.canWrite(task))
     throw Error('Stale checkout generation. Return to the parent')
-  if (/^(?:Agent|Task|spawn_agent|delegate_task|t3_thread_launch|create_threads)$/i.test(tool))
+  if (/^(?:Agent|Task|spawn_agent|delegate_task|t3_thread_launch|create_threads|schedule_task|run_scheduled_task_now)$/i.test(tool))
     throw Error('Return delegation to the Poteto parent')
   const write = !inspection && !verb && !coordination.test(tool)
   const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())

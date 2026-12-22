@@ -7,11 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
 import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
-import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
+import { assertCleanWorktree, assertLease } from './git-checks.mjs'
 
 const duration = 5 * 60_000
-const repoName = /^[\w.-]+\/[\w.-]+$/
-const oid = /^[a-f0-9]{40}$/
 const git = (cwd, ...args) =>
   execFileSync('git', args, {
     cwd,
@@ -20,96 +18,6 @@ const git = (cwd, ...args) =>
     timeout: 3000,
     stdio: ['ignore', 'pipe', 'ignore'],
   }).trim()
-
-export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict]) {
-  const worker = s.read()
-  if (
-    worker?.id !== id ||
-    worker.kind !== 'worker' ||
-    worker.role !== 'verifier' ||
-    !s.live(worker) ||
-    worker.reason === 'handoff'
-  )
-    throw Error('Active verifier required')
-  if (
-    !repoName.test(repo) ||
-    !/^[1-9]\d*$/.test(pr) ||
-    !baseName ||
-    !oid.test(head) ||
-    !oid.test(base) ||
-    !['PASS', 'PASS+NOTES', 'FAIL'].includes(verdict)
-  )
-    throw Error('Invalid verdict')
-  const url = git(worker.cwd, 'remote', 'get-url', 'origin')
-  const slug = url.match(
-    /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i,
-  )?.[1]
-  if (slug?.toLowerCase() !== repo.toLowerCase())
-    throw Error('Verifier origin differs from PR repository')
-  if (git(worker.cwd, 'rev-parse', 'HEAD') !== head || git(worker.cwd, 'status', '--porcelain', '-uall'))
-    throw Error('Verify the exact clean PR head')
-  git(worker.cwd, 'merge-base', '--is-ancestor', base, head)
-  const key = repo + '#' + pr
-  parent.updateGate(worker.parentId, (gate, owner) => {
-    if (
-      owner.kind !== 'main' ||
-      !s.live(worker) ||
-      s.read()?.id !== id ||
-      sameCheckout(worker.cwd, owner.cwd)
-    )
-      throw Error('Separate verifier checkout required')
-    const receipt = { head, base, baseName, verdict, verifier: id }
-    return { ...gate, receipts: { ...gate.receipts, [key]: receipt } }
-  })
-  return { recorded: key, verdict, head, base }
-}
-
-function inspectPR(repo, pr) {
-  return JSON.parse(
-    execFileSync(
-      'gh',
-      [
-        'pr',
-        'view',
-        pr,
-        '--repo',
-        repo,
-        '--json',
-        'state,isDraft,headRefOid,baseRefOid,baseRefName,mergeStateStatus,reviewDecision',
-      ],
-      {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 6000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      },
-    ),
-  )
-}
-
-function verifyMerge(command, task, inspect) {
-  const match =
-    /^gh pr merge ([1-9]\d*) --repo ([\w.-]+\/[\w.-]+) --squash --match-head-commit ([a-f0-9]{40})$/.exec(
-      command,
-    )
-  if (!match)
-    throw Error('Use a single gh pr merge N --repo OWNER/REPO --squash --match-head-commit SHA')
-  const [, pr, repo, sha] = match
-  const receipt = task.gate?.receipts?.[repo + '#' + pr]
-  if (!receipt || !['PASS', 'PASS+NOTES'].includes(receipt.verdict) || receipt.head !== sha)
-    throw Error('Missing passing verifier receipt for this head')
-  const current = inspect(repo, pr)
-  if (
-    current.state !== 'OPEN' ||
-    current.isDraft !== false ||
-    current.mergeStateStatus !== 'CLEAN' ||
-    ['CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(current.reviewDecision) ||
-    current.baseRefName !== receipt.baseName
-  )
-    throw Error('PR destination or readiness changed')
-  assertVerified(task.cwd, receipt.head, receipt.base, current.headRefOid, current.baseRefOid)
-  return receipt
-}
 
 export function approve(s, prompt) {
   const code = /^approve pstack ([a-f0-9-]{36})$/i.exec(prompt?.trim?.() ?? '')?.[1]
@@ -126,13 +34,11 @@ export function approve(s, prompt) {
   return accepted
 }
 
-function request(s, task, scope, receipt) {
+function request(s, task, scope) {
   const digest = createHash('sha256').update(JSON.stringify(scope)).digest('hex')
   let denied
   s.updateGate(task.id, (gate, current) => {
     if (!s.canWrite(current)) throw Error('Checkout unavailable')
-    if (receipt && JSON.stringify(gate.receipts) !== JSON.stringify(task.gate.receipts))
-      throw Error('Verification changed')
     const p = gate.pending
     if (p?.digest === digest && p.until > Date.now() && p.approved) {
       const { pending, ...rest } = gate
@@ -274,7 +180,6 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if (verb === 'status' && !values.length) return verb
   if (!task || values[0] !== task.id) return
   if (verb === 'finish' && values.length === 1) return verb
-  if (verb === 'attest' && task.role === 'verifier' && values.length === 7) return verb
   if (verb === 'ack' && task.kind === 'main' && values.length === 3) return verb
   if (['save', 'park', 'handoff'].includes(verb) && values.length >= 3 && values.length <= 5) return verb
 }
@@ -306,7 +211,7 @@ export function checkDelegation(delegation) {
     throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
 }
 
-export function guard(s, input, inspect = inspectPR, { assigned = null, nested: isNested = false } = {}) {
+export function guard(s, input, { assigned = null, nested: isNested = false } = {}) {
   const task = s.read()
   if (task?.sandbox) throw Error('Sandbox admission pending')
   if (assigned?.takeover && task?.kind !== 'main') return
@@ -354,7 +259,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     throw Error('Worker revoked or awaiting acknowledgement')
   }
   const verifier = task.kind === 'worker' && verificationRole(task.role)
-  const inspection = readTool.test(tool) || replyTool.test(tool) || verb === 'attest' ||
+  const inspection = readTool.test(tool) || replyTool.test(tool) ||
     (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
   if ((task.readOnly || verifier) && !inspection)
     throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the installed Windows Worker Sandbox via the same CLI with verify git diff, verify node --test or artifact report.txt "result".`)
@@ -376,7 +281,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
       if (write) s.assertFree(path)
     }
   if (write) s.claim(task.id)
-  protect(s, task, { tool, args, shell, cmd, cwd }, inspect)
+  protect(s, task, { tool, args, shell, cmd, cwd })
   if (!isNested) s.admit(task.id, { write })
 }
 
@@ -385,9 +290,9 @@ export function protectSandboxCommand(command) {
       /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 
-function protect(s, task, { tool, args, shell, cmd, cwd: from }, inspect) {
-  if (/(?:^|_)(?:merge_pull_request|pull_request_merge|force_push|worktree_remove)(?:_|$)/i.test(tool))
-    throw Error('Use the guarded Git or merge command')
+function protect(s, task, { tool, args, shell, cmd, cwd: from }) {
+  if (/(?:^|_)(?:force_push|worktree_remove)(?:_|$)/i.test(tool))
+    throw Error('Use the guarded Git command')
   const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)
   const force = push && /--(?:force|mirror|delete|prune)|(?:^|\s)-[a-z]*[fd]|\s["']?[+:]/i.test(cmd)
   if (push) assertLease(cmd)
@@ -411,17 +316,15 @@ function protect(s, task, { tool, args, shell, cmd, cwd: from }, inspect) {
     assertCleanWorktree(task.cwd, target)
   }
   if (/\bworktree\s+prune\b/i.test(cmd)) throw Error('Bulk worktree pruning is disabled')
-  const merge = /\b(?:gh|origin)(?:\.exe)?\b[^\n;|&]*\bpr\s+merge\b/i.test(cmd)
   const patchDelete =
     tool === 'apply_patch' && /^\*\*\* Delete File:/m.test(args.command ?? args.patch ?? '')
-  if (!force && !cleanup && !merge && !patchDelete && !destructive.test(cmd) && !changedTool.test(tool))
+  if (!force && !cleanup && !patchDelete && !destructive.test(cmd) && !changedTool.test(tool))
     return
   if (task.kind !== 'main') throw Error('Refer this operation to the parent for approval')
   const cwd = realpathSync.native(from)
   if (!sameCheckout(cwd, task.cwd)) throw Error('Run this operation from the assigned checkout')
-  const receipt = merge ? verifyMerge(cmd, task, inspect) : undefined
   const pushTarget = force
     ? [git(cwd, 'remote', 'get-url', '--push', 'origin'), git(cwd, 'rev-parse', 'HEAD')]
     : null
-  request(s, task, [task.id, cwd, tool, shell ? cmd : args, receipt, pushTarget], receipt)
+  request(s, task, [task.id, cwd, tool, shell ? cmd : args, pushTarget])
 }

@@ -121,7 +121,7 @@ for (const role of ['implementation', 'tester', 'auditor']) {
     }
     for (const options of [{}, { assigned }, { assigned, nested: true }])
       for (const tool_name of ['Read', 'Edit', 'Bash'])
-        assert.throws(() => guard(child, { tool_name, cwd: worker.cwd }, undefined, options), /pending/)
+        assert.throws(() => guard(child, { tool_name, cwd: worker.cwd }, options), /pending/)
     assert.deepEqual(child.read(), saved)
   })
 }

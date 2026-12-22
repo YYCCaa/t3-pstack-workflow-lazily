@@ -63,8 +63,9 @@ function checkMainWorkflow(dir) {
   assert.match(book('babysit'), /Never rebase, retarget, or force-push/)
   assert.match(
     book('shipping'),
-    /controlled host operation.*--match-head-commit.*--force-with-lease/,
+    /destination is trunk.*--match-head-commit.*--force-with-lease/,
   )
+  assert.match(book('shipping'), /Any change invalidates it.*both commits/)
   assert.match(book('worktree-cleanup'), /clean REPO ABSOLUTE_TARGET.*operator approval/)
 }
 

@@ -34,11 +34,11 @@ export function preparePlaybooks(dir) {
   edit('playbooks/shipping.md', [
     [
       /^3\. \*\*Re-check.*$/m,
-      '3. Require a fresh verdict for the exact repository, PR, head, base commit and destination branch. Any change invalidates it. Register a verifier in a separate clean checkout with role `verifier`. After testing, the verifier runs the continuity CLI with `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`, substituting PASS+NOTES or FAIL as appropriate. Fetch the full commits into the parent checkout before merging.',
+      '3. Require a fresh verdict for the exact repository, PR, head, base commit and destination branch. Any change invalidates it. The verifier names both commits in the verdict.',
     ],
     [
       /^4\. \*\*Land bottom-up.*$/m,
-      '4. Land the lowest verified PR first. The parent runs only `gh pr merge N --repo OWNER/REPO --squash --match-head-commit HEAD_SHA` from the main checkout after confirming the destination is trunk. No automatic merge or unpinned fallback. Stop if the forge cannot enforce the head. Read back state, baseRefName and mergeCommit. Require MERGED into trunk with a merge commit. Retarget the next PR to trunk, rebase, push only with `git push --force-with-lease=refs/heads/BRANCH:LAST_OWNED_SHA origin HEAD:refs/heads/BRANCH` and repeat independent verification and CI.',
+      '4. Land the lowest verified PR first. Confirm the destination is trunk. Use `gh pr merge N --repo OWNER/REPO --squash --match-head-commit HEAD_SHA`. No automatic merge or unpinned fallback. Stop if the forge cannot enforce the head. Read back state, baseRefName and mergeCommit. Require MERGED into trunk with a merge commit. Retarget the next PR to trunk, rebase, push only with `git push --force-with-lease=refs/heads/BRANCH:LAST_OWNED_SHA origin HEAD:refs/heads/BRANCH` and repeat independent verification and CI.',
     ],
     [/watch-pr --queued-stack/, 'watch-pr --queued-stack --expected-base TRUNK'],
     [/merge queue or auto-merge/, 'merge queue'],
@@ -47,10 +47,6 @@ export function preparePlaybooks(dir) {
     [
       /^A verdict covers.*$/m,
       'Every head or base change requires a fresh independent verdict and green CI. Follow Shipping steps 3 and 4.',
-    ],
-    [
-      /and merges once steps 4 and 5 clear it\./,
-      'and requests a parent merge once steps 4 and 5 clear it.',
     ],
     [
       /and publishes it with `git push --force-with-lease`\./,
@@ -62,7 +58,7 @@ export function preparePlaybooks(dir) {
     ],
     [
       /^5\. \*\*The owner merges.*$/m,
-      '5. **Only the parent merges.** Use Shipping with a verifier receipt for the exact head and trunk commit.',
+      '5. **The owner merges.** Follow Shipping for the verified head and trunk commit.',
     ],
     [
       /^   Right before merging, fetch trunk.*$/m,

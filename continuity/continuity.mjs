@@ -455,12 +455,6 @@ async function main() {
   if (current && thread !== current) throw Error('Mismatched T3 thread')
   if (args[0] === 'read' || args[0] === 'guide') return desktopRead(thread, args[0], args.slice(1))
   if (args[0] === 'artifact' || args[0] === 'verify') return desktopVerification(thread, args[0], args.slice(1))
-  if (args[0] === 'attest') {
-    const s = session(thread)
-    const { attest } = await import('./guard.mjs')
-    console.log(JSON.stringify(attest(s, session(s.read()?.parentThread), args[1], args.slice(2))))
-    return
-  }
   console.log(JSON.stringify(cli(args, thread), null, 2))
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

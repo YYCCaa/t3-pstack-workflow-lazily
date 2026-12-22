@@ -146,7 +146,7 @@ You can save progress at milestones even when native usage is unavailable. A sav
 
 ## Protected operations
 
-The pre-tool hook runs for a recognized thread with an active Poteto record. It checks common destructive commands, named deployment and messaging tools, patch deletions, worktree removal, forced pushes and merges. A blocked request shows a code. Review the full command, repository and target. To authorize one retry, reply in the parent thread with exactly `approve pstack CODE` within five minutes. A changed request replaces the pending code. Approval cannot override a failed Git check.
+The pre-tool hook runs for a recognized thread with an active Poteto record. It checks common destructive commands, named deployment and messaging tools, patch deletions, worktree removal, and forced pushes. A blocked request shows a code. Review the full command, repository and target. To authorize one retry, reply in the parent thread with exactly `approve pstack CODE` within five minutes. A changed request replaces the pending code. Approval cannot override a failed Git check.
 
 Desktop workers cannot start provider-native subagents.
 
@@ -162,8 +162,7 @@ A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the p
 
 - Cleanup inventories ignored files in every directory. The guard checks the linked checkout, active records, local merge ancestry and reflog before `git worktree remove "ABSOLUTE_TARGET"`. Refresh the intended base first. Check T3 for pinned chats separately.
 - For a force push, use `git push --force-with-lease=refs/heads/BRANCH:LAST_OWNED_SHA origin HEAD:refs/heads/BRANCH`. The expected SHA must come from the last confirmed push or takeover.
-- For a GitHub merge, a separate worker registered as `verifier` runs the checks on the clean head and records `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS` through the continuity CLI. It can also record `PASS+NOTES` or `FAIL`. A receipt records the worker's verdict. The hook cannot establish how thoroughly it tested.
-- Only the parent can request a controlled host fetch of both commits and a merge pinned to `gh pr merge N --repo OWNER/REPO --squash --match-head-commit HEAD_SHA`. If the session lacks that operation, report the block. The hook checks live GitHub metadata and rejects missing evidence, drift and unpinned commands. Keep the forge's required checks enabled because the base can change after the read.
+- Before merging, get an independent verdict for the exact repository, PR, head, base and destination branch. The verifier names both commits. Any change requires a fresh verdict. Follow Shipping and keep required checks enabled on the forge.
 - The GitHub watcher uses Bun and authenticated GitHub CLI. Pass `--expected-base TRUNK` with `--queued-stack`. A queue can complete only when each PR reports a merge commit and timestamp on that branch. A missing CLI, unsupported forge or unavailable check is a reason to stop.
 
 ## Check or restore the installation

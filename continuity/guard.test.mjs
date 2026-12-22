@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, realpathSync, mkdirSync } from 'node:fs'
 import { store } from './store.mjs'
-import { approve, guard, attest } from './guard.mjs'
+import { approve, guard } from './guard.mjs'
 import { fileURLToPath } from 'node:url'
 
 const shell = (command, cwd) => ({ tool_name: 'Bash', tool_input: { command }, cwd })
@@ -64,7 +64,7 @@ test('worker lease fences the parent and expires on parent interruption', (t) =>
   const edit = { tool_name: 'Edit', tool_input: { file_path: 'x' }, cwd }
   assert.throws(() => guard(s, edit), /leased/)
   const assigned = { parent: 'parent', task: main, brief: { id: main.id, role: 'feature' }, worktreePath: null }
-  const check = (input) => guard(child, input, undefined, { assigned })
+  const check = (input) => guard(child, input, { assigned })
   check(edit)
   assert.throws(() => check(shell('git status', dir)), /outside/)
   assert.throws(() => check({ ...edit, tool_input: { file_path: join(dir, 'x') } }), /outside/)
@@ -114,6 +114,13 @@ test('all three provider hook formats deny a dangerous call and leave ordinary c
           cwd,
         }
       : { hook_event_name: 'PreToolUse', ...shell('Remove-Item file', cwd) }
+    const merge = ag
+      ? { ...input, toolCall: { name: 'run_command', args: { CommandLine: 'gh pr merge 7' } } }
+      : { ...input, ...shell('gh pr merge 7', cwd) }
+    assert.deepEqual(invoke(p, merge), {})
+    assert.deepEqual(invoke(p, ag
+      ? { ...input, toolCall: { name: 'pull_request_merge', args: {} } }
+      : { ...input, tool_name: 'pull_request_merge', tool_input: {} }), {})
     const reply = invoke(p, input)
     assert.equal(ag ? reply.decision : reply.hookSpecificOutput?.permissionDecision, 'deny')
     assert.deepEqual(invoke(p, input, 'idle'), {})
@@ -128,64 +135,4 @@ test('all three provider hook formats deny a dangerous call and leave ordinary c
     )
     assert.deepEqual(invoke(p, input), {})
   }
-})
-
-test('only a clean separate verifier can attest the exact repository, PR, base and head', (t) => {
-  const { s, cwd, dir, home, main } = fixture(t)
-  const work = join(home, 'verifier')
-  const git = (...args) =>
-    execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe' }).trim()
-  git('init', '-q', '-b', 'main')
-  git('remote', 'add', 'origin', 'https://github.com/fixture/repo.git')
-  const commit = () =>
-    git(
-      '-c',
-      'user.name=test',
-      '-c',
-      'user.email=test@example.invalid',
-      'commit',
-      '--allow-empty',
-      '-qm',
-      'fixture',
-    )
-  commit()
-  const base = git('rev-parse', 'HEAD')
-  commit()
-  const head = git('rev-parse', 'HEAD')
-  git('worktree', 'add', '-q', '--detach', work, head)
-  const child = store(dir, 'child')
-  const worker = child.begin({
-    kind: 'worker',
-    role: 'verifier',
-    parentThread: 'parent',
-    parentId: main.id,
-    goal: 'verify',
-    cwd: work,
-  })
-  const record = (verdict) =>
-    attest(child, s, worker.id, ['fixture/repo', '7', 'main', head, base, verdict])
-  const cmd = shell('gh pr merge 7 --repo fixture/repo --squash --match-head-commit ' + head, cwd)
-  const run = (facts = {}) =>
-    guard(s, cmd, () => ({
-      state: 'OPEN',
-      isDraft: false,
-      mergeStateStatus: 'CLEAN',
-      reviewDecision: 'APPROVED',
-      headRefOid: head,
-      baseRefName: 'main',
-      baseRefOid: base,
-      ...facts,
-    }))
-  assert.throws(() => run(), /receipt/)
-  record('FAIL')
-  assert.throws(() => run(), /receipt/)
-  record('PASS')
-  assert.throws(() => run({ headRefOid: base }), /exact/)
-  assert.throws(() => run({ baseRefOid: head }), /exact/)
-  assert.throws(() => run({ baseRefName: 'parent' }), /destination/)
-  assert.throws(() => run(), /approve pstack/)
-  approve(s, 'approve pstack ' + s.read().gate.pending.code)
-  run()
-  writeFileSync(join(work, 'dirty'), 'x')
-  assert.throws(() => record('PASS'), /clean/)
 })

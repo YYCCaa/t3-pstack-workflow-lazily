@@ -6,32 +6,45 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { assignment, desktopRoleAllowed, verificationRole } from './t3.mjs'
-import { artifactInput, auditInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
-import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
+import { artifactInput, assigned, auditInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
+import { assertCleanWorktree, assertLease, assertVerified, git } from './git-checks.mjs'
 
 const duration = 5 * 60_000
 const repoName = /^[\w.-]+\/[\w.-]+$/
 const oid = /^[a-f0-9]{40}$/
-const git = (cwd, ...args) =>
-  execFileSync('git', args, {
-    cwd,
-    windowsHide: true,
-    encoding: 'utf8',
-    timeout: 3000,
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim()
 
-export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict]) {
+function checkOrigin(cwd, repo) {
+  const url = git(cwd, ['remote', 'get-url', 'origin'])
+  const slug = url.match(
+    /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i,
+  )?.[1]
+  if (slug?.toLowerCase() !== repo.toLowerCase()) throw Error('Origin differs from PR repository')
+}
+
+function canAttest(worker, delegation) {
+  return worker?.kind === 'worker' && worker.readOnly && !worker.plain && !worker.sandbox &&
+    (!delegation?.desktop || (worker.assignmentId && worker.goal === delegation.goal)) &&
+    (worker.role === 'verifier' ||
+      (delegation?.desktop && ['auditor', 'tester'].includes(worker.role))) &&
+    matchesAssignment(delegation, worker)
+}
+
+export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict, ...extra]) {
   const worker = s.read()
+  const delegation = assigned(s.thread)
   if (
     worker?.id !== id ||
-    worker.kind !== 'worker' ||
-    worker.role !== 'verifier' ||
+    !canAttest(worker, delegation) ||
+    worker.thread !== s.thread ||
+    worker.parentThread !== parent.thread ||
     !s.live(worker) ||
     worker.reason === 'handoff'
   )
     throw Error('Active verifier required')
+  if (delegation.desktop && !sameCheckout(realpathSync.native(process.cwd()), linkedCheckout(delegation)))
+    throw Error('Run from the assigned worktree root')
   if (
+    extra.length ||
     !repoName.test(repo) ||
     !/^[1-9]\d*$/.test(pr) ||
     !baseName ||
@@ -40,21 +53,17 @@ export function attest(s, parent, id, [repo, pr, baseName, head, base, verdict])
     !['PASS', 'PASS+NOTES', 'FAIL'].includes(verdict)
   )
     throw Error('Invalid verdict')
-  const url = git(worker.cwd, 'remote', 'get-url', 'origin')
-  const slug = url.match(
-    /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/i,
-  )?.[1]
-  if (slug?.toLowerCase() !== repo.toLowerCase())
-    throw Error('Verifier origin differs from PR repository')
-  if (git(worker.cwd, 'rev-parse', 'HEAD') !== head || git(worker.cwd, 'status', '--porcelain', '-uall'))
+  checkOrigin(worker.cwd, repo)
+  if (git(worker.cwd, ['rev-parse', 'HEAD']) !== head || git(worker.cwd, ['status', '--porcelain', '-uall']))
     throw Error('Verify the exact clean PR head')
-  git(worker.cwd, 'merge-base', '--is-ancestor', base, head)
+  git(worker.cwd, ['merge-base', '--is-ancestor', base, head])
   const key = repo + '#' + pr
   parent.updateGate(worker.parentId, (gate, owner) => {
     if (
       owner.kind !== 'main' ||
       !s.live(worker) ||
       s.read()?.id !== id ||
+      !canAttest(worker, assigned(s.thread)) ||
       sameCheckout(worker.cwd, owner.cwd)
     )
       throw Error('Separate verifier checkout required')
@@ -75,7 +84,7 @@ function inspectPR(repo, pr) {
         '--repo',
         repo,
         '--json',
-        'state,isDraft,headRefOid,baseRefOid,baseRefName,mergeStateStatus,reviewDecision',
+        'number,url,state,isDraft,headRefOid,baseRefOid,baseRefName,mergeStateStatus,reviewDecision',
       ],
       {
         encoding: 'utf8',
@@ -87,19 +96,21 @@ function inspectPR(repo, pr) {
   )
 }
 
-function verifyMerge(command, task, inspect) {
-  const match =
-    /^gh pr merge ([1-9]\d*) --repo ([\w.-]+\/[\w.-]+) --squash --match-head-commit ([a-f0-9]{40})$/.exec(
-      command,
-    )
-  if (!match)
-    throw Error('Use a single gh pr merge N --repo OWNER/REPO --squash --match-head-commit SHA')
-  const [, pr, repo, sha] = match
+function verifyMerge(args, task, inspect) {
+  const { repository: repo, number, expectedHeadSha: sha, method, auto = false, stack = false, ...extra } = args
+  if (typeof repo !== 'string' || !repoName.test(repo) || !Number.isSafeInteger(number) || number < 1 ||
+      typeof sha !== 'string' || !oid.test(sha) || method !== 'squash' ||
+      auto !== false || stack !== false || Object.keys(extra).length)
+    throw Error('Specify one local repository, PR number, squash method and exact expectedHeadSha')
+  const pr = String(number)
   const receipt = task.gate?.receipts?.[repo + '#' + pr]
   if (!receipt || !['PASS', 'PASS+NOTES'].includes(receipt.verdict) || receipt.head !== sha)
     throw Error('Missing passing verifier receipt for this head')
+  checkOrigin(task.cwd, repo)
   const current = inspect(repo, pr)
   if (
+    current.number !== number ||
+    current.url?.toLowerCase() !== 'https://github.com/' + repo.toLowerCase() + '/pull/' + pr ||
     current.state !== 'OPEN' ||
     current.isDraft !== false ||
     current.mergeStateStatus !== 'CLEAN' ||
@@ -282,7 +293,10 @@ function continuityVerb(cmd, args, thread, task, assigned, tool) {
   if (verb === 'status' && !values.length) return verb
   if (!task || values[0] !== task.id) return
   if (verb === 'finish' && values.length === 1) return verb
-  if (verb === 'attest' && task.role === 'verifier' && values.length === 7) return verb
+  if (verb === 'attest') {
+    if (!canAttest(task, assigned) || values.length !== 7) throw Error('Active verifier required')
+    return verb
+  }
   if (verb === 'ack' && task.kind === 'main' && values.length === 3) return verb
   if ((verb === 'save' || verb === 'park' || (!main && verb === 'handoff')) &&
       values.length >= 3 && values.length <= 5) return verb
@@ -320,18 +334,40 @@ const t3Coordination = new Set([
   't3_thread_read', 't3_thread_wait', 't3_thread_list', 't3_thread_search',
   't3_worktree_list', 't3_worktree_status', 'pull_request_list', 'pull_request_read',
   'read_issue', 'list_issues', 'ci_logs', 'list_thread_issues', 'list_thread_pull_requests',
+  'watch_pull_request', 'unwatch_pull_request', 'link_pull_request', 'link_pull_requests',
+  'link_issue', 'read_pull_request_guide',
 ])
 
-function mainCoordination(s, task, tool, args) {
+const discovery = new Set(['ToolSearch', 'tool_search', 'list_mcp_tools'])
+const mainTools = new Set([
+  'web_search', 'update_plan', 'TodoWrite', 'WebSearch', 'WebFetch',
+  'ListMcpResourcesTool', 'ReadMcpResourceTool',
+  'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
+  'list_resources', 'read_resource', 'view_file_outline', 'view_code_item', 'search_web', 'read_url_content',
+])
+
+function mainCoordination(s, task, input, tool, args, inspect) {
+  let host
   if (tool === 'call_mcp_tool') {
     if (!['t3-code', 't3-code-direct'].includes(args.ServerName) ||
         Object.keys(args).some(key => !['ServerName', 'ToolName', 'Arguments'].includes(key))) return false
+    host = args.ServerName === 't3-code'
     tool = args.ToolName
     args = typeof args.Arguments === 'string' ? JSON.parse(args.Arguments) : args.Arguments
   } else {
+    host = /^(?:mcp__t3[-_]code__|t3-code\.)/.test(tool)
     tool = tool.replace(/^(?:mcp__t3[-_]code(?:[-_]direct)?__|t3-code(?:-direct)?\.)/, '')
   }
   if (!args || typeof args !== 'object' || Array.isArray(args) || args.environmentId) return false
+  if (tool === 'pull_request_merge') {
+    if (!host) return false
+    const cwd = input.cwd ?? process.cwd()
+    if (!isAbsolute(cwd) || !sameCheckout(realpathSync.native(cwd), task.cwd))
+      throw Error('Run from the active desktop main project root')
+    const receipt = verifyMerge(args, task, inspect)
+    request(s, task, [task.id, task.cwd, 't3-code.pull_request_merge', args, receipt], receipt)
+    return true
+  }
   if (tool === 'delegate_task') {
     checkDelegation(args)
     return true
@@ -345,15 +381,15 @@ function mainCoordination(s, task, tool, args) {
   return t3Coordination.has(tool)
 }
 
-function guardMain(s, task, input, tool, args, verb) {
+function guardMain(s, task, input, tool, args, verb, inspect) {
   if (verb) {
     for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
       if (path !== undefined && (!isAbsolute(path) || !sameCheckout(task.cwd, realpathSync.native(path))))
         throw Error('Run from the active desktop main project root')
     }
     if (verb === 'audit') s.claim(task.id)
-  } else if (!readTool.test(tool) && !['web_search', 'update_plan'].includes(tool) &&
-             !mainCoordination(s, task, tool, args)) {
+  } else if (!readTool.test(tool) && !discovery.has(tool) && !mainTools.has(tool) &&
+             !mainCoordination(s, task, input, tool, args, inspect)) {
     throw Error('Poteto main is read-only outside its audit directory. Delegate production edits with ' +
       'delegate_task and isolation: "worktree". Run ' + cliCommand + ' guide dispatch alone, or use ' +
       'the same CLI with read "src/file", verify git status, verify node --test or audit plan.md "progress".')
@@ -397,7 +433,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
   }
   if (task.kind === 'main') {
     if (isNested) throw Error('Use a separate T3 worktree worker for Poteto delegation')
-    return guardMain(s, task, input, tool, args, verb)
+    return guardMain(s, task, input, tool, args, verb, inspect)
   }
   const revoked =
     !s.live(task) ||
@@ -413,7 +449,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
     throw Error('Worker revoked or awaiting acknowledgement')
   }
   const verifier = task.kind === 'worker' && verificationRole(task.role)
-  const inspection = readTool.test(tool) || replyTool.test(tool) || verb === 'attest' ||
+  const inspection = readTool.test(tool) || discovery.has(tool) || replyTool.test(tool) || verb === 'attest' ||
     (!verifier && !task.readOnly && (tool === 'web_search' || (shell && inspects(words(cmd)))))
   if ((task.readOnly || verifier) && !inspection)
     throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the installed Windows Worker Sandbox via the same CLI with verify git diff, verify node --test or artifact report.txt "result".`)
@@ -435,7 +471,7 @@ export function guard(s, input, inspect = inspectPR, { assigned = null, nested: 
       if (write) s.assertFree(path)
     }
   if (write) s.claim(task.id)
-  protect(s, task, { tool, args, shell, cmd, cwd }, inspect)
+  protect(s, task, { tool, args, shell, cmd, cwd })
   if (!isNested) s.admit(task.id, { write })
 }
 
@@ -444,8 +480,8 @@ export function protectSandboxCommand(command) {
       /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 
-export function protect(s, task, { tool, args, shell, cmd, cwd: from }, inspect = inspectPR) {
-  if (/(?:^|_)(?:merge_pull_request|pull_request_merge|force_push|worktree_remove)(?:_|$)/i.test(tool))
+export function protect(s, task, { tool, args, shell, cmd, cwd: from }) {
+  if (/(?:^|[._])(?:merge_pull_request|pull_request_merge|force_push|worktree_remove)(?:_|$)/i.test(tool))
     throw Error('Use the guarded Git or merge command')
   const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)
   const force = push && /--(?:force|mirror|delete|prune)|(?:^|\s)-[a-z]*[fd]|\s["']?[+:]/i.test(cmd)
@@ -470,17 +506,17 @@ export function protect(s, task, { tool, args, shell, cmd, cwd: from }, inspect 
     assertCleanWorktree(task.cwd, target)
   }
   if (/\bworktree\s+prune\b/i.test(cmd)) throw Error('Bulk worktree pruning is disabled')
-  const merge = /\b(?:gh|origin)(?:\.exe)?\b[^\n;|&]*\bpr\s+merge\b/i.test(cmd)
+  if (/\b(?:gh|origin)(?:\.exe)?\b[^\n;|&]*\bpr\s+merge\b/i.test(cmd))
+    throw Error('Only the parent may request a guarded T3 merge')
   const patchDelete =
     tool === 'apply_patch' && /^\*\*\* Delete File:/m.test(args.command ?? args.patch ?? '')
-  if (!force && !cleanup && !merge && !patchDelete && !destructive.test(cmd) && !changedTool.test(tool))
+  if (!force && !cleanup && !patchDelete && !destructive.test(cmd) && !changedTool.test(tool))
     return
   if (task.kind !== 'main') throw Error('Refer this operation to the parent for approval')
   const cwd = realpathSync.native(from)
   if (!sameCheckout(cwd, task.cwd)) throw Error('Run this operation from the assigned checkout')
-  const receipt = merge ? verifyMerge(cmd, task, inspect) : undefined
   const pushTarget = force
-    ? [git(cwd, 'remote', 'get-url', '--push', 'origin'), git(cwd, 'rev-parse', 'HEAD')]
+    ? [git(cwd, ['remote', 'get-url', '--push', 'origin']), git(cwd, ['rev-parse', 'HEAD'])]
     : null
-  request(s, task, [task.id, cwd, tool, shell ? cmd : args, receipt, pushTarget], receipt)
+  request(s, task, [task.id, cwd, tool, shell ? cmd : args, pushTarget])
 }

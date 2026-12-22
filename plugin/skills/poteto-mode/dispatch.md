@@ -12,7 +12,7 @@ While Poteto is active, the main chat plans, delegates, reads and reviews. This 
 - Save references to captures, traces and verification results in `evidence/`.
 - Keep draft notes in `scratch/`.
 
-Delegate every production edit, even a one-line review fix, and every deliverable outside this directory to a separate worker. This includes docs, skills, generated files, reviewer worktree copies, integration, cleanup and builds or tests that write elsewhere, including caches and temporary files. This covers indirect writes through scripts, shell, tools and child processes. Never mutate Git directly. Have the assigned worker use controlled Git operations for its own changes. For parent-only publication, merges or worktree administration, request the authorized host operation with all protected checks below. If unavailable, report the blocked operation. Never substitute a shell write or relax a safety check.
+Delegate every production edit, even a one-line review fix, and every deliverable outside this directory to a separate worker. This includes docs, skills, generated files, reviewer worktree copies, integration, cleanup and builds or tests that write elsewhere, including caches and temporary files. This covers indirect writes through scripts, shell, tools and child processes. Never mutate Git directly. Delegate branch publication to the assigned implementation worker. Use T3 for PR links and watches. Only the parent may request a local T3 `pull_request_merge` under Shipping with a passing receipt and one-time operator approval. If a protected operation is unavailable, report the block. Never substitute a shell write or relax a safety check.
 
 ## Enrolled sandbox sessions
 

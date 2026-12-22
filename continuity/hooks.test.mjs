@@ -107,6 +107,112 @@ function init(cwd) {
 }
 
 for (const provider of providers) {
+  test(provider + ' discovers tools and coordinates local PR tracking', async t => {
+    const { main } = await fixture(t).parent(provider)
+    for (const tool of ['ToolSearch', 'TodoWrite', 'WebSearch', 'WebFetch', 'tool_search',
+      'list_resources', 'view_file_outline', 'list_mcp_resources', 'list_mcp_resource_templates'])
+      assert.equal(await main.call(tool), null, tool)
+    for (const tool of ['watch_pull_request', 'unwatch_pull_request', 'link_pull_request',
+      'link_pull_requests', 'link_issue', 'read_pull_request_guide']) {
+      assert.equal(await main.call('mcp__t3_code__' + tool), null)
+      assert.match(await main.call('mcp__other__' + tool), /Poteto main/)
+      assert.match(await main.call('t3-code.' + tool, { environmentId: 'remote' }), /Poteto main/)
+    }
+    assert.match(await main.call('mcp__other__ToolSearch'), /Poteto main/)
+  })
+
+  test(provider + ' gates a local T3 squash merge on independent verification and one approval', async t => {
+    const { repo, tree, t3, agent, parent, record, env, home } = fixture(t)
+    const git = init(repo)
+    const origin = 'https://github.com/fixture/repo.git'
+    git('remote', 'add', 'origin', origin)
+    const base = git('rev-parse', 'HEAD').toString().trim()
+    git('-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '--allow-empty', '-m', 'head')
+    const head = git('rev-parse', 'HEAD').toString().trim()
+    git('worktree', 'add', '--detach', tree, head)
+    const { main } = await parent(provider)
+    const role = provider === 'claude' ? 'test' : 'review'
+    const thread = t3.desktop('p', 'inspect', role, tree, 'Check the head', provider)
+    const worker = agent(provider, thread, tree)
+    const { active } = await worker.run('worker')
+    const target = { repository: 'fixture/repo', number: 7, method: 'squash', expectedHeadSha: head }
+    const request = (args = {}, caller = main) => {
+      const input = { ...target, ...args }
+      return provider === 'antigravity'
+        ? caller.call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'pull_request_merge',
+            Arguments: JSON.stringify(input) })
+        : caller.call(provider === 'claude' ? 'mcp__t3-code__pull_request_merge' :
+          'mcp__t3_code__pull_request_merge', input)
+    }
+    const attest = ['attest', active.id, target.repository, '7', 'main', head, base]
+    assert.match(await request(), /receipt/)
+    assert.match(await request({}, worker), /read-only/)
+    assert.equal(await worker.call('ToolSearch'), null)
+    await assert.rejects(worker.run(...attest.with(2, 'other/repo'), 'PASS'), /origin/i)
+    await assert.rejects(worker.run(...attest.with(5, base), 'PASS'), /exact clean PR head/)
+    await assert.rejects(worker.run(...attest.with(6, 'b'.repeat(40)), 'PASS'), /merge-base/)
+    assert.equal(record('p').gate, undefined)
+    await worker.run(...attest, 'FAIL')
+    assert.match(await request(), /receipt/)
+    await worker.run(...attest, 'PASS')
+    assert.equal(record('p').gate.receipts['fixture/repo#7'].verifier, active.id)
+    t3.end(thread)
+    await assert.rejects(promisify(execFile)(process.execPath, [cli, ...attest, 'FAIL'], {
+      env: { ...env, T3CODE_THREAD_ID: thread }, cwd: tree, windowsHide: true,
+    }), /assignment|registration|verifier/i)
+
+    // Substitute only the external GitHub read in the hook subprocess.
+    const mock = join(home, 'github.cjs')
+    writeFileSync(mock, `
+      const cp = require('node:child_process')
+      const exec = cp.execFileSync
+      cp.execFileSync = (file, args, options) => {
+        if (file !== 'gh') return exec(file, args, options)
+        require('node:assert/strict').deepEqual(args.slice(0, 5), ['pr', 'view', '7', '--repo', 'fixture/repo'])
+        return process.env.PR_FACTS
+      }
+      require('node:module').syncBuiltinESMExports()
+    `)
+    env.NODE_OPTIONS = '--require "' + mock.replaceAll('\\', '/') + '"'
+    const facts = { number: 7, url: 'https://github.com/fixture/repo/pull/7', state: 'OPEN', isDraft: false,
+      mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', headRefOid: head, baseRefName: 'main', baseRefOid: base }
+    env.PR_FACTS = JSON.stringify(facts)
+    for (const args of [{ number: undefined }, { number: '7' }, { repository: undefined }, { method: undefined },
+      { expectedHeadSha: undefined }, { expectedHeadSha: base }, { method: 'merge' }, { auto: true },
+      { stack: true }, { environmentId: 'remote' }, { environmentId: '' }, { other: true }])
+      assert.ok(await request(args), JSON.stringify(args))
+    for (const tool of ['pull_request_merge', 'mcp__other__pull_request_merge', 'merge_pull_request'])
+      assert.match(await main.call(tool, target), /Poteto main/)
+    assert.match(await main.call('call_mcp_tool', { ServerName: 'other', ToolName: 'pull_request_merge',
+      Arguments: target }), /Poteto main/)
+    assert.match(await request({}, agent(provider, 'p', tree)), /project root/)
+    const nested = provider === 'antigravity'
+      ? { rootConversationId: 'native:p', conversationId: 'nested' } : { agent_id: 'nested' }
+    assert.match(await request({}, agent(provider, 'p', repo, nested)), /separate T3 worktree/)
+    assert.match(await main.check('gh pr merge 7 --repo fixture/repo --squash --match-head-commit ' + head), /Poteto main/)
+    assert.match(await main.check('git push --force origin HEAD'), /Poteto main/)
+    assert.equal(record('p').gate.pending, undefined)
+    assert.match(await request(), /approve pstack/)
+    const prompt = 'approve pstack ' + record('p').gate.pending.code
+    const approval = provider === 'antigravity'
+      ? { hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'native:p', lastUserInput: prompt }
+      : { hook_event_name: 'UserPromptSubmit', session_id: 'native:p', prompt }
+    execFileSync(process.execPath, [cli, 'hook', provider], {
+      cwd: repo, env, input: JSON.stringify(approval), windowsHide: true,
+    })
+    git('remote', 'set-url', 'origin', 'https://github.com/other/repo.git')
+    assert.match(await request(), /origin/i)
+    git('remote', 'set-url', 'origin', origin)
+    for (const drift of [{ number: 8 }, { url: 'https://github.com/other/repo/pull/7' },
+      { baseRefName: 'other' }, { baseRefOid: head }, { headRefOid: base }, { isDraft: true }]) {
+      env.PR_FACTS = JSON.stringify({ ...facts, ...drift })
+      assert.ok(await request(), JSON.stringify(drift))
+    }
+    env.PR_FACTS = JSON.stringify(facts)
+    assert.equal(await request(), null)
+    assert.match(await request(), /approve pstack/)
+  })
+
   test(provider + ' confines an active desktop main even without the desktop-workers marker', async t => {
     const { repo, tree, agent, parent, env, record, t3 } = fixture(t)
     const git = init(repo)
@@ -214,6 +320,8 @@ for (const provider of providers) {
       assert.equal((await worker.run('status')).revoked, false)
       assert.equal(record(thread).id, r.id)
       if (writer) {
+        assert.match(await worker.check('node "' + cli + '" attest ' + r.id + ' fixture/repo 7 main head base PASS'), /verifier/)
+        assert.match(await worker.call('t3-code.pull_request_merge'), /guarded/)
         assert.equal(await worker.edit(), null)
         assert.equal(await worker.check('npm test'), null)
         assert.match(await worker.call('Edit', { file_path: join(repo, 'tracked') }), /outside/)

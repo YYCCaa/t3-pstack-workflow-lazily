@@ -61,10 +61,9 @@ function checkMainWorkflow(dir) {
   assert.match(book('authoring-a-skill'), /Delegate skill authoring/)
   assert.match(book('babysit'), /delegate real fixes/)
   assert.match(book('babysit'), /Never rebase, retarget, or force-push/)
-  assert.match(
-    book('shipping'),
-    /controlled host operation.*--match-head-commit.*--force-with-lease/,
-  )
+  assert.match(book('shipping'), /independent `review` or `test` worker/)
+  assert.match(book('shipping'), /Only the parent.*pull_request_merge.*squash.*expectedHeadSha/)
+  assert.match(book('shipping'), /delegate.*branch publication.*--force-with-lease/)
   assert.match(book('worktree-cleanup'), /clean REPO ABSOLUTE_TARGET.*operator approval/)
 }
 

@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtempSync, rmSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs'
 import { store } from './store.mjs'
-import { approve, guard, attest, protect } from './guard.mjs'
+import { approve, guard, protect } from './guard.mjs'
+import { t3Fixture } from './t3-fixture.mjs'
 import { fileURLToPath } from 'node:url'
 
 const shell = (command, cwd) => ({ tool_name: 'Bash', tool_input: { command }, cwd })
@@ -154,7 +155,7 @@ test('all three provider hook formats deny a dangerous call and leave ordinary c
 })
 
 test('only a clean separate verifier can attest the exact repository, PR, base and head', (t) => {
-  const { s, cwd, dir, home, main } = fixture(t)
+  const { s, cwd, home, main } = fixture(t)
   const work = join(home, 'verifier')
   const git = (...args) =>
     execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -176,20 +177,27 @@ test('only a clean separate verifier can attest the exact repository, PR, base a
   commit()
   const head = git('rev-parse', 'HEAD')
   git('worktree', 'add', '-q', '--detach', work, head)
-  const child = store(dir, 'child')
-  const worker = child.begin({
-    kind: 'worker',
-    role: 'verifier',
-    parentThread: 'parent',
-    parentId: main.id,
-    goal: 'verify',
-    cwd: work,
-  })
+  const t3 = t3Fixture(home)
+  t3.open('parent')
+  t3.turn('parent')
+  t3.delegate('parent', 'child', 'CONTINUITY parent ' + main.id + ' verifier')
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL('continuity.mjs', import.meta.url)), ...args,
+  ], {
+    cwd: work, windowsHide: true, stdio: 'pipe',
+    env: { ...process.env, HOME: home, USERPROFILE: home, T3CODE_HOME: home, T3CODE_THREAD_ID: 'child' },
+  }))
+  const worker = cli('worker', 'parent', main.id, 'verifier', 'verify', work).active
   const record = (verdict) =>
-    attest(child, s, worker.id, ['fixture/repo', '7', 'main', head, base, verdict])
-  const cmd = 'gh pr merge 7 --repo fixture/repo --squash --match-head-commit ' + head
+    cli('attest', worker.id, 'fixture/repo', '7', 'main', head, base, verdict)
+  const input = {
+    tool_name: 't3-code.pull_request_merge', cwd,
+    tool_input: { repository: 'fixture/repo', number: 7, expectedHeadSha: head, method: 'squash' },
+  }
   const run = (facts = {}) =>
-    protect(s, s.read(), { tool: 'Bash', shell: true, cmd, cwd }, () => ({
+    guard(s, input, () => ({
+      number: 7,
+      url: 'https://github.com/fixture/repo/pull/7',
       state: 'OPEN',
       isDraft: false,
       mergeStateStatus: 'CLEAN',

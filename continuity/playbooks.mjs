@@ -33,15 +33,21 @@ export function preparePlaybooks(dir) {
   ])
   edit('playbooks/shipping.md', [
     [
+      /^1\. .*$/m,
+      '1. Use the T3 PR tools. Follow poteto-mode\'s Dispatch on T3 to assign each PR to an independent `review` or `test` worker in a separate worktree at the PR head. The worker must run the change as a user would, compare it with the base and report the tested commit. The author, CI and bots cannot supply this verdict.',
+    ],
+    [
       /^3\. \*\*Re-check.*$/m,
-      '3. Require a fresh verdict for the exact repository, PR, head, base commit and destination branch. Any change invalidates it. Register a verifier in a separate clean checkout with role `verifier`. After testing, the verifier runs the continuity CLI with `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`, substituting PASS+NOTES or FAIL as appropriate. Fetch the full commits into the parent checkout before merging.',
+      '3. Require a fresh verdict for the exact repository, PR, head, base commit and destination branch. Any change invalidates it. Before finishing, the registered worker runs the continuity CLI in its clean worktree with `attest WORKER_ID OWNER/REPO PR_NUMBER TRUNK HEAD_SHA BASE_SHA PASS`. Substitute PASS+NOTES or FAIL as appropriate. Both commits must be available in the parent repository. Delegate any required fetch to an implementation worker.',
     ],
     [
       /^4\. \*\*Land bottom-up.*$/m,
-      '4. Land the lowest verified PR first. The parent runs only `gh pr merge N --repo OWNER/REPO --squash --match-head-commit HEAD_SHA` from the main checkout after confirming the destination is trunk. No automatic merge or unpinned fallback. Stop if the forge cannot enforce the head. Read back state, baseRefName and mergeCommit. Require MERGED into trunk with a merge commit. Retarget the next PR to trunk, rebase, push only with `git push --force-with-lease=refs/heads/BRANCH:LAST_OWNED_SHA origin HEAD:refs/heads/BRANCH` and repeat independent verification and CI.',
+      '4. Confirm the destination is trunk. Only the parent may request the local T3 `pull_request_merge` operation for the lowest verified PR. Set `repository` to OWNER/REPO, `number` to the PR number, `method` to `squash` and `expectedHeadSha` to the verified head. Omit `auto`, `stack` and `environmentId`. Follow the operator approval instructions in Dispatch and retry the same request once. Report any missing host operation or failed check. Never substitute a shell command.',
     ],
-    [/watch-pr --queued-stack/, 'watch-pr --queued-stack --expected-base TRUNK'],
-    [/merge queue or auto-merge/, 'merge queue'],
+    [
+      /^5\. .*$/m,
+      '5. Use `pull_request_read` to confirm the PR merged into trunk with a merge commit. Use `watch_pull_request` for pending checks or reviews. Stop if the outcome is unknown. Before the next PR, request authorized retargeting and delegate any rebase and branch publication to its implementation worker. If a force push is required, stop for a controlled operation with an explicit `--force-with-lease` pinned to the last owned SHA. Repeat independent verification and CI.',
+    ],
   ])
   edit('playbooks/autopilot-full.md', [
     [

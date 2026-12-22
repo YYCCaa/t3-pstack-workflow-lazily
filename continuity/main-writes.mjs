@@ -190,20 +190,6 @@ const edits = {
       'Have the owner refresh trunk through controlled Git before merging. If it changed, have the owner rebase',
     ],
   ],
-  [book('shipping')]: [
-    [
-      /Fetch the full commits into the parent checkout/,
-      'Require a controlled host fetch of the full commits into the parent checkout',
-    ],
-    [
-      /The parent runs only/,
-      'Only the parent may request this controlled host operation, limited to',
-    ],
-    [
-      /Retarget the next PR to trunk, rebase, push only with/,
-      'Request authorized retargeting to trunk, delegate the rebase and request controlled publication only with',
-    ],
-  ],
   [book('worktree-cleanup')]: [
     [
       /1\. Snapshot and audit\./,

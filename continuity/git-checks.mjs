@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-function git(cwd, args, input = '') {
+export function git(cwd, args, input = '') {
   const env = {
     ...process.env,
     GIT_OPTIONAL_LOCKS: '0',

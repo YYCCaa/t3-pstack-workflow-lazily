@@ -405,7 +405,7 @@ function continuityVerb(cmd, args, thread, task, assigned, tool) {
     if (!canAttest(task, assigned) || values.length !== 7) throw Error('Active verifier required')
     return verb
   }
-  if (verb === 'ack' && task.kind === 'main' && values.length === 3) return verb
+  if (verb === 'ack' && main && values.length === 2) return verb
   if ((verb === 'save' || verb === 'park' || (!main && verb === 'handoff')) &&
       values.length >= 3 && values.length <= 5) return verb
 }

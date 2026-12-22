@@ -206,6 +206,10 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
       .filter(Boolean)
   }
 
+  function children(parentId) {
+    return records().filter((r) => r.parentThread === threadId && r.parentId === parentId)
+  }
+
   function live(r, seen = new Set()) {
     if (r.kind === 'main') return true
     if (!r.parentThread || !r.parentId || seen.has(r.parentThread)) return false
@@ -507,13 +511,13 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
       })
     },
     handoffs(parentId) {
-      return records()
-        .filter((r) => r.reason === 'handoff' && r.parentThread === threadId && r.parentId === parentId)
+      return children(parentId)
+        .filter((r) => r.reason === 'handoff')
         .map(({ models, ...record }) => ({ thread: record.thread, record }))
     },
     workers(parentId) {
-      return records()
-        .filter((r) => r.reason !== 'handoff' && r.parentThread === threadId && r.parentId === parentId)
+      return children(parentId)
+        .filter((r) => r.reason !== 'handoff')
         .map(({ thread, id, role, cwd, readOnly, generation, assignmentId, sandbox }) => ({
           thread,
           id,
@@ -525,14 +529,16 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
           ...(sandbox ? { sandbox } : {}),
         }))
     },
-    acknowledge(parentId, childThread, childId) {
+    acknowledge(parentId, childId) {
       return change((parent) => {
+        if (parent?.kind !== 'main' || parent.id !== parentId) throw Error('No matching handoff')
+        const childThread = children(parentId).find((r) => r.id === childId)?.thread
+        if (!childThread) throw Error('No matching handoff')
         const child = store(root, childThread)
         const r = child.read()
         if (
-          parent?.kind !== 'main' ||
-          parent.id !== parentId ||
-          r?.id !== childId ||
+          r?.thread !== childThread ||
+          r.id !== childId ||
           r.parentId !== parentId ||
           r.parentThread !== threadId ||
           (r.reason !== 'handoff' && !stopped(childThread, threadId))

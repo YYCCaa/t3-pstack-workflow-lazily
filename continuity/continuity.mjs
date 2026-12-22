@@ -232,7 +232,10 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
     }
     return { thread, active, revoked }
   }
-  if (action === 'ack') return { acknowledged: s.acknowledge(id, ...values) }
+  if (action === 'ack') {
+    if (args.length !== 3) throw Error('Expected ack MAIN_RECORD_ID CHILD_RECORD_ID')
+    return { acknowledged: s.acknowledge(id, values[0]) }
+  }
   if (action === 'begin' || action === 'worker') {
     const worker = action === 'worker'
     const [sourceId, role, goal, checkout, access] = values

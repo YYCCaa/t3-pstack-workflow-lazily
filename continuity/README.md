@@ -178,7 +178,7 @@ This hook can inspect only the tool names and arguments the provider supplies. I
 
 Each writer registers the real checkout root under a lock. For older assignments where the parent lent its checkout, its edit tools stay blocked until T3 shows that the worker and its children stopped. T3 supplies the role for desktop registration. An interrupted parent revokes worker recovery, saves and guarded tool use. Stop any already running processes before replacement.
 
-A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the parent thread, run `status` to retrieve pending handoffs. Save the remaining work in the parent checkpoint, confirm the previous writer stopped, then run `ack PARENT_RECORD_ID CHILD_THREAD CHILD_RECORD_ID`. The parent can now assign the checkout to a replacement. `status` also lists unfinished workers. If one died without a handoff, the same `ack` closes its record once T3 shows that it stopped.
+A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the parent thread, run `status` to retrieve pending handoffs. Save the remaining work in the parent checkpoint, confirm the previous writer stopped, then run `ack MAIN_RECORD_ID CHILD_RECORD_ID`. The parent can now assign the checkout to a replacement. `status` also lists unfinished workers. If one died without a handoff, the same `ack` closes its record once T3 shows that it stopped.
 
 ### Git and PR checks
 

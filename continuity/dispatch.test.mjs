@@ -19,12 +19,12 @@ test('packaged worker and parent instructions stay separate', () => {
   assert.match(agent, /SKILL\.md` in full/)
   assert.match(worker, /handoff ID/)
   assert.match(worker, /first run .* worker` alone with no extra arguments/)
-  assert.doesNotMatch(worker, /PARENT_RECORD_ID|CONTINUITY /)
+  assert.doesNotMatch(worker, /MAIN_RECORD_ID|CONTINUITY /)
   for (const doc of [shared, worker, agent]) assert.match(doc, /Skip `dispatch\.md` unless/)
   const leaf = [shared, worker, agent].join('\n')
   for (const instruction of [
     'begin "short goal"',
-    'ack PARENT_RECORD_ID',
+    'ack MAIN_RECORD_ID CHILD_RECORD_ID',
     'clientRequestId',
     'isolation: "worktree"',
     'as the first tool call',

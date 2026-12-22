@@ -554,7 +554,7 @@ test('a dead worker loses its generation for good and its record can be closed',
   const { main, child, id } = await parent()
   const worker = child('w')
   const { id: workerId } = await worker.register()
-  await assert.rejects(main.run('ack', id, 'w', workerId), /No matching handoff/)
+  await assert.rejects(main.run('ack', id, workerId), /No matching handoff/)
   t3.end('w')
   const next = child('n')
   assert.equal((await next.register()).generation, 2)
@@ -564,7 +564,7 @@ test('a dead worker loses its generation for good and its record can be closed',
   assert.match(await worker.edit(), /revoked/)
   t3.end('w')
   assert.deepEqual((await main.run('status')).workers.map((w) => w.thread).sort(), ['n', 'w'])
-  assert.ok((await main.run('ack', id, 'w', workerId)).acknowledged)
+  assert.ok((await main.run('ack', id, workerId)).acknowledged)
 })
 
 test('a handoff must be acknowledged, and only one replacement wins the race', async (t) => {
@@ -577,7 +577,7 @@ test('a handoff must be acknowledged, and only one replacement wins the race', a
   t3.end('w')
   const rivals = ['r1', 'r2', 'r3'].map((thread) => child(thread))
   await assert.rejects(rivals[0].register(), /Acknowledge its handoff/)
-  await main.run('ack', id, 'w', workerId)
+  await main.run('ack', id, workerId)
   const results = await Promise.allSettled(rivals.map((rival) => rival.register()))
   const won = results.filter((result) => result.status === 'fulfilled')
   assert.equal(won.length, 1)

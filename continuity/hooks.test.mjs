@@ -534,6 +534,21 @@ test('a parent recovers audit access only after T3 proves the writer and descend
   assert.equal(record('p').generation, 3)
 })
 
+test('a main acknowledges an encoded desktop thread by record ID', async (t) => {
+  const { t3, repo, tree, agent, parent, record } = fixture(t)
+  init(repo)('worktree', 'add', '--detach', tree, 'HEAD')
+  const { main, id } = await parent()
+  const thread = t3.desktop('p', 'name-1', 'implementation', tree)
+  const worker = agent('codex', thread, tree)
+  const { active } = await worker.run('worker')
+  await worker.run('handoff', active.id, 'half built', 'finish it')
+  t3.end(thread)
+  const [handoff] = (await main.run('status')).handoffs
+  assert.match(handoff.thread, /%3A/)
+  assert.ok((await main.run('ack', id, handoff.record.id)).acknowledged)
+  assert.equal(record(thread), null)
+})
+
 test('a dead worker loses its generation for good and its record can be closed', async (t) => {
   const { t3, parent } = fixture(t)
   const { main, child, id } = await parent()

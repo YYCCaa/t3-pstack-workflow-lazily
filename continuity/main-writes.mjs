@@ -181,14 +181,6 @@ const edits = {
   ],
   [book('shipping')]: [
     [
-      /Fetch the full commits into the parent checkout/,
-      'Require a controlled host fetch of the full commits into the parent checkout',
-    ],
-    [
-      /The parent runs only/,
-      'Only the parent may request this controlled host operation, limited to',
-    ],
-    [
       /Retarget the next PR to trunk, rebase, push only with/,
       'Request authorized retargeting to trunk, delegate the rebase and request controlled publication only with',
     ],
@@ -196,7 +188,7 @@ const edits = {
   [book('worktree-cleanup')]: [
     [
       /1\. Snapshot and audit\./,
-      '1. Delegate the audit to a worker. Route all Git mutations below through authorized host operations. Keep every approval and clean check.',
+      '1. Delegate the audit to a worker. Route all Git mutations below through authorized host operations. Keep every clean check.',
     ],
     [/Only then run/, 'Only then request the host operation'],
   ],

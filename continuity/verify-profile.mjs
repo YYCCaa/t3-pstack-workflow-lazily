@@ -75,10 +75,10 @@ export async function verifyProfile(host, dir, manifest) {
     t3.turn(env.T3CODE_THREAD_ID)
     const main = session.begin({ goal: 'check', cwd: repo })
     assert.deepEqual(run('git status'), {})
-    for (const command of ['git push --force', 'Remove-Item important.txt']) {
-      const result = run(command)
-      assert.equal(ag ? result.decision : result.hookSpecificOutput?.permissionDecision, 'deny')
-    }
+    assert.match(denied('git push --force'), /explicit branch/)
+    assert.match(denied('gh repo delete team/demo'), /Ask the user/)
+    assert.deepEqual(run('Remove-Item important.txt'), {})
+    assert.deepEqual(run('gh pr merge 7'), {})
 
     const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', tree, 'check', host)
     const cli = join(dir, 'hooks/continuity.mjs')
@@ -95,9 +95,12 @@ export async function verifyProfile(host, dir, manifest) {
     assert.equal(first.id, worker.id)
     assert.equal(first.assignmentId, child.replace('thread:', 'node:'))
     assert.equal(first.cwd, tree)
-    assert.equal(first.generation, 1)
     assert.equal(denied('npm test', child), undefined)
     assert.deepEqual(session.workers(main.id).map(w => w.id), [first.id])
+    const second = t3.desktop(env.T3CODE_THREAD_ID, 'second', 'implementation', tree, 'build', host)
+    assert.notEqual(register(second, tree).id, first.id)
+    assert.equal(denied('npm test', child), undefined)
+    assert.equal(denied('npm test', second), undefined)
     const shared = t3.desktop(env.T3CODE_THREAD_ID, 'shared', 'review', null)
     assert.match(denied('git status', shared), /worktree/)
     if (ag) {
@@ -150,7 +153,7 @@ export async function verifyProfile(host, dir, manifest) {
     const opts = { expectedBase: 'main', sweepInterval: 300 }
     const { state } = applyQueueSnapshot(createQueueState([context], 0), merged, 0, opts)
     assert.equal(evaluateQueue(state, 0, opts).kind, 'blocker')
-    console.log(host, 'passed isolated registration, ownership, checkpoint, guard and watcher probes')
+    console.log(host, 'passed isolated registration, checkpoint, guard and watcher probes')
   } finally {
     rmSync(home, { recursive: true, force: true, maxRetries: 3 })
   }

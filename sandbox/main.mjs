@@ -69,12 +69,12 @@ export async function mainSession(config, thread, record, signal) {
         validate()
         await saveCheckpoint(a, a.audit, signal, r, { done, next, evidence })
         bind()
-        owner.admit(r.id, { write: true })
+        owner.admit(r.id)
         const progress = { done, next }
         if (evidence !== undefined) progress.evidence = evidence
         return owner.patch(r.id, progress).steps
       }
-      owner.admit(r.id, { write: true })
+      owner.admit(r.id)
       validate()
       bind()
       const result = control ? await control(signal) : await tool(a, structuredClone(request), signal)

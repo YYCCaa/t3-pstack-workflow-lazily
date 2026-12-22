@@ -59,8 +59,8 @@ On the ordinary desktop connection, local T3 workers in named roles must use
 a separate worktree and a unique client request ID. The worker must run `node "<absolute plugin root>/hooks/continuity.mjs" worker`
 alone in its assigned worktree. Use the worker's own provider plugin.
 The hook gives this command to the worker. If Node is missing from PATH, use the hook's [registration command](../continuity/README.md#registration)
-with the bundled Node executable. Desktop hooks check ownership but do not
-isolate arbitrary processes. Desktop verifiers can read checkout files and
+with the bundled Node executable. Desktop hooks verify the assigned worktree. They do
+not isolate arbitrary processes. Desktop verifiers can read checkout files and
 [submit single-line reports](../continuity/README.md#desktop-verification-artifacts)
 of up to 4096 UTF-8 bytes. They can [inspect Git and run Node tests](../continuity/README.md#desktop-checks)
 through MXC. Direct shell commands stay blocked.

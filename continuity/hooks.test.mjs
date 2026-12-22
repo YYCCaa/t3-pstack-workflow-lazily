@@ -563,9 +563,8 @@ for (const provider of providers) {
         active.parentThread,
         active.parentId,
         active.readOnly,
-        active.generation,
       ],
-      [tree, 'thread:delegated-task:c', 'p', id, false, 1],
+      [tree, 'thread:delegated-task:c', 'p', id, false],
     )
     assert.equal(await worker.edit(), null)
   })
@@ -732,32 +731,17 @@ test('a cancelled or orphaned worker stops, then the user may reuse its chat', a
   assert.equal(await orphan.edit(), null)
 })
 
-test('a parent returns to its checkout only after T3 proves the writer and descendants stopped', async (t) => {
-  const { t3, parent, record } = fixture(t)
+test('two writers and their parent can edit the same checkout', async (t) => {
+  const { parent } = fixture(t)
   const { main, child } = await parent()
-  assert.equal(await main.edit(), null)
-  assert.equal(record('p').generation, 1)
-  const worker = child('w')
-  const { id: workerId, generation } = await worker.register()
-  assert.equal(generation, 2)
-  assert.equal(await worker.edit(), null)
-  assert.match(await main.edit(), /leased to thread w, generation 2/)
-  assert.equal(await main.check('git status'), null)
+  const writers = [child('one'), child('two')]
+  await Promise.all(writers.map(worker => worker.register()))
+  for (const agent of [main, ...writers]) assert.equal(await agent.edit(), null)
   assert.equal(await main.dispatch(), null)
   assert.equal(await main.call('mcp__t3_code__task_status'), null)
-  assert.match(await main.call('mcp__files__move'), /leased to thread w|already has a writer/)
-
-  t3.delegate('w', 'deep')
-  await worker.run('finish', workerId)
-  assert.match(await main.edit(), /leased to thread w/)
-  t3.end('w')
-  assert.match(await main.edit(), /descendants stopped/)
-  t3.end('deep')
-  assert.equal(await main.edit(), null)
-  assert.equal(record('p').generation, 3)
 })
 
-test('a dead worker loses its generation for good and its record can be closed', async (t) => {
+test('a stopped worker stays revoked after reassignment and its record can be closed', async (t) => {
   const { t3, parent } = fixture(t)
   const { main, child, id } = await parent()
   const worker = child('w')
@@ -765,7 +749,7 @@ test('a dead worker loses its generation for good and its record can be closed',
   await assert.rejects(main.run('ack', id, 'w', workerId), /No matching handoff/)
   t3.end('w')
   const next = child('n')
-  assert.equal((await next.register()).generation, 2)
+  await next.register()
   t3.delegate('p', 'w', 'continue')
   assert.match(await worker.edit(), /revoked/)
   t3.end('n')
@@ -775,7 +759,7 @@ test('a dead worker loses its generation for good and its record can be closed',
   assert.ok((await main.run('ack', id, 'w', workerId)).acknowledged)
 })
 
-test('a handoff must be acknowledged, and only one replacement wins the race', async (t) => {
+test('a handoff freezes the worker until acknowledgement', async (t) => {
   const { t3, parent } = fixture(t)
   const { main, child, id } = await parent()
   const worker = child('w')
@@ -783,24 +767,19 @@ test('a handoff must be acknowledged, and only one replacement wins the race', a
   await worker.run('handoff', workerId, 'half built', 'finish it')
   assert.match(await worker.edit(), /awaiting acknowledgement/)
   t3.end('w')
-  const rivals = ['r1', 'r2', 'r3'].map((thread) => child(thread))
-  await assert.rejects(rivals[0].register(), /Acknowledge its handoff/)
+  assert.equal((await main.run('status')).handoffs[0].record.id, workerId)
   await main.run('ack', id, 'w', workerId)
-  const results = await Promise.allSettled(rivals.map((rival) => rival.register()))
-  const won = results.filter((result) => result.status === 'fulfilled')
-  assert.equal(won.length, 1)
-  assert.equal(won[0].value.generation, 2)
+  assert.deepEqual((await main.run('status')).handoffs, [])
 })
 
-test('readers share a checkout with one writer, and no one writes into another checkout', async (t) => {
-  const { t3, parent, tree, agent } = fixture(t)
-  const { main, child } = await parent()
+test('readers stay read-only while sharing a checkout with a writer', async (t) => {
+  const { parent, tree } = fixture(t)
+  const { child } = await parent()
   const writer = child('w', tree)
   await writer.register()
   for (const thread of ['r1', 'r2']) {
     const reader = child(thread, tree, 'investigator')
-    const { readOnly, generation } = await reader.register('read-only')
-    assert.deepEqual([readOnly, generation], [true, 1])
+    assert.equal((await reader.register('read-only')).readOnly, true)
     assert.equal(await reader.read(), null)
     assert.match(await reader.check('git diff'), /read-only/)
     assert.match(await reader.edit(), /read-only/)
@@ -820,23 +799,16 @@ test('readers share a checkout with one writer, and no one writes into another c
       assert.match(await reader.call(tool), /read-only/, tool)
   }
   assert.equal(await writer.edit(), null)
-  const intruder = { file_path: join(tree, 'file') }
-  assert.match(await main.call('Edit', intruder), /leased to thread w/)
-  const nested = agent('claude', 'p', tree, { agent_id: 'sub' })
-  assert.match(await nested.edit(), /leased to thread w/)
-  t3.end('w')
-  assert.equal(await main.call('Edit', intruder), null)
 })
 
 test('notebooks and patch moves respect the writer checkout and edits require targets', async (t) => {
   const { parent, repo, tree } = fixture(t)
-  const { main, child } = await parent('claude')
+  const { child } = await parent('claude')
   const writer = child('writer', tree)
   await writer.register()
   const notebook = (dir) => ({ notebook_path: join(dir, 'sample.ipynb') })
   assert.equal(await writer.call('NotebookEdit', notebook(tree)), null)
   assert.match(await writer.call('NotebookEdit', notebook(repo)), /outside/)
-  assert.match(await main.call('NotebookEdit', notebook(tree)), /leased/)
   for (const tool of ['Edit', 'Write', 'NotebookEdit', 'apply_patch']) {
     assert.match(await writer.call(tool), /target path/)
   }
@@ -850,23 +822,22 @@ test('notebooks and patch moves respect the writer checkout and edits require ta
   assert.match(await move(repo), /outside/)
 })
 
-test('records from the previous version keep working without a lease', async (t) => {
-  const { parent, state, record, repo } = fixture(t)
-  const { main, child } = await parent()
+test('old leases, generations and pending approvals do not block ordinary tasks', async (t) => {
+  const { parent, state, repo } = fixture(t)
+  const { main, child, id } = await parent()
+  const session = store(state, 'p')
+  const gate = { pending: { until: Date.now() + 300000 } }
+  writeFileSync(session.file, JSON.stringify({ ...session.read(), generation: 7, gate }))
+  writeFileSync(join(state, 'old.lease'), JSON.stringify({
+    thread: 'former', id: randomUUID(), cwd: repo, access: 'write', generation: 8,
+  }))
   const worker = child('w')
-  await worker.register()
-  for (const name of readdirSync(state)) {
-    const path = join(state, name)
-    if (name.endsWith('.lease')) rmSync(path)
-    else {
-      const { generation, sinceSave, assignmentId, ...old } = JSON.parse(readFileSync(path, 'utf8'))
-      writeFileSync(path, JSON.stringify(old))
-    }
-  }
-  assert.equal((await main.run('status')).active.cwd, repo)
+  const { assignmentId, ...record } = await worker.register()
+  writeFileSync(store(state, 'w').file, JSON.stringify(record))
+  assert.equal(await main.edit(), null)
   assert.equal(await worker.edit(), null)
-  assert.match(await main.edit(), /leased to thread w/)
-  assert.equal(record('p').generation, undefined)
+  await worker.run('finish', record.id)
+  assert.equal(session.finish(id, true), true)
 })
 
 test('a live assignment binds the checkout and role until the user takes over', async (t) => {
@@ -930,35 +901,4 @@ test('a known worker needs current T3 evidence even without a delegated prefix',
     assert.equal((await worker.run('status')).revoked, true)
   }
   assert.ok((await worker.run('finish', active.id)).finished)
-})
-
-test('a current worker cannot write with missing or mismatched lease identity', async (t) => {
-  const { parent, state, tree } = fixture(t)
-  const { child, main } = await parent()
-  const worker = child('w')
-  await worker.register()
-  const path = join(
-    state,
-    readdirSync(state).find((name) => name.endsWith('.lease')),
-  )
-  const lease = JSON.parse(readFileSync(path))
-  for (const change of [
-    { thread: 'x' },
-    { id: 'x' },
-    { parentThread: 'x' },
-    { parentId: 'x' },
-    { cwd: tree },
-    { generation: 2 },
-    { access: 'read-only' },
-  ]) {
-    writeFileSync(path, JSON.stringify({ ...lease, ...change }))
-    assert.match(await worker.edit(), /Stale checkout generation|Damaged checkout lease/)
-  }
-  assert.equal((await worker.run('status')).revoked, true)
-  rmSync(path)
-  assert.match(await worker.edit(), /Stale checkout generation/)
-  assert.match(await worker.dispatch(), /Stale checkout generation/)
-  assert.equal((await worker.run('status')).revoked, true)
-  assert.match(await main.edit(), /Missing checkout lease/)
-  await assert.rejects(child('replacement').register(), /Missing checkout lease/)
 })

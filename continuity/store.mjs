@@ -216,22 +216,11 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
       (!!r.sandbox && parent.sandbox?.status === 'active' && parent.sandbox.canDelegate && live(parent, seen)))
   }
 
-  function holder(cwd) {
-    const lease = readLease(leaseFile(cwd))
-    if (lease) return lease
-    const worker = records().find(
-      (r) => r.kind === 'worker' && !r.readOnly && sameCheckout(r.cwd, cwd) && live(r),
-    )
-    if (!worker || (worker.generation === undefined && !worker.assignmentId)) return worker
-    return { ...worker, missingLease: true }
-  }
-
-  function ownedBy(lease, record, thread) {
+  function ownedBy(lease, record) {
     return (
-      !!record &&
-      !lease.missingLease &&
-      lease.thread === thread &&
-      (!record.thread || record.thread === thread) &&
+      !!lease && lease.assignmentId === record.assignmentId &&
+      lease.thread === threadId &&
+      record.thread === threadId &&
       lease.id === record.id &&
       lease.generation === record.generation &&
       lease.parentThread === record.parentThread &&
@@ -245,73 +234,18 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
   }
 
   function canWrite(r) {
-    if (!r || r.sandbox || r.readOnly || !live(r) || r.reason === 'handoff') return false
-    const lease = holder(r.cwd)
-    return lease ? ownedBy(lease, r, threadId) : r.kind === 'main' && r.generation === undefined
-  }
-
-  function claimLocked(r) {
-    const prior = holder(r.cwd)
-    if (r.sandbox && prior && !sameCheckout(prior.cwd, r.cwd))
-      throw Error('Checkout lease path mismatch')
-    if (r.sandbox && r.generation !== (prior?.generation ?? 0) + 1)
-      throw Error('Unexpected checkout generation')
-    if (prior?.missingLease) throw Error('Missing checkout lease. Return to the parent')
-    if (prior && ownedBy(prior, r, threadId)) return
-    if (prior) {
-      const held = store(root, prior.thread).read()
-      const lending =
-        prior.thread === r.parentThread &&
-        prior.id === r.parentId &&
-        held?.kind === 'main' &&
-        ownedBy(prior, held, r.parentThread)
-      const restarting =
-        r.kind === 'main' &&
-        !r.generation &&
-        !prior.parentId &&
-        prior.thread === threadId &&
-        prior.id !== r.id &&
-        sameCheckout(prior.cwd, r.cwd)
-      if (!lending && !restarting) {
-        if (held?.id === prior.id && live(held)) {
-          if (held.parentId !== (r.parentId ?? r.id)) throw Error('Checkout already has a writer')
-          if (held.reason === 'handoff') throw Error('Checkout is leased. Acknowledge its handoff first')
-        }
-        assertStopped(prior)
-      }
-    }
-    r.generation = (prior?.generation ?? 0) + 1
-    publish(leaseFile(r.cwd), {
-      cwd: r.cwd,
-      generation: r.generation,
-      thread: threadId,
-      id: r.id,
-      access: 'write',
-      ...(r.sandbox ? { assignmentId: r.assignmentId, registering: r } : {}),
-      ...(r.parentId ? { parentThread: r.parentThread, parentId: r.parentId } : {}),
-      claimedAt: Date.now(),
-    })
+    return !!r && !r.sandbox && !r.readOnly && r.reason !== 'handoff' && live(r)
   }
 
   function assertStopped(lease) {
     if (!stopped(lease.thread, lease.parentThread))
-      throw Error(
-        `Checkout already has a writer. It is leased to thread ${lease.thread}, generation ` +
-          `${lease.generation ?? 0}. T3 does not prove that this thread and its descendants stopped`,
-      )
+      throw Error('Sandbox checkout is still leased to thread ' + lease.thread)
   }
 
   function leases() {
     return readdirSync(root)
       .filter((name) => name.endsWith('.lease'))
       .map((name) => readLease(join(root, name)))
-  }
-
-  function assertFree(path) {
-    const lease = leases()
-      .filter((entry) => within(entry.cwd, path))
-      .sort((a, b) => b.cwd.length - a.cwd.length)[0]
-    if (lease && lease.thread !== threadId) assertStopped(lease)
   }
 
   function save(record) {
@@ -352,7 +286,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
     live,
     canWrite,
     inUse,
-    assertFree,
     registerSandbox(assignment) {
       return change((current) => {
         const binding = sandboxBinding(assignment, threadId)
@@ -383,7 +316,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         }
         const { policyVersion } = assignment
         if (current) {
-          const lease = readLease(leaseFile(cwd))
           if (
             current.kind !== 'worker' ||
             current.readOnly !== false ||
@@ -392,17 +324,20 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
             current.sandbox.policyVersion !== policyVersion ||
             !!current.sandbox.canDelegate !== (assignment.canDelegate === true) ||
             Object.entries(binding).some(([key, value]) => current[key] !== value) ||
-            lease?.assignmentId !== assignmentId ||
-            !ownedBy(lease, current, threadId)
+            !ownedBy(existing, current)
           )
             throw Error('Sandbox assignment or ownership changed')
-          if (lease.registering) {
+          if (existing.registering) {
             save(current)
-            delete lease.registering
-            publish(leaseFile(cwd), lease)
+            delete existing.registering
+            publish(leaseFile(cwd), existing)
           }
           return current
         }
+        if (existing && !sameCheckout(existing.cwd, cwd)) throw Error('Checkout lease path mismatch')
+        if (binding.generation !== (existing?.generation ?? 0) + 1)
+          throw Error('Unexpected checkout generation')
+        if (existing) assertStopped(existing)
         const now = Date.now()
         const record = {
           ...binding,
@@ -415,21 +350,22 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
           updatedAt: now,
           ...progress,
         }
-        claimLocked(record)
+        const lease = {
+          cwd, generation: record.generation, thread: threadId, id: record.id, access: 'write',
+          assignmentId, parentThread, parentId, claimedAt: now,
+        }
+        publish(leaseFile(cwd), { ...lease, registering: record })
         save(record)
-        const lease = readLease(leaseFile(cwd))
-        delete lease.registering
         publish(leaseFile(cwd), lease)
         return record
       })
     },
     sandboxCall(binding, operation, progress) {
       return change((r) => {
-        const lease = r && readLease(leaseFile(r.cwd))
         if (!r?.sandbox || !live(r) || r.id !== binding.recordId ||
           r.assignmentId !== binding.assignmentId || r.generation !== binding.generation ||
           r.sandbox.policyVersion !== binding.policyVersion || r.reason === 'handoff' ||
-          lease?.assignmentId !== r.assignmentId || !ownedBy(lease, r, threadId))
+          !ownedBy(readLease(leaseFile(r.cwd)), r))
           throw Error('Stale sandbox ownership')
         if (operation === 'activate') {
           if (r.sandbox.status !== 'pending') throw Error('Sandbox already bound')
@@ -449,16 +385,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         return save({ ...r, updatedAt: Date.now() })
       })
     },
-    claim(id) {
-      return change((current) => {
-        active(current, id)
-        if (canWrite(current) && (current.kind === 'worker' || current.generation)) return current
-        if (current.kind === 'worker')
-          throw Error('Stale checkout generation. Another writer took over. Return to the parent')
-        claimLocked(current)
-        return save(current)
-      })
-    },
     setHighContext(id, high, { branch, head }) {
       return change((current) => {
         active(current, id)
@@ -468,23 +394,14 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         return true
       })
     },
-    admit(id, { write = false } = {}) {
+    admit(id) {
       return change((current) => {
         active(current, id)
-        if (write && !canWrite(current)) throw Error('Checkout ownership changed')
         return save({
           ...current,
           steps: current.steps + 1,
           updatedAt: Date.now(),
         })
-      })
-    },
-    updateGate(id, update) {
-      return change((current) => {
-        active(current, id)
-        const gate = update(current.gate ?? {}, current)
-        if (JSON.stringify(gate).length > 131072) throw Error('Too many pending verification records')
-        save({ ...current, gate })
       })
     },
     handoffs(parentId) {
@@ -501,9 +418,8 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
           role,
           cwd,
           readOnly,
-          generation,
           ...(assignmentId ? { assignmentId } : {}),
-          ...(sandbox ? { sandbox } : {}),
+          ...(sandbox ? { sandbox, generation } : {}),
         }))
     },
     acknowledge(parentId, childThread, childId) {
@@ -563,15 +479,8 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
               current.reason === 'handoff')
           )
             throw Error('Worker assignment changed')
-          if (current && !readOnly && !canWrite(current)) throw Error('Stale checkout generation')
         }
         if (current) return current
-        if (cwd && (kind === 'main' || parentThread) && !readOnly) {
-          const other = records().find(
-            (r) => r.kind === 'main' && r.id !== parentId && sameCheckout(r.cwd, cwd),
-          )
-          if (other) throw Error('Checkout already has a writer')
-        }
         const now = Date.now()
         const record = {
           id: randomUUID(),
@@ -585,8 +494,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
           updatedAt: now,
           ...progress,
         }
-        if (parentThread && readOnly) record.generation = holder(cwd)?.generation ?? 0
-        else if (parentThread && cwd) claimLocked(record)
         return save(record)
       })
     },
@@ -611,7 +518,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         if (
           automatic &&
           (current.reason === 'parked' ||
-            current.gate?.pending?.until > Date.now() ||
             (current.kind === 'main' && records().some((r) => r.parentId === id)))
         )
           return false

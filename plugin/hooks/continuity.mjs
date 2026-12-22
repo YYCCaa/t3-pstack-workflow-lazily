@@ -186,15 +186,10 @@ export function lifecycle(s, event, input, info) {
   return recovery ? recovery + '\n' + notice : notice
 }
 
-export function hook(provider, input, approve) {
+export function hook(provider, input) {
   const event = input.hook_event_name || input.hookEventName
   if (!hasRecords(root)) return provider === 'antigravity' ? {} : undefined
   const info = identify(input)
-  if (
-    info.thread &&
-    (event === 'UserPromptSubmit' || (event === 'PreInvocation' && input.invocationNum === 0))
-  )
-    approve?.(session(info.thread), input.prompt ?? input.lastUserInput)
   const s = info.thread && session(info.thread)
   const task = s && s.read()
   if (task?.kind === 'worker' && assignment(info.thread)?.takeover)
@@ -222,14 +217,9 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
     if (!active) return { thread, active }
     if (active.kind === 'main')
       return { thread, active, handoffs: s.handoffs(active.id), workers: s.workers(active.id) }
-    let revoked = active.thread !== thread || !matchesAssignment(assigned(thread, dir, file), active)
-    if (!revoked && !active.readOnly) {
-      try {
-        revoked = !s.canWrite(active)
-      } catch {
-        revoked = true
-      }
-    }
+    const revoked = active.thread !== thread ||
+      !matchesAssignment(assigned(thread, dir, file), active) ||
+      (!active.readOnly && !s.canWrite(active))
     return { thread, active, revoked }
   }
   if (action === 'ack') return { acknowledged: s.acknowledge(id, ...values) }
@@ -440,10 +430,7 @@ async function main() {
     process.stdin.setEncoding('utf8')
     for await (const chunk of process.stdin) if (body.length < 8_000_000) body += chunk
     try {
-      const input = JSON.parse(body)
-      const prompt = input.prompt ?? input.lastUserInput
-      const confirm = typeof prompt === 'string' && /^approve pstack /i.test(prompt.trim())
-      const output = hook(args[1], input, confirm ? (await import('./guard.mjs')).approve : undefined)
+      const output = hook(args[1], JSON.parse(body))
       if (output) console.log(JSON.stringify(output))
     } catch {
       if (args[1] === 'antigravity') console.log('{}')
@@ -455,12 +442,6 @@ async function main() {
   if (current && thread !== current) throw Error('Mismatched T3 thread')
   if (args[0] === 'read' || args[0] === 'guide') return desktopRead(thread, args[0], args.slice(1))
   if (args[0] === 'artifact' || args[0] === 'verify') return desktopVerification(thread, args[0], args.slice(1))
-  if (args[0] === 'attest') {
-    const s = session(thread)
-    const { attest } = await import('./guard.mjs')
-    console.log(JSON.stringify(attest(s, session(s.read()?.parentThread), args[1], args.slice(2))))
-    return
-  }
   console.log(JSON.stringify(cli(args, thread), null, 2))
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

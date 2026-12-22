@@ -33,7 +33,7 @@ inspect active workers with `continuity.mjs status`. Registered reviewers and
 testers can [add verification artifacts](continuity/README.md#desktop-verification-artifacts)
 and [run Git checks and Node tests](continuity/README.md#desktop-checks) through the installed MXC runtime.
 Ordinary chats remain outside Poteto. See [registration](continuity/README.md#registration)
-for the distinction between checkout ownership and MXC process isolation.
+for the distinction between assignment checks and MXC process isolation.
 
 Only native provider context usage triggers automatic checkpoint notices.
 At 75% the hook asks the main chat to save or the worker to hand off.

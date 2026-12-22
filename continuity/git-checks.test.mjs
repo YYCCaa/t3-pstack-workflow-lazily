@@ -13,7 +13,7 @@ import {
 import { devNull, homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertCleanWorktree, assertLease, assertVerified } from './git-checks.mjs'
+import { assertCleanWorktree, assertLease, assertRemoteKept, assertVerified } from './git-checks.mjs'
 import { gitFiles, prepareGit } from './git-overlay.mjs'
 
 const cli = fileURLToPath(new URL('git-checks.mjs', import.meta.url))
@@ -66,11 +66,12 @@ test('only clean, merged linked worktrees of the requested repo pass', (t) => {
   git('worktree', 'unlock', wt)
   git('config', 'status.showUntrackedFiles', 'no')
   mkdirSync(join(wt, 'dist'))
-  for (const file of ['dist/only-copy', '.env', 'notes']) {
-    writeFileSync(join(wt, file), 'unique')
-    assert.throws(clean, /changes/)
-    rmSync(join(wt, file))
-  }
+  writeFileSync(join(wt, 'dist/only-copy'), 'ignored')
+  writeFileSync(join(wt, '.env'), 'ignored')
+  clean()
+  writeFileSync(join(wt, 'notes'), 'untracked')
+  assert.throws(clean, /changes/)
+  for (const file of ['notes', 'dist/only-copy', '.env']) rmSync(join(wt, file))
   writeFileSync(join(wt, '.gitignore'), 'edited')
   assert.throws(clean, /changes/)
   git('-C', wt, 'add', '.gitignore')
@@ -120,6 +121,104 @@ test('only explicit branch leases with full object IDs may force', () => {
   assert.throws(() => assertLease('git push ' + pin + ' && git push --force'))
 })
 
+for (const command of [
+  'bash -lc "gh repo delete team/demo --yes"',
+  'bash -euo pipefail -c "gh repo delete team/demo"',
+  'powershell -NoProfile -ExecutionPolicy Bypass -Command "gh repo delete team/demo"',
+  "sh -c 'git push origin --delete demo'",
+  'zsh -c "cd demo && gh repo archive"',
+  'pwsh -Command "git push origin :demo"',
+  'powershell.exe -NoProfile -Command "gh repo edit --enable-wiki"',
+  'cmd /c "gh release delete v1"',
+  'gh api -X DELETE https://api.github.com/repos/team/demo/git/refs/heads/demo',
+  'gh api -X PATCH https://api.github.com/repos/team/demo',
+  'GH_TOKEN=$(gh auth token) gh repo delete team/demo',
+  'if ($x) {gh repo delete team/demo}',
+])
+  test(`refuses ${command}`, () => assert.throws(() => assertRemoteKept(command), /Ask the user/))
+
+test('remote repositories, releases, branches and settings cannot be deleted or changed', () => {
+  for (const command of [
+    'gh repo delete team/demo --yes',
+    '"C:\\Program Files\\GitHub CLI\\gh.exe" repo delete team/demo',
+    'cd demo && gh repo archive team/demo',
+    'gh repo edit --visibility public',
+    'gh release delete v1',
+    'gh release -R team/demo delete v1',
+    'gh -Rteam/demo release delete v1',
+    'gh --repo=team/demo pr merge 7 -d',
+    'gh repo --yes delete team/demo',
+    '& "C:\\Program Files (x86)\\GitHub CLI\\gh.exe" repo edit --enable-wiki',
+    '/usr/local/bin/gh release delete v2',
+    'git push --de origin demo',
+    'git push --pru origin',
+    'git push -vd origin demo',
+    'gh api --hostname github.com --method=patch /repos/team/demo/',
+    'gh api repos/team/demo -X=PATCH',
+    'gh api -Farchived=true repos/team/demo',
+    'gh api --field archived=true repos/team/demo',
+    'gh api --raw-field=description=test repos/team/demo',
+    'gh api --input=config.json repos/team/demo/rulesets',
+    'gh api -H "Accept: application/json" -XDELETE "repos/team/demo/releases/3?x=1&y=2"',
+    'gh pr merge 7 --squash --delete-branch',
+    'gh pr merge 7 -sd',
+    'gh pr merge --delete-branch',
+    'gh pr close 7 -d',
+    'git push origin --delete demo',
+    'git push -d origin demo',
+    'git -C repo push origin :demo',
+    'git push origin ":refs/heads/demo"',
+    'git push --prune origin',
+    'gh api -X DELETE repos/team/demo',
+    'gh api repos/team/demo -XPATCH -f visibility=public',
+    'gh api /repos/{owner}/{repo} -f archived=true',
+    'gh api --method=PUT repos/team/demo/rulesets/1 --input rule.json',
+    'gh api --method DELETE repos/team/demo/branches/main/protection',
+    'gh api -X DELETE repos/team/demo/git/refs/heads/demo',
+    'gh api -X DELETE repos/team/demo/releases/1',
+    "gh api graphql -f query='mutation { deleteRef(input: {refId: 1}) { clientMutationId } }'",
+  ])
+    assert.throws(() => assertRemoteKept(command), /Ask the user/, command)
+  for (const command of [
+    'rm -rf dist',
+    'git commit -m "refuse gh repo delete"',
+    'rg "gh repo delete" src',
+    `bash -lc "git commit -m 'refuse gh repo delete'"`,
+    'pwsh -Command "git push --dry-run origin --delete demo"',
+    'GH_TOKEN=$(gh auth token) gh pr merge 7 --squash',
+    'gh api https://api.github.com/repos/team/demo/issues/1/comments -f body=x',
+    'git branch -D demo',
+    "git stash push -- ':!package-lock.json'",
+    'git -C repo stash push -- ":!dist"',
+    'git push -u origin HEAD:demo',
+    'git push --dry-run origin demo',
+    'git push --dry-run origin --delete demo',
+    'git push -nd origin demo',
+    'git push --dr origin :demo',
+    'gh pr comment 7 --body "gh repo delete team/demo"',
+    'gh pr merge 7 --squash --body "no -d please"',
+    'gh api repos/team/demo/issues/7/comments -f body="see repos/team/demo"',
+    'gh api --method GET repos/team/demo --field page=2',
+    'gh api repos/team/demo/actions/secrets/token -X DELETE',
+    'gh api repos/team/demo/actions/variables/name -X PATCH',
+    'gh api repos/team/demo/releases -f tag_name=v1',
+    'git push origin refs/heads/demo:refs/heads/demo',
+    'gh repo view team/demo',
+    'gh release create v1',
+    'gh pr merge 7 --squash --match-head-commit ' + 'a'.repeat(40),
+    'gh pr merge 7 --delete-branch=false',
+    'gh pr create --title "delete the release"',
+    'gh api repos/team/demo',
+    'gh api repos/team/demo/rulesets',
+    'gh api -X GET repos/team/demo -f page=2',
+    'gh api repos/team/demo/pulls/7/comments -f body=done',
+    'gh api -X DELETE repos/team/demo/issues/comments/1',
+    'gh api -X PATCH repos/team/demo/pulls/7 -f title=new',
+    "gh api graphql -f query='query { viewer { login } }'",
+  ])
+    assertRemoteKept(command)
+})
+
 test('a fetch cannot silently renew an explicit lease after another writer pushes', (t) => {
   const { root, git, base, run } = fixture(t)
   const remote = join(root, 'remote.git')
@@ -151,7 +250,7 @@ test('verification binds both full commit IDs even when the trees match', (t) =>
   }
 })
 
-test('the pinned audit counts ignored files inside dist and holds closed unmerged PRs', (t) => {
+test('the pinned audit excludes build output and holds closed unmerged PRs', (t) => {
   const { root, wt, run, git } = fixture(t)
   const plugin =
     process.env.PSTACK_FIXTURE_PLUGIN ??
@@ -187,6 +286,6 @@ test('the pinned audit counts ignored files inside dist and holds closed unmerge
   mkdirSync(join(wt, 'dist'))
   for (const file of ['dist/a', 'dist/b', '.env']) writeFileSync(join(wt, file), 'unique')
   const dirty = audit()
-  assert.equal(dirty[3], 'ignored:3')
+  assert.equal(dirty[3], 'ignored:1')
   assert.equal(dirty[7], 'hold-ignored')
 })

@@ -64,11 +64,10 @@ export function assertCleanWorktree(repo, absoluteTarget) {
       '--porcelain',
       '-z',
       '--untracked-files=all',
-      '--ignored',
       '--ignore-submodules=none',
     ])
   ) {
-    throw Error('Worktree has changes, untracked files or ignored files')
+    throw Error('Worktree has changes or untracked files')
   }
   const head = git(target, ['rev-parse', '--verify', 'HEAD'])
   const base = cleanupBase(repo)
@@ -135,6 +134,83 @@ export function assertLease(command) {
       } else if (forcesPush(token)) {
         throw Error('Only an explicit branch and full OID lease may force a push')
       }
+    }
+  }
+}
+
+const settingsPath =
+  /^repos\/[^/]+\/[^/]+(?:\/(?:rulesets(?:\/[^/]+)?|transfer|collaborators\/[^/]+|keys(?:\/[^/]+)?|actions\/permissions(?:\/.*)?|branches\/.+\/(?:protection(?:\/.*)?|rename)))?$/i
+const deletablePath = /^repos\/[^/]+\/[^/]+\/(?:git\/refs\/heads\/.+|releases\/[^/]+)$/i
+
+function changesApi(args) {
+  let endpoint, method, data
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    const verb = /^(?:-X=?|--method(?:=|$))(.*)$/.exec(arg)
+    if (verb) method = (verb[1] || args[++i])?.toUpperCase()
+    else if (/^(?:-[fF]|--(?:raw-field|field|input)(?:=|$))/.test(arg)) {
+      data = true
+      if (/^(?:-[fF]|--(?:raw-field|field|input))$/.test(arg)) i++
+    } else if (/^(?:-H|-q|-t|--header|--hostname|--cache|--jq|--template|--preview)$/.test(arg)) i++
+    else if (!arg.startsWith('-')) endpoint ??= arg
+  }
+  const path = endpoint?.split('?')[0].replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\/|\/$/g, '')
+  if (path === 'graphql')
+    return /\b(?:deleteRef|createRepositoryRuleset|createBranchProtectionRule|(?:update|delete|archive|unarchive)(?:Repository|RepositoryRuleset|BranchProtectionRule))\b/.test(args.join(' '))
+  method ??= data ? 'POST' : 'GET'
+  return (method === 'DELETE' && deletablePath.test(path)) ||
+    (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && settingsPath.test(path))
+}
+
+function changesRemote(args, start) {
+  const command = []
+  for (let i = start; i < args.length && command.length < 3; i++) {
+    const arg = args[i]
+    if (arg === '-R' || arg === '--repo') i++
+    else if (arg === 'api' && !command.length) return changesApi(args.slice(i + 1))
+    else if (!arg.startsWith('-')) command.push(arg)
+  }
+  const gh = command.join(' ')
+  if (/^repo (?:delete|edit|rename|archive|unarchive|deploy-key (?:add|delete))(?: |$)/i.test(gh)) return true
+  if (/^release delete(?: |$)/i.test(gh)) return true
+  return /^pr (?:merge|close)(?: |$)/.test(gh) &&
+    args.slice(start).some(arg => /^(?:-[amrs]*d[amrs]*|--delete-branch)(?:=true)?$/.test(arg))
+}
+
+function deletesRef(args) {
+  if (args.some(arg => (arg.length >= 4 && '--dry-run'.startsWith(arg)) || /^-[qvud]*n[qvud]*$/.test(arg))) return false
+  return args.some(arg => /^(?::.|-[qvu]*d)/.test(arg) ||
+    (arg.length > 3 && ['--delete', '--prune'].some(flag => flag.startsWith(arg))))
+}
+
+function checkShell(exe, words, raw, start) {
+  const flag = exe === 'cmd' ? /^\/c$/i
+    : exe === 'pwsh' || exe === 'powershell' ? /^-(?:c|command)$/i
+    : /^-[a-z]*c$/
+  for (let i = start; i < words.length; i++) {
+    if (!flag.test(words[i])) continue
+    // Strip only the outer quotes so quoted messages stay one argument.
+    const script = /^(["'])(.*)\1$/s.exec(raw[i + 1])
+    if (script) assertRemoteKept(script[2])
+    return
+  }
+}
+
+export function assertRemoteKept(command) {
+  if (!/\b(?:git|gh)\b/i.test(command)) return
+  const plain = command.replace(/[\\\x60]\r?\n/g, '')
+  for (const part of plain.match(/(?:"[^"]*"|'[^']*'|[^;&|\r\n'"])+/g) ?? []) {
+    const raw = part.match(/(?:"[^"]*"|'[^']*'|[^\s'")])+/g) ?? []
+    const words = raw.map(word => word.replace(/['"\x60]/g, ''))
+    let git = false
+    for (const [i, word] of words.entries()) {
+      const exe = /(?:^|[/\\({])(gh|git|bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?$/i.exec(word)?.[1].toLowerCase()
+      if (exe === 'git') git = true
+      else if (git && word === 'stash') git = false
+      else if (exe && exe !== 'gh') checkShell(exe, words, raw, i + 1)
+      else if (exe === 'gh' ? changesRemote(words, i + 1) : git && word === 'push' && deletesRef(words.slice(i + 1)))
+        throw Error('This deletes or reconfigures the remote repository. Ask the user to do it themselves')
+      if (word === 'push') git = false
     }
   }
 }

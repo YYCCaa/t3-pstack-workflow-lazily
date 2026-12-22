@@ -20,6 +20,14 @@ function fixture(t) {
   return { s, cwd, dir, home, main }
 }
 
+test('main chats refuse remote deletions through Antigravity MCP calls', (t) => {
+  const { s, cwd } = fixture(t)
+  const run = args => guard(s, { toolCall: { name: 'call_mcp_tool', args }, cwd })
+  run({ ToolName: 'deploy' })
+  for (const key of ['ToolName', 'toolName', 'tool_name'])
+    assert.throws(() => run({ [key]: 'delete_branch' }), /Ask the user/)
+})
+
 test('force pushes require a pinned lease for the destination branch', (t) => {
   const { s, cwd } = fixture(t)
   const run = (cmd) => guard(s, shell(cmd, cwd))

@@ -119,9 +119,13 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if (['save', 'park', 'handoff'].includes(verb) && values.length >= 3 && values.length <= 5) return verb
 }
 
+function wrappedTool(tool, args) {
+  if (tool === 'call_mcp_tool') return args.ToolName ?? args.toolName ?? args.tool_name
+}
+
 export function delegationInput(tool, args) {
   if (/^(?:mcp__t3[-_]code(?:[-_]direct)?__|t3-code(?:-direct)?\.)?delegate_task$/i.test(tool)) return args
-  if (tool !== 'call_mcp_tool' || (args.ToolName ?? args.toolName ?? args.tool_name) !== 'delegate_task') return
+  if (wrappedTool(tool, args) !== 'delegate_task') return
   const input = args.Arguments ?? args.arguments ?? args.args
   return (typeof input === 'string' ? JSON.parse(input) : input) ?? {}
 }
@@ -209,7 +213,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
       if (!within(task.cwd, realTarget(path)))
         throw Error('Worker target is outside the assigned checkout')
   }
-  protect(s, task, tool, cmd)
+  protect(s, task, tool, cmd, wrappedTool(tool, args))
   if (!isNested) s.admit(task.id)
 }
 
@@ -218,10 +222,10 @@ export function protectSandboxCommand(command) {
       /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 
-function protect(s, task, tool, cmd) {
+function protect(s, task, tool, cmd, wrapped) {
   if (/(?:^|_)(?:force_push|worktree_remove)(?:_|$)/i.test(tool))
     throw Error('Use the guarded Git command')
-  if (/(?:^|[_.])delete_(?:repo|repository|branch|release)$/i.test(tool))
+  if ([tool, wrapped].some(name => /(?:^|[_.])delete_(?:repo|repository|branch|release)$/i.test(name)))
     throw Error('This deletes part of the remote repository. Ask the user to do it themselves')
   assertRemoteKept(cmd)
   const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)

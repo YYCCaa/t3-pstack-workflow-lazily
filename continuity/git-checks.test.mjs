@@ -121,6 +121,20 @@ test('only explicit branch leases with full object IDs may force', () => {
   assert.throws(() => assertLease('git push ' + pin + ' && git push --force'))
 })
 
+for (const command of [
+  'bash -lc "gh repo delete team/demo --yes"',
+  "sh -c 'git push origin --delete demo'",
+  'zsh -c "cd demo && gh repo archive"',
+  'pwsh -Command "git push origin :demo"',
+  'powershell.exe -NoProfile -Command "gh repo edit --enable-wiki"',
+  'cmd /c "gh release delete v1"',
+  'gh api -X DELETE https://api.github.com/repos/team/demo/git/refs/heads/demo',
+  'gh api -X PATCH https://api.github.com/repos/team/demo',
+  'GH_TOKEN=$(gh auth token) gh repo delete team/demo',
+  'if ($x) {gh repo delete team/demo}',
+])
+  test(`refuses ${command}`, () => assert.throws(() => assertRemoteKept(command), /Ask the user/))
+
 test('remote repositories, releases, branches and settings cannot be deleted or changed', () => {
   for (const command of [
     'gh repo delete team/demo --yes',
@@ -165,6 +179,12 @@ test('remote repositories, releases, branches and settings cannot be deleted or 
     assert.throws(() => assertRemoteKept(command), /Ask the user/, command)
   for (const command of [
     'rm -rf dist',
+    'git commit -m "refuse gh repo delete"',
+    'rg "gh repo delete" src',
+    `bash -lc "git commit -m 'refuse gh repo delete'"`,
+    'pwsh -Command "git push --dry-run origin --delete demo"',
+    'GH_TOKEN=$(gh auth token) gh pr merge 7 --squash',
+    'gh api https://api.github.com/repos/team/demo/issues/1/comments -f body=x',
     'git branch -D demo',
     'git push -u origin HEAD:demo',
     'git push --dry-run origin demo',

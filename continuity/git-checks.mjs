@@ -154,7 +154,7 @@ function changesApi(args) {
     } else if (/^(?:-H|-q|-t|--header|--hostname|--cache|--jq|--template|--preview)$/.test(arg)) i++
     else if (!arg.startsWith('-')) endpoint ??= arg
   }
-  const path = endpoint?.split('?')[0].replace(/^\/|\/$/g, '')
+  const path = endpoint?.split('?')[0].replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\/|\/$/g, '')
   if (path === 'graphql')
     return /\b(?:deleteRef|createRepositoryRuleset|createBranchProtectionRule|(?:update|delete|archive|unarchive)(?:Repository|RepositoryRuleset|BranchProtectionRule))\b/.test(args.join(' '))
   method ??= data ? 'POST' : 'GET'
@@ -162,9 +162,9 @@ function changesApi(args) {
     (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && settingsPath.test(path))
 }
 
-function changesRemote(args) {
+function changesRemote(args, start) {
   const command = []
-  for (let i = 0; i < args.length && command.length < 3; i++) {
+  for (let i = start; i < args.length && command.length < 3; i++) {
     const arg = args[i]
     if (arg === '-R' || arg === '--repo') i++
     else if (arg === 'api' && !command.length) return changesApi(args.slice(i + 1))
@@ -174,7 +174,7 @@ function changesRemote(args) {
   if (/^repo (?:delete|edit|rename|archive|unarchive|deploy-key (?:add|delete))(?: |$)/i.test(gh)) return true
   if (/^release delete(?: |$)/i.test(gh)) return true
   return /^pr (?:merge|close)(?: |$)/.test(gh) &&
-    args.some(arg => /^(?:-[amrs]*d[amrs]*|--delete-branch)(?:=true)?$/.test(arg))
+    args.slice(start).some(arg => /^(?:-[amrs]*d[amrs]*|--delete-branch)(?:=true)?$/.test(arg))
 }
 
 function deletesRef(args) {
@@ -183,17 +183,34 @@ function deletesRef(args) {
     (arg.length > 3 && ['--delete', '--prune'].some(flag => flag.startsWith(arg))))
 }
 
+function checkShell(exe, words, raw, start) {
+  const flag = exe === 'cmd' ? /^\/c$/i
+    : exe === 'pwsh' || exe === 'powershell' ? /^-(?:c|command)$/i
+    : /^-[a-z]*c$/
+  for (let i = start; i < words.length && /^[-/]/.test(words[i]); i++) {
+    if (!flag.test(words[i])) continue
+    // Strip only the outer quotes so quoted messages stay one argument.
+    const script = /^(["'])(.*)\1$/s.exec(raw[i + 1])
+    if (script) assertRemoteKept(script[2])
+    return
+  }
+}
+
 export function assertRemoteKept(command) {
   if (!/\b(?:git|gh)\b/i.test(command)) return
   const plain = command.replace(/[\\\x60]\r?\n/g, '')
   for (const part of plain.match(/(?:"[^"]*"|'[^']*'|[^;&|\r\n'"])+/g) ?? []) {
-    const words = part.match(/(?:"[^"]*"|'[^']*'|[^\s'")])+/g)?.map(word => word.replace(/['"\x60]/g, '')) ?? []
-    const index = words.findIndex(word => /(?:^|[/\\(])(?:gh|git)(?:\.exe)?$/i.test(word))
-    if (index < 0) continue
-    const args = words.slice(index + 1)
-    const push = args.indexOf('push')
-    if (/gh(?:\.exe)?$/i.test(words[index]) ? changesRemote(args) : push >= 0 && deletesRef(args.slice(push + 1)))
-      throw Error('This deletes or reconfigures the remote repository. Ask the user to do it themselves')
+    const raw = part.match(/(?:"[^"]*"|'[^']*'|[^\s'")])+/g) ?? []
+    const words = raw.map(word => word.replace(/['"\x60]/g, ''))
+    let git = false
+    for (const [i, word] of words.entries()) {
+      const exe = /(?:^|[/\\({])(gh|git|bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?$/i.exec(word)?.[1].toLowerCase()
+      if (exe === 'git') git = true
+      else if (exe && exe !== 'gh') checkShell(exe, words, raw, i + 1)
+      else if (exe === 'gh' ? changesRemote(words, i + 1) : git && word === 'push' && deletesRef(words.slice(i + 1)))
+        throw Error('This deletes or reconfigures the remote repository. Ask the user to do it themselves')
+      if (word === 'push') git = false
+    }
   }
 }
 

@@ -36,7 +36,7 @@ Outside enrolled sessions, use `node "<plugin root>/hooks/continuity.mjs"` for t
 
 ## Protected operations
 
-Only use these hooks while manually active. Do not bypass denials. Mark inspection workers read-only. Follow Shipping for independent verification. Never carry a verdict across a head or base change. The hook refuses to delete a remote repository, release or branch, or to change repository settings. Ask the user to do these themselves.
+Only use these hooks while manually active. Do not bypass denials. Mark inspection workers read-only. Follow Shipping for independent verification. Never carry a verdict across a head or base change. The hook refuses to delete a remote repository, release or branch. It also refuses `gh repo` edits, renames, archiving, unarchiving and deploy key changes, plus `gh api` writes to the repository itself, rulesets, branch protection, transfers, collaborators, deploy keys and Actions permissions. Ask the user to do these themselves.
 
 ## Subagents
 

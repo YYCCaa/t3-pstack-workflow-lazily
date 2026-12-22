@@ -83,7 +83,7 @@ export function toolRegistry(z, { role, layout, sessionId, instanceId, model, ca
       add(name, 'Manage one delegated task.', { taskId: path }, ({ taskId }, signal) =>
         taskControl(server, name, { taskId }, signal))
   }
-  if (role === 'implementation') add('commit', 'Publish approved implementation files.', { request: z.object({
+  if (role === 'implementation') add('commit', 'Commit the listed paths to your worker branch.', { request: z.object({
     requestId: z.string(), expectedTip: z.string(), paths: z.array(path), message: z.string(),
   }).strict() })
   if (role === 'auditor') add('transcript', 'Read the scoped transcript for an audit.', {})

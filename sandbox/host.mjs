@@ -11,9 +11,9 @@ import { auditDirectory, saveCheckpoint } from './checkpoint.mjs'
 import { artifactBase, reserveArtifacts } from './artifacts.mjs'
 
 const uuid = () => randomUUID().replaceAll('-', '')
-const policyVersion = 'mxc-2'
+const policyVersion = 'mxc-3'
 
-export function host({ root, registry, authorize, enabled, check, transcript, onRegistered, onPublished }) {
+export function host({ root, registry, authorize, enabled, transcript, onRegistered, onPublished }) {
   checkedRoot(root)
   const db = new DatabaseSync(join(root, 'assignments.sqlite'))
   db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, key TEXT UNIQUE, data TEXT);' +
@@ -89,7 +89,7 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
         return transcript(a.assignmentId)
       }
       if (op === 'commit') {
-        if (!check || a.role !== 'implementation') throw Error('Commit unavailable')
+        if (a.role !== 'implementation') throw Error('Commit unavailable')
         const { commit } = await import('./commit.mjs')
         const runGit = commitGit(a)
         const result = await commit(a, request.request, {
@@ -102,17 +102,10 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
             return output
           },
           check: async tree => {
-            a.proposedTree = tree
-            delete a.checkedTree
-            save(a, 'active')
             const verified = await workload(a, [gitExe, 'fsck', '--strict', '--no-dangling', tree],
               { signal: controller.signal })
-            if (verified.exitCode || verified.stderr || await check(a.assignmentId, tree) !== true)
-              return false
             current(s)
-            a.checkedTree = tree
-            save(a, 'active')
-            return true
+            return verified.exitCode === 0 && !verified.stderr
           },
         })
         a.expectedTip = result.newTip
@@ -242,7 +235,7 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
     if (!clientRequestId?.trim() || !goal?.trim() || !['implementation', 'tester', 'auditor'].includes(role))
       throw Error('Invalid dispatch')
     const key = JSON.stringify([parentId, clientRequestId])
-    const spec = JSON.stringify([parentThread, role, goal, previous, owner.base, owner.allowedPaths ?? [],
+    const spec = JSON.stringify([parentThread, role, goal, previous, owner.base,
       owner.tools ?? [], owner.evidence ?? [], owner.childThread, owner.assignmentId, owner.canDelegate,
       owner.instanceId, owner.model, owner.isolation, owner.driver, owner.parentSessionId])
     let a = JSON.parse(db.prepare('SELECT data FROM jobs WHERE key=?').get(key)?.data ?? 'null')
@@ -257,8 +250,7 @@ export function host({ root, registry, authorize, enabled, check, transcript, on
         instanceId: owner.instanceId, model: owner.model, driver: owner.driver, parentSessionId: owner.parentSessionId,
         workerId: prior?.workerId ?? uuid(), generation: (prior?.generation ?? 0) + 1,
         base: owner.base, expectedTip: owner.base, policyVersion, canDelegate: owner.canDelegate === true,
-        allowedPaths: [...(owner.allowedPaths ?? [])], tools: [...(owner.tools ?? [])],
-        evidence: [...(owner.evidence ?? [])], status: 'reserved' }
+        tools: [...(owner.tools ?? [])], evidence: [...(owner.evidence ?? [])], status: 'reserved' }
       parent(a)
       db.prepare('INSERT INTO jobs VALUES (?,?,?)').run(a.assignmentId, key, JSON.stringify(a))
     }

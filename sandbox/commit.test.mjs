@@ -42,7 +42,7 @@ async function repository(t) {
     const assignment = {
       assignmentId: 'assignment-' + workerId, workerId, role: 'implementation', generation: 1,
       ref: 'refs/heads/' + branch, expectedTip, cwd, gitDir, commonDir: join(parent, '.git'),
-      commitScratch: join(root, 'indexes-' + workerId), allowedPaths: ['tracked', 'delete', 'sub/-[literal]'],
+      commitScratch: join(root, 'indexes-' + workerId),
     }
     const request = { requestId: 'first', expectedTip, paths: ['tracked'], message: 'change\n\n--body\n' }
     const services = {
@@ -126,20 +126,19 @@ for (const when of ['before', 'after']) {
   })
 }
 
-test('malformed requests and unauthorized paths fail before invoking Git', async t => {
+test('malformed requests and invalid paths fail before invoking Git', async t => {
   const worker = await repository(t)
   const { assignment, request, services, tip } = await worker('validate')
   let calls = 0
   services.git = async () => { calls++; throw new Error('unexpected Git invocation') }
   for (const change of [
     { requestId: '' }, { expectedTip: 'HEAD' }, { message: '\0' }, { message: '  ' },
-    { paths: [] }, { paths: ['tracked', 'tracked'] }, { paths: ['not-allowed'] },
+    { paths: [] }, { paths: ['tracked', 'tracked'] }, { paths: ['tracked', 'Tracked'] },
     { paths: 'tracked' }, { ref: assignment.ref }, { env: {} },
   ]) await assert.rejects(commit(assignment, { ...request, ...change }, services))
   for (const path of ['../file', 'a//b', './file', '.GiT/config', '.gitmodules', 'git~1/index',
     '/root', 'C:/file', '\\\\server\\share', 'file:ads', 'NUL.txt', 'con ', 'file.', ':(glob)*', 'x\0']) {
-    const a = { ...assignment, allowedPaths: [path] }
-    await assert.rejects(commit(a, { ...request, paths: [path] }, services))
+    await assert.rejects(commit(assignment, { ...request, paths: [path] }, services))
   }
   for (const change of [
     { ref: 'refs/heads/workers/validate/other' }, { role: 'tester' }, { role: 'auditor' },
@@ -151,12 +150,12 @@ test('malformed requests and unauthorized paths fail before invoking Git', async
 
 test('refuses links, directories, unchanged and missing files', async t => {
   const worker = await repository(t)
-  const { assignment, request, run, tip, cwd } = await worker('files')
+  const { request, run, tip, cwd } = await worker('files')
   await mkdir(join(cwd, 'directory'))
   await link(join(cwd, 'tracked'), join(cwd, 'hard'))
   await symlink(join(cwd, 'directory'), join(cwd, 'alias'), 'junction')
   for (const path of ['alias/new', 'directory', 'hard', 'delete', 'absent']) {
-    assignment.allowedPaths = request.paths = [path]
+    request.paths = [path]
     await assert.rejects(run(), /Redirected|regular|unchanged/)
   }
   assert.equal(await tip(), request.expectedTip)
@@ -224,6 +223,8 @@ test('failed checks and revocation leave the branch and managed index alone', as
   const { services, run, git, tip, request } = await worker('checks')
   services.check = async () => false
   await assert.rejects(run(), /check failed/)
+  assert.equal(await tip(), request.expectedTip)
+  assert.equal(await git(['diff', '--cached']), '')
   let active = true
   services.check = async () => { active = false; return true }
   services.assertCurrent = async () => { if (!active) throw new Error('revoked') }

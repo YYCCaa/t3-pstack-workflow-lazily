@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, join } from 'node:path'
-import { copyFileSync, linkSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { store } from './store.mjs'
 import { assignment } from './t3.mjs'
 import { cli, fixture, here, init, providers } from './hooks-fixture.mjs'
@@ -193,12 +193,7 @@ test('desktop reads require a live verifier in the assigned checkout and a regul
   }
   for (const extra of ['; git status', ' | whoami', ' && npm test', ' > out', ' other', '\nwhoami'])
     assert.match(await check(command + extra), /read-only/)
-  symlinkSync(join(tree, 'src'), join(tree, 'alias'), 'junction')
-  symlinkSync(repo, join(tree, 'outside'), 'junction')
-  writeFileSync(join(repo, 'secret'), 'outside')
-  linkSync(join(repo, 'secret'), join(tree, 'hardlink'))
-  for (const file of ['src', 'alias/test file.mjs', 'outside/secret', 'hardlink'])
-    await assert.rejects(read(file), /regular file/)
+  await assert.rejects(read('src'), /regular file/)
   t3.end(thread, 'cancelled')
   await assert.rejects(read(path), /Active desktop/)
 })

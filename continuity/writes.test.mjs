@@ -46,6 +46,40 @@ test('provider tools and shells respect the destination of each write', async t 
   Object.assign(process.env, { TMPDIR: home, TMP: home, TEMP: home })
   const body = "don't run these\n> quoted line\nrm old code\nmkdir later"
   const cases = [
+    ['PowerShell', 'Remove-Item -Recurse -Force $env:TEMP\\s -ErrorAction SilentlyContinue', '../s'],
+    ['PowerShell', 'mkdir .audit\\poteto\\x\\e -EA 0', '.audit/poteto/x/e'],
+    ['PowerShell', 'Copy-Item a $env:TEMP\\b -ErrorAction Stop', '../b'],
+    ...'WarningAction WA InformationAction ProgressAction ErrorVariable EV WarningVariable WV InformationVariable OutVariable OV OutBuffer OB PipelineVariable PV'
+      .split(' ').map(flag => ['PowerShell', 'Remove-Item ../s -' + flag + ' value', '../s']),
+    ['PowerShell', 'Remove-Item -EA:Stop src/a.js', 'src/a.js'],
+    ['PowerShell', '$f = ".audit\\poteto\\x\\b.md"; Set-Content $f x', '.audit/poteto/x/b.md'],
+    ['PowerShell', '$p = "src/a.js"; Set-Content $p x', 'src/a.js'],
+    ['PowerShell', "$d='.audit/poteto/x'; $f = Join-Path $D plan.md; Set-Content $f x", plan],
+    ['PowerShell', 'Set-Content (Join-Path $env:TEMP "a b") x', '../a b'],
+    ['PowerShell', '$d = ".audit/poteto/x"; $n = "plan.md"; echo x > (Join-Path $d $n)', plan],
+    ['PowerShell', '$d = ".audit/poteto/x"; foreach ($d in $dirs) { Set-Content $d x }', '.'],
+    ['PowerShell', '$d = ".audit/poteto/x"; $f = (Join-Path $d plan.md); echo x > $f', plan],
+    ['PowerShell', '$f = "a"; $f = Get-Location; Set-Content $f x', '.'],
+    ['PowerShell', '$f = "a"; $f = (Get-Date); Set-Content $f x', '.'],
+    ['PowerShell', 'Set-Content (Join-Path $unknown x) y', '.'],
+    ['Bash', 'D=.audit/poteto/x; echo a > "$D/b.md"', '.audit/poteto/x/b.md'],
+    ['Bash', 'export D=.audit/poteto/x; F="${D}/plan.md"; echo a > "$F"', plan],
+    ['Bash', 'D=src; (D=.audit/poteto/x; echo x > "$D/plan.md"); touch $D/a.js', plan, 'src/a.js'],
+    ['Bash', 'D=src; D=$(pwd); touch "$D/a.js"', '.'],
+    ['Bash', 'D=src; for D in a b; do touch "$D"; done', '.'],
+    ['Bash', 'D=src; D=other echo x; touch "$D/a.js"', 'src/a.js'],
+    ['Bash', 'D=src; cd sub; touch "$D/a.js"', 'sub/src/a.js'],
+    ['Bash', 'D=src; touch "$d/a.js"', '.'],
+    ['Bash', 'perl -Ilib t/x.t'],
+    ['Bash', 'perl -MList::Util -e "print 1"'],
+    ['Bash', 'perl -e "print 1" -- -i'],
+    ['Bash', "sed -e 's/a/i/' src/a.js"],
+    ['Bash', "sed -finput.sed src/a.js"],
+    ['Bash', "sed -e '-i' src/a.js"],
+    ['Bash', "perl -Ilib -pi -e 's/a/b/' src/a.js", 'src/a.js'],
+    ['Bash', "sed --in-place=.bak 's/a/b/' src/a.js", 'src/a.js'],
+    ['Bash', "sed -ni 's/a/b/p' src/a.js", 'src/a.js'],
+    ...['-i', '-pi', '-ni', '-i.bak'].map(flag => ['Bash', 'perl ' + flag + ' -e "s/a/b/" src/a.js', 'src/a.js']),
     ['PowerShell', 'New-Item -ItemType Directory -Force .audit\\poteto\\x\\evidence', '.audit/poteto/x/evidence'],
     ['PowerShell', 'New-Item -Path .audit/poteto/x -Name plan.md -Type File', plan],
     ['PowerShell', 'ni -ItemT:File -Pa:.audit/poteto/x -Na:plan.md', plan],
@@ -125,6 +159,17 @@ test('provider tools and shells respect the destination of each write', async t 
     } else assert.equal(reason, undefined)
     assert.deepEqual(writes(tool, {}, command, repo), files.map(file => join(repo, file)))
   })
+  if (process.platform === 'win32') for (const [provider, command, shell, denied] of [
+    ['codex', 'Write-Output "a `" > b"', undefined, false],
+    ['codex', 'Write-Output "src\\"; rm b', undefined, true],
+    ['codex', 'Write-Output "src\\"; rm b', 'bash', false],
+    ['codex', 'Write-Output "a `" > b"', 'pwsh', false],
+    ['claude', 'rg "a \\" > b" src', undefined, false],
+  ]) await t.test(provider + ' Bash ' + command + ' ' + shell, async () => {
+    const reason = await check(provider, 'Bash', { command, shell })
+    if (denied) assert.match(reason, refusal)
+    else assert.equal(reason, undefined)
+  })
   for (const command of [
     'cat x > src/y', 'cat <<EOF >>src/y\nhello\nEOF', 'echo hi | tee src/y',
     'sed -i s/a/b/ src/y', 'perl -pi -e "s/a/b/" src/y', 'cp x src/y', 'mv x src/y',
@@ -155,6 +200,7 @@ test('provider tools and shells respect the destination of each write', async t 
   assert.match(await check('codex', 'exec_command', { cmd: 'rm x', workdir: tree }, bare), refusal)
   assert.match(await check('codex', 'apply_patch', { input: '*** Update File: ../outside\n*** Move to: x' }), refusal)
   assert.match(await check('codex', 'exec', { code: 'await tools.exec_command({cmd:"ls"}); await tools.exec_command({cmd:"git add ."})' }), refusal)
+  assert.equal(await check('codex', 'exec', { code: 'await tools.exec_command({cmd:\'rg "a \\\\" > b" src\', shell:"bash"})' }), undefined)
   assert.match(await check('codex', 'exec', 'await tools.apply_patch("*** Add File: x\\n+hi")'), refusal)
   for (const name of ['edit_file', 'write_file', 'multi_replace_file_content', 'replace_file_content', 'write_to_file'])
     assert.match(await check('antigravity', name, { TargetFile: join(tree, 'file') }, bare), refusal)

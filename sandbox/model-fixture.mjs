@@ -132,6 +132,7 @@ export async function modelFixture(cwd, selection) {
       const { messages, tools = [] } = request
       const names = (tools[0]?.functionDeclarations ?? tools).map(t => t.name)
       const prompt = JSON.stringify(messages ?? request.input ?? request.contents)
+      const followup = prompt.includes('sandbox-after-idle') && prompt.includes(answer)
       const isParent = prompt.includes('sandbox-parent-turn')
       const active = names.includes(native ? 'read' : 'mcp__sandbox__read') &&
         (isParent || prompt.includes('sandbox-fixture-turn'))
@@ -158,7 +159,8 @@ export async function modelFixture(cwd, selection) {
         res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n')
       }
       send('message_start', { message: {
-        id: 'msg_fixture_' + turn.errors.length, type: 'message', role: 'assistant', model: request.model,
+        id: followup ? 'msg_after_idle' : 'msg_fixture_' + turn.errors.length,
+        type: 'message', role: 'assistant', model: request.model,
         content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 },
       } })
       send('content_block_start', { index: 0, content_block: next ?

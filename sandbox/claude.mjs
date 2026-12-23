@@ -6,9 +6,21 @@ export async function claudeProvider(t3Server, { fixture = false } = {}) {
   const resolve = createRequire(join(t3Server, 'package.json')).resolve
   const sdk = await import(pathToFileURL(resolve('@anthropic-ai/claude-agent-sdk')))
   const { z } = await import(pathToFileURL(resolve('zod')))
-  return ({ role, layout, model }) => (options, registry) => {
+  return ({ role, layout, model }) => {
     const main = role === 'main'
-    if (main && options.resume) throw Error('Protected main cannot resume a native session')
+    let nativeId
+    return (options, registry) => {
+      const { sessionId, resume, resumeSessionAt, forkSession } = options
+      if (main && (forkSession || resumeSessionAt !== undefined ||
+          (resume !== undefined && (!nativeId || resume !== nativeId || sessionId !== undefined)) ||
+          (nativeId && sessionId !== undefined && sessionId !== nativeId)))
+        throw Error('Protected main cannot resume a foreign or forked session')
+      const result = configure(main, layout, model, options, registry)
+      if (main) nativeId ??= sessionId
+      return result
+    }
+  }
+  function configure(main, layout, model, options, registry) {
     if (options.model !== undefined && options.model !== model && options.model !== model + '[1m]')
       throw Error('Claude model changed')
     const tools = registry(z).map(({ name, description, inputSchema, invoke }) =>

@@ -9,6 +9,17 @@ import { fixture } from './fixture.mjs'
 import { gitExe } from './worktree.mjs'
 import { workload, commitGit } from './mxc.mjs'
 
+test('cmd preserves quoted for options without changing other executables', async t => {
+  const a = fixture(t).worker()
+  const shell = argv => tool(a, { op: 'shell', argv })
+  for (const cmd of ['cmd', 'CMD.EXE']) {
+    const result = await shell([cmd, '/d', '/c', 'for /f "tokens=2 delims=:" %A in ("key:value") do @echo %A'])
+    assert.equal(result.stdout.trim(), 'value', result.stderr)
+  }
+  const node = await shell([process.execPath, '-e', 'console.log("one argument")'])
+  assert.equal(node.stdout.trim(), 'one argument', node.stderr)
+})
+
 test('edit creates missing parents inside the checkout', async t => {
   const a = fixture(t).worker()
   const edit = path => tool(a, { op: 'edit', path, text: 'new' })

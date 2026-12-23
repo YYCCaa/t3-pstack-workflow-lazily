@@ -22,7 +22,8 @@ async function taskControl(server, name, args, signal) {
   const { result } = await response.json()
   if (!result || result.isError) {
     if (name === 'delegate_task') {
-      const code = result?.structuredContent?.code
+      let code
+      try { code = JSON.parse(result?.content?.[0]?.text)?.code } catch {}
       const reason = code === 'model_unavailable' ? 'The model is unavailable.'
         : code === 'provider_unavailable' ? 'The provider is unavailable.' : 'T3 refused the dispatch.'
       throw new DispatchError(reason + ' Check the target with orchestrator_capabilities and verify the task options.')

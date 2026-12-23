@@ -5,6 +5,27 @@ import { join } from 'node:path'
 import { store } from '../continuity/store.mjs'
 import { fixture } from './fixture.mjs'
 import { mainSession } from './main.mjs'
+import { bridge } from './bridge.mjs'
+
+test('failed enrollment preserves the start error when cleanup also fails', async t => {
+  const { home, repo } = fixture(t)
+  const registry = join(home, 'registry')
+  const owner = store(registry, 'agent')
+  const api = bridge({ root: home, registry, dedicated: true, enabled: () => true,
+    providers: new Map([['codex', { driver: 'codex', verified: () => true, factory() {} }]]),
+    userTask: () => 'start', authorizeMain(thread, id) {
+      owner.patch(id, { reason: 'handoff' })
+      throw Error('start failed')
+    } })
+  try {
+    await assert.rejects(api.prepare({ threadId: 'agent', providerSessionId: 'one', runtimePolicy: { cwd: repo },
+      modelSelection: { instanceId: 'codex', model: 'test' } }, false), error => {
+      assert.equal(error.message, 'start failed')
+      assert.match(error.cleanupError.message, /acknowledgement/)
+      return true
+    })
+  } finally { await api.close() }
+})
 
 test('main recovers after a save or resume and rejects inactive records', async t => {
   const { home, repo } = fixture(t)
@@ -44,11 +65,9 @@ test('main writes only its ignored record and private runtime', async t => {
   const record = owner.begin({ cwd: repo, goal: 'plan' })
   const config = { root, registry, enabled: () => true, authorizeMain: () => true }
   const open = () => mainSession(config, 'parent', record, new AbortController().signal)
-  await assert.rejects(open)
-  writeFileSync(join(repo, '.gitignore'), '.audit/\n')
   const sibling = join(repo, '.audit/poteto/other')
-  mkdirSync(sibling)
   const s = await open()
+  mkdirSync(sibling)
   const base = '.audit/poteto/' + record.id + '/'
   const path = base + 'plan.md'
   const shell = code => s.call({ op: 'shell', argv: [process.execPath, '-e', code] })

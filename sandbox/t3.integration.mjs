@@ -238,10 +238,10 @@ test('opt-in preload binds all roles to the parent projection before the first c
   }))
   const db = new DatabaseSync(join(data, 'statev2.sqlite'))
   db.exec(`
-    CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, payload_json TEXT, deleted_at TEXT, archived_at TEXT);
     CREATE TABLE orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY, thread_id TEXT,
       child_thread_id TEXT, status TEXT, completed_at TEXT);
-    INSERT INTO orchestration_v2_projection_threads VALUES ('parent',NULL,NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('parent','{"createdBy":"user"}',NULL,NULL);
   `)
   db.close()
   async function exercise(api, main, db, policyFile) {

@@ -1,11 +1,48 @@
 param(
-    [ValidateSet('Start','Status','Stop','Pair','Open','Run','Watch')][string]$Action = 'Status',
+    [ValidateSet('Start','Status','Stop','Pair','Open','Run','Watch','AgentsOn','AgentsOff')][string]$Action = 'Status',
     [string]$Release = "$env:LOCALAPPDATA\Programs\T3WorkerSandbox\releases\0.1.16-r3",
     [string]$ProfileDir = "$HOME\.t3-mxc",
     [ValidateRange(1024,65535)][int]$Port = 37731,
     [switch]$RequireCurrent
 )
 $ErrorActionPreference = 'Stop'
+if ($Action -in 'AgentsOn','AgentsOff','Status') {
+    $policyDir = "$ProfileDir\userdata\poteto-mxc"
+    if (!(Test-Path -LiteralPath "$policyDir\protected-only" -PathType Leaf)) {
+        throw 'Expected a dedicated worker profile'
+    }
+    $path = "$policyDir\policy.json"
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+        if ($Action -ne 'Status') { throw "Missing policy.json at $path" }
+        $settings = [System.Text.Json.Nodes.JsonObject]::new()
+    } else {
+        $json = [IO.File]::ReadAllText($path)
+        try { $settings = [System.Text.Json.Nodes.JsonNode]::Parse($json) }
+        catch { throw "Invalid policy.json at $path. Expected a JSON object." }
+        if ($settings -isnot [System.Text.Json.Nodes.JsonObject]) {
+            throw "Invalid policy.json at $path. Expected a JSON object."
+        }
+    }
+    if ($Action -ne 'Status') {
+        $settings['agentThreads'] = [System.Text.Json.Nodes.JsonValue]::Create([bool]($Action -eq 'AgentsOn'))
+        $temp = "$path.$PID.tmp"
+        try {
+            $options = [System.Text.Json.JsonSerializerOptions]::new()
+            $options.WriteIndented = $true
+            $options.Encoder = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
+            [IO.File]::WriteAllText($temp, $settings.ToJsonString($options))
+            [IO.File]::Move($temp, $path, $true)
+        } finally {
+            [IO.File]::Delete($temp)
+        }
+    }
+    if ($settings['agentThreads'] -and $settings['agentThreads'].ToJsonString() -ceq 'true') {
+        'Agent threads allowed'
+    } else {
+        'Agent threads disabled'
+    }
+    if ($Action -ne 'Status') { return }
+}
 if ($Action -eq 'Run') {
     # Keep retry behavior identical for user sign-in and on-demand task starts.
     foreach ($delay in 0, 5, 15, 60) {

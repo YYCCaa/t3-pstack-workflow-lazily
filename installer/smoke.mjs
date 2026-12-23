@@ -94,6 +94,19 @@ try {
   const policyPath = join(protectedData, 'poteto-mxc/policy.json')
   const policy = json(policyPath)
   assert.equal(policy.enabled, true)
+  assert.equal(policy.agentThreads, undefined)
+  const serviceState = read(state)
+  const custom = { ...policy, extra: [{ keep: '2026-01-01T00:00:00Z' }] }
+  put(policyPath, JSON.stringify(custom))
+  for (const action of ['AgentsOn', 'AgentsOn', 'AgentsOff', 'AgentsOff', 'AgentsOn']) {
+    const allowed = action === 'AgentsOn'
+    const output = execFileSync('pwsh.exe', ['-NoProfile', '-File', join(root, 'ops/serve.ps1'),
+      action, '-ProfileDir', dirname(protectedData), '-Release', join(home, 'absent')],
+      { env, encoding: 'utf8', windowsHide: true })
+    assert.match(output, allowed ? /allowed/i : /disabled/i)
+    assert.deepEqual(json(policyPath), { ...custom, agentThreads: allowed })
+    assert.equal(read(state), serviceState)
+  }
   for (const driver of ['codex', 'claudeAgent', 'antigravity'])
     assert.deepEqual(policy.providers[driver], { driver, verified: true })
   assert.equal(json(settings).preserved, true)
@@ -139,6 +152,7 @@ try {
   put(old, 'older plugin')
   put(pointer, '0000000000000000\n')
   run('Upgrade an older deployment')
+  assert.equal(json(policyPath).agentThreads, true)
   assert.deepEqual([settings, config, pointer, protectedSettings].map(read), before)
   assert.equal(read(old), read(join(repo, 'plugin/README.md')))
   const backups = join(root, 'backups')

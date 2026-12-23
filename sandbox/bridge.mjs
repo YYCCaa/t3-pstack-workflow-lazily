@@ -108,12 +108,14 @@ export function bridge(config) {
     const controller = new AbortController()
     const entry = { controller, instanceId, model, driver, factory, providerSessionId }
     checkSelection(input, entry)
+    let created
     let record = records(thread)
     if (!record && config.dedicated && !service.protectedThread(thread)) {
       const cwd = input.runtimePolicy.cwd
       const goal = config.userTask(thread, cwd)
       if (!goal) throw Error('Expected a local user task in a registered project')
-      record = store(config.registry, thread).begin({ goal, cwd })
+      created = store(config.registry, thread)
+      record = created.begin({ goal, cwd })
     }
     if (record?.kind !== 'main' || !sameCheckout(input.runtimePolicy.cwd, record.cwd))
       throw Error('Protected main requires a fresh enrolled session')
@@ -131,6 +133,7 @@ export function bridge(config) {
       }, 500).unref()
     } catch (err) {
       if (sessions.get(thread) === entry) sessions.delete(thread)
+      try { created?.finish(record.id) } catch (cleanupError) { err.cleanupError = cleanupError }
       throw err
     }
   }

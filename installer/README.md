@@ -121,6 +121,8 @@ Pass its directory as the second argument to use a relocated copy with its
 dependency junctions reconstructed. The builder checks a pinned digest of all
 included runtime files and relative junctions. It skips source maps, the old
 absolute-path manifest, old project modules and host operations data.
+The builder updates the protected main idle timeout in the packaged server.
+The release manifest includes the updated file's hash. The source release stays unchanged.
 
 Run these commands in order from the repository root after staging any new
 modules. Use a fresh output directory. The catalog check needs both backends

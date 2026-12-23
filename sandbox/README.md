@@ -18,7 +18,7 @@ The Windows Start menu contains three optional shortcuts.
 * **T3 Worker Sandbox - Open** opens the local web client with a fresh one-time pairing link. Use this if a bare address asks for a token. Both shortcuts pass the token locally and grant orchestration read and operate access plus filesystem read access. Each unused link expires in ten minutes.
 * **T3 Worker Sandbox - Start** starts the server manually if it is offline.
 
-Open a fresh local thread in the registered project and choose a model in T3. The dedicated profile has a `userdata/poteto-mxc/protected-only` marker. By default, only fresh user-created threads can start a main session. The sandbox checks the project root and T3 projection. It refuses unmanaged sessions, forks, native resume, unknown models and stale children. The global session hook remains off. Keep one active parent per checkout. Finish or hand off its continuity record before starting another.
+Open a fresh local thread in the registered project and choose a model in T3. The dedicated profile has a `userdata/poteto-mxc/protected-only` marker. By default, only fresh user-created threads can start a main session. The sandbox checks the project root and T3 projection. It refuses unmanaged sessions, forks, pre-existing native sessions, unknown models and stale children. The global session hook remains off. Keep one active parent per checkout. Finish or hand off its continuity record before starting another.
 
 In this profile an unlisted assignment gets an isolated worktree without extra executables or evidence. A host grant can add programs and evidence for a role and base. The standalone preload without the marker requires a matching assignment entry.
 
@@ -110,6 +110,8 @@ The main session's `delegate_task` requires `task`, `clientRequestId`, and one o
 | `review` | `auditor` | `artifact`, `transcript` |
 | `test` | `tester` | `artifact` |
 
+Call `orchestrator_capabilities` with `{}` to list enrolled providers that can run workers. Each entry has a `providerInstanceId` and a `models` array of model IDs. Use `{"search":"gemini"}` to find models outside the short list. If T3 refuses a target, check these IDs and the model options before retrying.
+
 All three roles work with each driver. Choose the provider and model in one of three ways.
 
 - Omit `model` and `target` to use the main session's provider instance and model.
@@ -136,6 +138,8 @@ The host registers each worker and checks its lease and MXC policy before exposi
 
 All workers have `shell`, `read`, `digest`, and `checkpoint`. For reviewers, auditors, and testers, MXC mounts the checkout, Git metadata, and approved evidence read-only. Use the private runtime for temporary build files. Shell commands and their child processes receive no writable project directory.
 
+The shell can run `node`, `powershell`, `cmd`, and `git` by name. Pass double quotes in `cmd` arguments as you would at the command prompt. The guard allows file cleanup, `git worktree list`, and `gh pr merge`. MXC still blocks writes outside the session's writable directories and denies network access. Where available, `edit` creates missing parent directories.
+
 Use `artifact` to create a UTF-8 file. Claude Agent calls it `mcp__sandbox__artifact`. The tool description gives the assigned directory under the original project, even for nested delegations. Pass only a filename and the text.
 
 ```json
@@ -152,11 +156,11 @@ Artifact directories can appear as untracked files in the original project. Add 
 
 ## Main sessions
 
-The same opt-in policy covers an active main continuity record. Start a fresh session on an enrolled provider with the thread's canonical checkout as its working directory. The host refuses an existing unrestricted runtime, native resume, a missing projection, or a revoked record. End any running unrestricted turn before activation. The overlay guards new turns and cannot take tools away from a turn already in progress.
+The same opt-in policy covers an active main continuity record. Start a fresh session on an enrolled provider with the thread's canonical checkout as its working directory. The host refuses an existing unrestricted runtime, a pre-existing native session, a missing projection, or a revoked record. End any running unrestricted turn before activation. The overlay guards new turns and cannot take tools away from a turn already in progress.
 
 Use a local NTFS repository with a real .git directory. Keep the host, registry, and Node runtime outside the project. If Git does not already ignore the audit directory, the host adds `/.audit/poteto/` to the clone's `.git/info/exclude`. It leaves `.gitignore` unchanged. Remove conflicting ignore rules and untrack any audit files before retrying a failed start. It creates .audit/poteto/<record-id>/ with plan.md, decisions.tsv, resume.md, evidence/, and scratch/. Only that subtree and the session's private runtime accept writes. MXC mounts the rest of the checkout and Git read-only. The host checks for links before each operation. Keep other writers out of the audit directory.
 
-The main tool list has `shell`, `read`, `edit`, `patch`, `digest`, `checkpoint`, `delegate_task`, `task_status`, and `task_cancel`. Claude Agent shows each name with the prefix `mcp__sandbox__`. Main sessions and workers save progress with `checkpoint` at milestones. The host sends only the three task requests to T3 with the thread credential. Delegation uses a separate worktree and the host's worker grants. The main cannot publish commits.
+The main tool list has `shell`, `read`, `edit`, `patch`, `digest`, `checkpoint`, `orchestrator_capabilities`, `delegate_task`, `task_status`, and `task_cancel`. Claude Agent shows each name with the prefix `mcp__sandbox__`. Main sessions and workers save progress with `checkpoint` at milestones. The host uses the thread credential only for model discovery and task requests. Delegation uses a separate worktree and the host's worker grants. The main cannot publish commits.
 
 ### Project checkpoints
 
@@ -177,12 +181,13 @@ These limits apply to both drivers.
 - You can interrupt a turn, but you cannot steer it. Approval requests, rollback, forks, and provider handoff are unavailable.
 - Each turn allows up to 128 helper calls. Each call has a 180-second timeout. Input including history and tool results is limited to 8 MiB. The serialized reply is limited to 128,000 characters.
 - The conversation history exists only in host memory. It contains completed prompts and answers, without tool calls or interrupted turns.
+- A protected main keeps this history past T3's usual 30-minute idle limit. Its idle timer uses Node's maximum delay of about 24.9 days. No helper process stays open between turns.
 
 A protected Codex or Antigravity session cannot resume after the session closes or T3 restarts. Start a fresh main session and continue from the audit files and the continuity record. To continue a stopped worker, dispatch a new one through `replacements`. If the host stopped while an assignment was active, reconcile that assignment first.
 
 ### Claude Agent sessions
 
-T3's Claude adapter runs the Claude Agent SDK on the host. The SDK keeps the model and supported options from T3. It disables built-in tools, hooks, plugins, and external settings sources. Only the role's sandbox MCP tools are available. A protected main session refuses native resume.
+T3's Claude adapter runs the Claude Agent SDK on the host. The SDK keeps the model and supported options from T3. It disables built-in tools, hooks, plugins, and external settings sources. Only the role's sandbox MCP tools are available. After an idle close, a protected main can reopen only the native session it started under the same enrollment. Forks and resumes at an earlier message are refused. Restarting the server clears the enrollment binding.
 
 ## Run the local tests
 
@@ -286,11 +291,12 @@ Run these checks serially. Each one adds the same temporary test file beside T3'
 Each server test checks the full delegation.
 
 1. The parent writes `.audit/poteto/<record-id>/plan.md`. MXC blocks its attempt to edit a tracked file and its shell write to `.git/HEAD`.
-2. The host sends the parent's `delegate_task`, `task_status`, and `task_cancel` requests over loopback HTTP to T3's MCP server. The sandboxed tools have no loopback access.
+2. The host sends the parent's `orchestrator_capabilities`, `delegate_task`, `task_status`, and `task_cancel` requests over loopback HTTP to T3's MCP server. The sandboxed tools have no loopback access.
 3. The MCP target, delegation result, and T3 subagent projection identify the selected worker. Both thread projections and provider sessions match their respective drivers and models. The active Poteto record and worker tools match the requested role. Only Claude tools use the `mcp__sandbox__` prefix.
 4. An implementation child can edit, patch, and write through the shell in its separate worktree. A verifier creates an artifact and fails to replace it. MXC blocks its shell writes to both checkouts.
 5. Status identifies the working child, its provider, and its model. Cancellation returns `cancel_requested` for the same task.
 6. The parent's final answer reaches the T3 projection. The host has revoked the child's access and released the worker record. The test reads both project checkpoints again and includes them in `verification.json`.
+7. The dedicated default implementation cases shorten T3's idle timers. A second turn checks that Claude reopened its session and that Codex and Antigravity kept their history.
 
 Each temporary home's `verification.json` records the parent and child drivers, models, adapters, worker role, branch, both tool lists, per-call error flags, and task states. `explicitTarget` indicates whether the parent supplied a target. `target` records the target T3 received over MCP, including the resolved default.
 

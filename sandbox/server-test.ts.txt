@@ -12,7 +12,7 @@ import * as Path from "effect/Path"
 import { workerSandbox } from "../workerSandbox.ts"
 import { ProviderAdapterRegistryV2 as Registry } from "../orchestration-v2/ProviderAdapterRegistry.ts"
 import { join } from "node:path"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, globSync, readFileSync, writeFileSync } from "node:fs"
 import * as Claude from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts"
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts"
 import { makeAntigravityAcpAdapterFlavor } from "../orchestration-v2/Adapters/AntigravityAdapterV2.ts"
@@ -193,11 +193,18 @@ describe("T3 protected delegation", () => {
           role: "assistant", text: fixture.answer, streaming: false,
         }))
         expect(ordinarySession).toBe(false)
-        if (!selection.explicit && role === "implementation" && process.env.T3_TEST_DEDICATED === "1") {
+        const loseSession = parent.driver === "claudeAgent" && role === "tester"
+        if (!selection.explicit && (role === "implementation" || loseSession) && process.env.T3_TEST_DEDICATED === "1") {
           const manager = yield* ProviderSessionManagerV2
           const session = projection.providerSessions.at(-1)!
           yield* Effect.sleep("1 second")
           expect(yield* manager.isLive(session.id)).toBe(parent.driver !== "claudeAgent")
+          if (loseSession) {
+            const projects = join(home, "empty-profile/projects")
+            const transcripts = globSync("*-parent/*.jsonl", { cwd: projects })
+            expect(transcripts).toHaveLength(1)
+            writeFileSync(join(projects, transcripts[0]!), "")
+          }
           const followup = yield* orchestrator.dispatch({
             type: "message.dispatch", createdBy: "user", creationSource: "web",
             commandId: CommandId.make("command:after-idle"), threadId: parentThreadId,

@@ -378,9 +378,12 @@ test('main activation fences prior runtimes and exposes only scoped Claude tools
   api.adapter(input, fallback)
   assert.equal(configure({ resume: 'native' }).resume, 'native')
   for (const options of [
-    { resume: 'old' }, { sessionId: 'other' }, { resume: 'native', sessionId: 'copy' },
+    { resume: 'old' }, { resume: 'native', sessionId: 'copy' },
     { resume: 'native', forkSession: true }, { resume: 'native', resumeSessionAt: 'earlier' },
   ]) assert.throws(() => configure(options))
+  assert.equal(configure({ sessionId: 'other' }).sessionId, 'other')
+  assert.throws(() => configure({ resume: 'native' }))
+  assert.equal(configure({ resume: 'other' }).resume, 'other')
   const other = factory({ role: 'main', model: 'test', layout: mainAudit('other') })
   assert.throws(() => other({ resume: 'native' }, () => []))
   const env = { OpenAI_API_KEY: 'host-only', GEMINI_API_KEY: 'host-only', KEEP: 'yes' }

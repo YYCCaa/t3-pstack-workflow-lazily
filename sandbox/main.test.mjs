@@ -5,6 +5,27 @@ import { join } from 'node:path'
 import { store } from '../continuity/store.mjs'
 import { fixture } from './fixture.mjs'
 import { mainSession } from './main.mjs'
+import { bridge } from './bridge.mjs'
+
+test('failed enrollment preserves the start error when cleanup also fails', async t => {
+  const { home, repo } = fixture(t)
+  const registry = join(home, 'registry')
+  const owner = store(registry, 'agent')
+  const api = bridge({ root: home, registry, dedicated: true, enabled: () => true,
+    providers: new Map([['codex', { driver: 'codex', verified: () => true, factory() {} }]]),
+    userTask: () => 'start', authorizeMain(thread, id) {
+      owner.patch(id, { reason: 'handoff' })
+      throw Error('start failed')
+    } })
+  try {
+    await assert.rejects(api.prepare({ threadId: 'agent', providerSessionId: 'one', runtimePolicy: { cwd: repo },
+      modelSelection: { instanceId: 'codex', model: 'test' } }, false), error => {
+      assert.equal(error.message, 'start failed')
+      assert.match(error.cleanupError.message, /acknowledgement/)
+      return true
+    })
+  } finally { await api.close() }
+})
 
 test('main recovers after a save or resume and rejects inactive records', async t => {
   const { home, repo } = fixture(t)

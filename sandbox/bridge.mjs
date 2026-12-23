@@ -133,7 +133,7 @@ export function bridge(config) {
       }, 500).unref()
     } catch (err) {
       if (sessions.get(thread) === entry) sessions.delete(thread)
-      created?.finish(record.id)
+      try { created?.finish(record.id) } catch (cleanupError) { err.cleanupError = cleanupError }
       throw err
     }
   }

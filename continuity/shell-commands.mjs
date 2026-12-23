@@ -1,13 +1,25 @@
-export function* commands(source, powershell) {
+export function* commands(source, powershell, lookup) {
   source = source.replaceAll('\r\n', '\n')
   const operator = /(?:\d|\*)?>>?(?:&\d)?|<<-?|&&?|\|\|?|[;(){}\n]/y
   const dotnet = /\[(?:system\.)?io\.\w+\]::\w+\s*\([^)\n]*\)/iy
+  const assign = /\$([a-z_]\w*)[ \t]*=[ \t]*/iy
+  const reference = /\$(?:\{(\w+)\}|(\w+))(?=[\\/"'\s;&|><(){}]|$)/y
+  const joinPath = /\([ \t]*Join-Path[ \t]+/iy
   const escape = powershell ? '`' : '\\'
   let i = 0
-  function word() {
+  function word(expand = true) {
     let value = '', quote
     while (i < source.length) {
       const ch = source[i]
+      if (ch === '$' && quote !== "'" && ((!value && expand) || /^[a-z_]\w*=$/i.test(value))) {
+        reference.lastIndex = i
+        const match = reference.exec(source)
+        if (match) {
+          value += lookup?.(match[1] ?? match[2]) ?? match[0]
+          i = reference.lastIndex
+          continue
+        }
+      }
       if (ch === '$' && source[i + 1] === '{') {
         const end = source.indexOf('}', i + 2)
         if (end > 0) {
@@ -31,7 +43,24 @@ export function* commands(source, powershell) {
     return value
   }
 
-  let words = [], outputs = [], input, skip = 0
+  function joinedPath() {
+    if (!powershell || source[i] !== '(') return
+    joinPath.lastIndex = i
+    if (!joinPath.test(source)) return
+    const start = i
+    i = joinPath.lastIndex
+    const parent = word()
+    while (/[ \t]/.test(source[i])) i++
+    const child = word()
+    while (/[ \t]/.test(source[i])) i++
+    if (parent && child && source[i] === ')') {
+      i++
+      return parent + '/' + child
+    }
+    i = start
+  }
+
+  let words = [], outputs = [], input, assignment, skip = 0
   while (i < source.length) {
     if (/[^\S\n]/.test(source[i])) { i++; continue }
     if (source[i] === '#') {
@@ -43,6 +72,21 @@ export function* commands(source, powershell) {
       const end = source.indexOf('\n' + source[i + 1] + '@', i + 2)
       input = source.slice(i + 3, end < 0 ? source.length : end)
       i = end < 0 ? source.length : end + 3
+      continue
+    }
+    if (powershell && !words.length && !assignment && source[i] === '$') {
+      assign.lastIndex = i
+      const match = assign.exec(source)
+      if (match) {
+        i = assign.lastIndex
+        assignment = { name: match[1], literal: /['"$]/.test(source[i]) }
+        continue
+      }
+    }
+    const path = joinedPath()
+    if (path) {
+      if (assignment && !words.length) assignment.literal = true
+      words.push(path)
       continue
     }
     operator.lastIndex = i
@@ -57,13 +101,13 @@ export function* commands(source, powershell) {
       dotnet.lastIndex = i
       const call = dotnet.exec(source)
       if (call) i = dotnet.lastIndex
-      words.push(call?.[0] ?? word())
+      words.push(call?.[0] ?? word(words.length > 0 || !!assignment))
       continue
     }
     i += op.length
     if (op.startsWith('<<')) {
       while (/[ \t]/.test(source[i])) i++
-      const marker = word()
+      const marker = word(false)
       const start = skip || source.indexOf('\n', i) + 1
       if (!start || !marker) continue
       let end = start
@@ -78,15 +122,16 @@ export function* commands(source, powershell) {
     } else if (op.includes('>')) {
       if (!op.includes('&')) {
         while (/[ \t]/.test(source[i])) i++
-        outputs.push(word())
+        outputs.push(joinedPath() ?? word())
       }
     } else {
-      yield { words, outputs, input, op }
+      yield { words, outputs, input, op, assignment }
       if (op === '\n' && skip) { i = skip; skip = 0 }
       if (op !== '|' || (words.length && words.join(' ') !== 'cat')) input = undefined
       words = []
       outputs = []
+      assignment = undefined
     }
   }
-  yield { words, outputs, input }
+  yield { words, outputs, input, assignment }
 }

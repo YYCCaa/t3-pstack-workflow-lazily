@@ -57,6 +57,8 @@ export function writes(tool, args, cmd, cwd, worker) {
 
 // Inspect literal Codex calls without executing provider-supplied JavaScript.
 export function codexCalls(input) {
+  if (process.platform === 'win32' && /^bash$/i.test(input.tool_name) && !input.tool_input?.shell)
+    return [{ ...input, tool_name: 'PowerShell' }]
   if (!/^(?:functions\.)?exec$/.test(input.tool_name)) return [input]
   const args = input.tool_input
   const source = typeof args === 'string' ? args : args?.code ?? args?.input ?? args?.command
@@ -77,7 +79,7 @@ export function codexCalls(input) {
       calls.push({ tool_name: 'apply_patch', tool_input: { patch: value(index) ?? source.slice(index) } })
     } else {
       const tool_input = {}
-      const fields = /[,{]\s*["']?(cmd|workdir)["']?\s*:\s*/g
+      const fields = /[,{]\s*["']?(cmd|workdir|shell)["']?\s*:\s*/g
       fields.lastIndex = index
       for (let m; (m = fields.exec(source)) && !source.slice(index, m.index).includes('})');) {
         tool_input[m[1]] = value(fields.lastIndex)
@@ -94,6 +96,11 @@ const gitWrite = /^(?:add|commit|apply|am|checkout|switch|restore|reset|merge|re
 
 const pathFlags = ['path', 'literalpath']
 const filters = ['filter', 'include', 'exclude', 'credential']
+const commonValues = [
+  'erroraction', 'ea', 'warningaction', 'wa', 'informationaction', 'progressaction',
+  'errorvariable', 'ev', 'warningvariable', 'wv', 'informationvariable',
+  'outvariable', 'ov', 'outbuffer', 'ob', 'pipelinevariable', 'pv',
+]
 const families = [
   { names: 'cd chdir set-location sl pushd push-location', targets: pathFlags, values: ['stackname'], position: 0, cd: true },
   { names: 'new-item ni', targets: ['path'], values: ['itemtype', 'type', 'name', 'value', 'credential'], position: 0 },
@@ -129,6 +136,10 @@ function fileOperands(spec, args, powershell) {
     let flag = match[1]
     if (powershell) {
       flag = flag.toLowerCase()
+      if (commonValues.includes(flag)) {
+        if (match[2] === undefined) i++
+        continue
+      }
       if (!options.includes(flag)) {
         const matches = options.filter(name => name.startsWith(flag))
         if (matches.length !== 1) continue
@@ -195,23 +206,32 @@ function scriptWrites(code, add) {
     add(/\bPath\(['"]([^'"]+)/.exec(code)?.[1])
 }
 
-function inPlaceFiles(args) {
+function inPlaceFiles(exe, args) {
   const files = []
-  let script = false
+  const edit = exe === 'perl' ? /^-[anplwWT]*i/ : /^(?:-[nErsuz]*i|--in-place(?:=|$))/
+  let script = false, inplace = false, options = true
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    if (/^(-[ef]|--expression|--file)$/.test(arg)) { script = true; i++ }
-    else if (/^(-[ef].|--(?:expression|file)=)/.test(arg)) script = true
-    else if (!arg.startsWith('-')) {
+    if (options && arg === '--') options = false
+    else if (options && edit.test(arg)) inplace = true
+    else if (options && /^(-[ef]|--expression|--file)$/.test(arg)) { script = true; i++ }
+    else if (options && /^(-[ef].|--(?:expression|file)=)/.test(arg)) script = true
+    else if (!options || !arg.startsWith('-')) {
       if (script) files.push(arg)
       script = true
+      if (exe === 'perl') options = false
     }
   }
+  if (!inplace) return []
   return files.length ? files : [undefined]
 }
 
 function shellWrites(command, cwd, worker, dialect) {
   const paths = []
+  const powershell = dialect === 'powershell'
+  let variables = new Map()
+  const key = name => powershell ? name.toLowerCase() : name
+  const lookup = name => variables.get(key(name))
   const path = file => shellPath(cwd, file, dialect)
   const add = file => {
     if (!/^(?:nul|\/dev\/null|\$null)$/i.test(file)) paths.push(path(file))
@@ -265,8 +285,8 @@ function shellWrites(command, cwd, worker, dialect) {
       }
       const output = option(/^--output$/) ?? args.find(a => a.startsWith('--output='))?.slice(9)
       if (output) add(output)
-    } else if (/^(?:sed|perl)$/.test(exe) && args.some(a => /^-(?:\w*i|-in-place)/.test(a))) {
-      inPlaceFiles(args).forEach(add)
+    } else if (/^(?:sed|perl)$/.test(exe)) {
+      inPlaceFiles(exe, args).forEach(add)
     } else if (/^(?:node|python[\d.]*|py|ruby)$/.test(exe) && args[0] !== '-m') {
       const code = option(/^(?:-c|-e|--eval)$/) ?? (stdin === '-' && input)
       if (code) scriptWrites(code, add)
@@ -277,12 +297,35 @@ function shellWrites(command, cwd, worker, dialect) {
       add(option(/^--(?:prefix|dir|cwd)$/))
     } else formatFiles(exe, args).forEach(add)
   }
-  const dirs = []
-  for (const { words, outputs, input, op } of commands(command, dialect === 'powershell')) {
+  const scopes = []
+  for (const { words, outputs, input, op, assignment } of commands(command, powershell, lookup)) {
     outputs.forEach(add)
-    inspect(words, input)
-    if (op === '(') dirs.push(cwd)
-    if (op === ')' && dirs.length) cwd = dirs.pop()
+    if (assignment) {
+      let value
+      if (assignment.literal && words.length === 1) value = words[0]
+      else if (/^join-path$/i.test(words[0]) && words.length === 3) value = words[1] + '/' + words[2]
+      variables.set(key(assignment.name), op === '|' ? undefined : value)
+    } else {
+      if (dialect === 'bash') {
+        const bindings = words[0] === 'export' ? words.slice(1) : words
+        if (bindings.every(word => /^[a-z_]\w*=/i.test(word))) {
+          for (const binding of bindings) {
+            const i = binding.indexOf('=')
+            variables.set(binding.slice(0, i), binding.slice(i + 1))
+          }
+        }
+        if (words[0] === 'for') variables.delete(words[1])
+      }
+      inspect(words, input)
+    }
+    if (op === '(') {
+      scopes.push({ cwd, variables })
+      variables = new Map(variables)
+    }
+    if (op === ')' && scopes.length) {
+      ({ cwd, variables } = scopes.pop())
+      if (powershell && /^in$/i.test(words[1]) && words[0].startsWith('$')) variables.delete(key(words[0].slice(1)))
+    }
   }
   return paths
 }

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { pretool } from './pretool.mjs'
 import { store } from './store.mjs'
+import { writes } from './writes.mjs'
 
 test('provider tools and shells respect the destination of each write', async t => {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), 'write paths-'))
@@ -31,6 +32,47 @@ test('provider tools and shells respect the destination of each write', async t 
   }
   const refusal = /orchestrator.*production code.*context window.*delegate_task.*implementation.*\.audit/i
   const bash = (command, cwd) => check('claude', 'Bash', { command }, cwd)
+  const plan = '.audit/poteto/x/plan.md'
+  const body = "don't run these\n> quoted line\nrm old code\nmkdir later"
+  const cases = [
+    ['Bash', `cat > ${plan} <<'EOF'\n${body}\nEOF`, plan],
+    ['PowerShell', `@'\n${body}\n'@ | Set-Content ${plan}`, plan],
+    ['Bash', "python - <<'EOF'\nopen('src/a.py','w').write('x')\nEOF", 'src/a.py'],
+    ['exec_command', "python3 - <<'EOF'\np=Path('src/a.py')\np.write_text('x')\nEOF", 'src/a.py'],
+    ['run_command', "@'\r\nrequire('fs').writeFileSync('src/a.js', 'x')\r\n'@ | node -", 'src/a.js'],
+    ['PowerShell', '@"\nSet-Content src/a.js x\n"@ | pwsh -Command -', 'src/a.js'],
+    ['Bash', "ruby <<-END\n\tFile.write('src/a.rb', 'x')\n\tEND", 'src/a.rb'],
+    ['Bash', "bash <<EOF\ncd src && rm a.js\nEOF\nrm b.js", 'src/a.js', 'b.js'],
+    ['PowerShell', "@'\nrm src/a.js\n'@ | sh", 'src/a.js'],
+    ['Bash', 'for f in src/*.js; do sed -i s/a/b/ $f; done', '.'],
+    ['Bash', 'if true; then ! rm src/a; else { touch src/b; }; fi', 'src/a', 'src/b'],
+    ['exec_command', 'CI=1 npm install', '.'],
+    ['Bash', 'env FOO="a b" CI=1 npm install --prefix src', 'src'],
+    ['run_command', 'Get-ChildItem src | ForEach-Object { Set-Content $_ "x" }', '.'],
+    ['Bash', '(cd src && rm a.js); touch b.js', 'src/a.js', 'b.js'],
+    ['Bash', "sed -i 's/a/b/' src/a.js src/b.js", 'src/a.js', 'src/b.js'],
+    ['Bash', `sed -i -e 's/a/b/' src/a.js ${plan}`, 'src/a.js', plan],
+    ['Bash', 'touch src/a\\ b.js # rm b', 'src/a b.js'],
+    ['PowerShell', 'Set-Content "src\\" x; rm b', 'src', 'b'],
+    ['Bash', 'git status # a > b'],
+    ['Bash', 'git log --oneline | head -20'],
+    ['Bash', 'rg "a \\" > b; rm file" src'],
+    ['Bash', 'for f in src/*.js; do sed -n 1p "$f"; done'],
+    ['PowerShell', 'Get-ChildItem src | ForEach-Object { Get-Content $_ }'],
+    ['exec_command', "python - <<'EOF'\nprint(open('src/a.py').read())\nEOF"],
+    ['run_command', "@'\nrm old\n'@ | Write-Output"],
+  ]
+  for (const [tool, command, ...files] of cases) await t.test(command, async () => {
+    const reason = tool === 'exec_command' ? await check('codex', tool, { cmd: command }) :
+      tool === 'run_command' ? await check('antigravity', tool, { CommandLine: command, Cwd: repo }) :
+        await check('claude', tool, { command })
+    const production = files.find(file => file !== plan)
+    if (production) {
+      assert.match(reason, refusal)
+      assert.ok(reason.includes(join(repo, production)))
+    } else assert.equal(reason, undefined)
+    assert.deepEqual(writes(tool, {}, command, repo), files.map(file => join(repo, file)))
+  })
   for (const command of [
     'cat x > src/y', 'cat <<EOF >>src/y\nhello\nEOF', 'echo hi | tee src/y',
     'sed -i s/a/b/ src/y', 'perl -pi -e "s/a/b/" src/y', 'cp x src/y', 'mv x src/y',

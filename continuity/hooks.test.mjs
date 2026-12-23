@@ -258,6 +258,52 @@ test('desktop workers register once from the T3 project, even after a crash or c
   await assert.rejects(register(t3.desktop('p', 'fail', 'implementation')), /ls-remote|fetch/)
 })
 
+test('an agent-created parent needs an active main record to dispatch desktop workers', async t => {
+  const { t3, repo, state, agent, parent } = fixture(t)
+  init(repo)
+  const { id, main } = await parent()
+  writeFileSync(join(state, 'desktop-workers'), '1')
+  t3.run("UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.createdBy','agent') WHERE thread_id='p'")
+  const child = t3.desktop('p', 'active', 'research')
+  const { active } = await agent('codex', child, repo).run('worker')
+  assert.equal(active.parentId, id)
+  assert.equal(active.cwd, join(repo, '.audit/research/fixture-active'))
+  t3.end(child)
+  await main.run('finish', id)
+  const ordinary = t3.desktop('p', 'ordinary', 'research')
+  assert.match(await agent('codex', ordinary, repo).read(), /Inactive/)
+})
+
+for (const stage of ['branch', 'initializing']) {
+  test('registration resumes an interrupted worktree add after ' + stage, async t => {
+    const { t3, repo, agent, parent } = fixture(t)
+    const git = init(repo)
+    writeFileSync(join(repo, 'tracked'), 'worker version')
+    git('add', 'tracked')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'worker')
+    const branch = 't3/fixture-retry'
+    const path = join(repo, 'worktrees/fixture-retry')
+    git('branch', branch)
+    git('switch', '--detach', 'HEAD~')
+    if (stage === 'initializing') {
+      git('worktree', 'add', '--no-checkout', '--lock', '--reason', 'initializing', path, branch)
+      writeFileSync(join(repo, '.git/worktrees/fixture-retry/index.lock'), '')
+    }
+    await parent()
+    const child = t3.desktop('p', 'retry', 'implementation')
+    const worker = agent('codex', child, repo)
+    assert.equal((await worker.run('worker')).active.cwd, path)
+    assert.equal(readFileSync(join(path, 'tracked'), 'utf8'), 'worker version')
+    assert.equal(git('-C', path, 'branch', '--show-current').toString().trim(), branch)
+    assert.doesNotMatch(git('worktree', 'list', '--porcelain').toString(), /locked/)
+    writeFileSync(join(path, 'tracked'), 'unsaved edits')
+    git('worktree', 'lock', '--reason', 'keep', path)
+    await worker.run('worker')
+    assert.equal(readFileSync(join(path, 'tracked'), 'utf8'), 'unsaved edits')
+    assert.match(git('worktree', 'list', '--porcelain').toString(), /locked keep/)
+  })
+}
+
 test('bare projects use remote main and give non-implementers plain folders', async t => {
   const { t3, repo, tree, parent, agent } = fixture(t)
   const remote = init(tree)

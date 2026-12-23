@@ -40,13 +40,12 @@ export function auditDirectory(project, empty, layout) {
     checkedRoot(path)
   }
   try {
-    if (lstatSync(info, { throwIfNoEntry: false })) checkedRoot(info)
-    const entry = lstatSync(exclude, { throwIfNoEntry: false })
-    if (entry && (!entry.isFile() || entry.nlink !== 1 || !sameCheckout(realpathSync.native(exclude), exclude)))
-      throw Error('Redirected path or hard link in sandbox')
     if (!ignored()) {
       mkdirSync(info, { recursive: true })
       checkedRoot(info)
+      const entry = lstatSync(exclude, { throwIfNoEntry: false })
+      if (entry && (!entry.isFile() || entry.nlink !== 1 || !sameCheckout(realpathSync.native(exclude), exclude)))
+        throw Error('Redirected path or hard link in sandbox')
       appendExclusion(exclude, entry)
     }
   } catch (error) {

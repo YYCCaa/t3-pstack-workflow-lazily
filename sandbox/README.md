@@ -10,7 +10,7 @@ The [Windows installer](../installer/README.md) targets T3 Code 0.1.16. Ordinary
 
 After pairing once, sign in to Windows and open T3 Code normally. The **T3 Worker Sandbox** scheduled task starts the protected backend for the signed-in user. T3 reconnects with the saved pairing, even if you open the desktop first. A reboot alone does not require another token. If a credential expires or is revoked, use the pairing shortcut.
 
-The task runs in the background with the user's interactive account. It starts on battery power, ignores duplicate starts and has no time limit. The launcher retries unexpected exits up to three times with delays of 5, 15 and 60 seconds. It also retries Antigravity discovery while the network comes online. The local server can still run when a provider is unavailable.
+The task runs in the background with the user's interactive account. It starts on battery power, ignores duplicate starts and has no time limit. Before starting Node, the launcher sets `UV_THREADPOOL_SIZE=64` so concurrent MXC commands leave threads available for server file operations. The launcher retries unexpected exits up to three times with delays of 5, 15 and 60 seconds. It also retries Antigravity discovery while the network comes online. The local server can still run when a provider is unavailable.
 
 The Windows Start menu contains three optional shortcuts.
 
@@ -187,7 +187,9 @@ A protected Codex or Antigravity session cannot resume after the session closes 
 
 ### Claude Agent sessions
 
-T3's Claude adapter runs the Claude Agent SDK on the host. The SDK keeps the model and supported options from T3. It disables built-in tools, hooks, plugins, and external settings sources. Only the role's sandbox MCP tools are available. After an idle close, a protected main can reopen only the native session it started under the same enrollment. Forks and resumes at an earlier message are refused. Restarting the server clears the enrollment binding.
+T3's Claude adapter runs the Claude Agent SDK on the host. The SDK keeps the model and supported options from T3. It disables built-in tools, hooks, plugins, and external settings sources. Only the role's sandbox MCP tools are available. After an idle close, a protected main can reopen only the native session it started under the same enrollment. If T3 recovers a lost session by starting a fresh one, only the new session can resume. Restarting the server clears the enrollment binding. T3 may trim the unfinished tail of an interrupted turn within the same session.
+
+A protected Claude main refuses forks and rewinds to an earlier message. After a refused rewind, later turns in that chat fail. Start a new chat.
 
 ## Run the local tests
 

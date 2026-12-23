@@ -45,7 +45,7 @@ For host-managed sessions and arbitrary sandbox commands, choose
 **Windows Worker Sandbox**. If that connection is missing, use
 **T3 Worker Sandbox - Pair** once and confirm `http://127.0.0.1:37731` in T3 Code. The app remembers
 the connection. Pair again only if you remove or revoke it or the credential
-expires. Add the project to that environment and ignore `/.audit/poteto/` in Git.
+expires. Add the project to that environment. The sandbox adds `/.audit/poteto/` to the local `.git/info/exclude` when needed. It leaves `.gitignore` unchanged.
 Existing desktop threads stay on their original backend.
 
 ## Register workers and find reports

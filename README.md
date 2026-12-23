@@ -15,6 +15,19 @@ installation. It does not deploy this snapshot.
   `profiles/`. Both omit `skills/poteto-mode/agents/openai.yaml`.
 - `licenses/` contains the upstream licenses and notices.
 
+## Let agents test the sandbox
+
+Agent-started threads are off by default. With the sandbox running, allow
+agents to start protected main sessions in registered local projects.
+Live tests use subscription quota and all sandbox limits still apply.
+
+```powershell
+$ops = "$env:LOCALAPPDATA\Programs\T3WorkerSandbox\ops"
+pwsh -NoProfile -File "$ops\serve.ps1" AgentsOn
+& "$HOME\.t3\bin\t3.cmd" thread start --base-dir "$HOME\.t3-mxc" --provider codex --model gpt-6.3-astra --wait --json "<project path>" "<message>"
+pwsh -NoProfile -File "$ops\serve.ps1" AgentsOff
+```
+
 ## Worker registration
 
 In **Windows Worker Sandbox**, the host registers workers automatically

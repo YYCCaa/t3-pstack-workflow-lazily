@@ -18,7 +18,7 @@ The Windows Start menu contains three optional shortcuts.
 * **T3 Worker Sandbox - Open** opens the local web client with a fresh one-time pairing link. Use this if a bare address asks for a token. Both shortcuts pass the token locally and grant orchestration read and operate access plus filesystem read access. Each unused link expires in ten minutes.
 * **T3 Worker Sandbox - Start** starts the server manually if it is offline.
 
-Open a fresh local thread in the registered project and choose a model in T3. The dedicated profile has a `userdata/poteto-mxc/protected-only` marker. It begins the main continuity record on a fresh user-created thread after checking the project root and T3 projection. It refuses unmanaged sessions, forks, native resume, unknown models and stale children. The global session hook remains off. Keep one active parent per checkout. Finish or hand off its continuity record before starting another.
+Open a fresh local thread in the registered project and choose a model in T3. The dedicated profile has a `userdata/poteto-mxc/protected-only` marker. By default, only fresh user-created threads can start a main session. The sandbox checks the project root and T3 projection. It refuses unmanaged sessions, forks, native resume, unknown models and stale children. The global session hook remains off. Keep one active parent per checkout. Finish or hand off its continuity record before starting another.
 
 In this profile an unlisted assignment gets an isolated worktree without extra executables or evidence. A host grant can add programs and evidence for a role and base. The standalone preload without the marker requires a matching assignment entry.
 
@@ -61,7 +61,7 @@ Claude through Antigravity uses the Antigravity profile and options. Enroll `cla
 
 ### Write the policy
 
-The preload reads `userdata/poteto-mxc/policy.json` under the T3 home. Enrollment stays off when the file is missing or `enabled` is not `true`. Keep the policy outside every checkout, approved tool directory, and evidence grant.
+The preload reads `userdata/poteto-mxc/policy.json` under the T3 home. Enrollment stays off when the file is missing or `enabled` is not `true`. Set `agentThreads` to the JSON boolean `true` to also admit fresh agent-created threads. Only that exact value enables them. Run `serve.ps1 AgentsOn` or `serve.ps1 AgentsOff` to change the setting and `serve.ps1 Status` to check it. Changes apply at the next enrollment without restarting. Keep the policy outside every checkout, approved tool directory, and evidence grant.
 
 This example enrolls one instance of each driver and lets one parent start an implementation worker. Replace the keys under `providers` with your exact T3 instance IDs. Keep the driver names as shown.
 
@@ -154,7 +154,7 @@ Artifact directories can appear as untracked files in the original project. Add 
 
 The same opt-in policy covers an active main continuity record. Start a fresh session on an enrolled provider with the thread's canonical checkout as its working directory. The host refuses an existing unrestricted runtime, native resume, a missing projection, or a revoked record. End any running unrestricted turn before activation. The overlay guards new turns and cannot take tools away from a turn already in progress.
 
-Use a local NTFS repository with a real .git directory. Keep the host, registry, and Node runtime outside the project. Configure Git to ignore /.audit/poteto/ before enrollment. The host checks the ignore rule and index and refuses tracked audit files. It creates .audit/poteto/<record-id>/ with plan.md, decisions.tsv, resume.md, evidence/, and scratch/. Only that subtree and the session's private runtime accept writes. MXC mounts the rest of the checkout and Git read-only. The host checks for links before each operation. Keep other writers out of the audit directory.
+Use a local NTFS repository with a real .git directory. Keep the host, registry, and Node runtime outside the project. If Git does not already ignore the audit directory, the host adds `/.audit/poteto/` to the clone's `.git/info/exclude`. It leaves `.gitignore` unchanged. Remove conflicting ignore rules and untrack any audit files before retrying a failed start. It creates .audit/poteto/<record-id>/ with plan.md, decisions.tsv, resume.md, evidence/, and scratch/. Only that subtree and the session's private runtime accept writes. MXC mounts the rest of the checkout and Git read-only. The host checks for links before each operation. Keep other writers out of the audit directory.
 
 The main tool list has `shell`, `read`, `edit`, `patch`, `digest`, `checkpoint`, `delegate_task`, `task_status`, and `task_cancel`. Claude Agent shows each name with the prefix `mcp__sandbox__`. Main sessions and workers save progress with `checkpoint` at milestones. The host sends only the three task requests to T3 with the thread credential. Delegation uses a separate worktree and the host's worker grants. The main cannot publish commits.
 

@@ -28,6 +28,8 @@ pwsh -NoProfile -File "$ops\serve.ps1" AgentsOn
 pwsh -NoProfile -File "$ops\serve.ps1" AgentsOff
 ```
 
+AgentsOff also ends running sessions started by agents. T3 shows only a general “could not start” message for a refused thread. Find the reason in the newest `%USERPROFILE%\.t3-mxc\worker-*.log`.
+
 ## Worker registration
 
 In **Windows Worker Sandbox**, the host registers workers automatically

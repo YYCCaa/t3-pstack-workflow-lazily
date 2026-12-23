@@ -71,7 +71,9 @@ const api = bridge({
   },
   enabled: () => policy().enabled === true,
   authorizeMain(thread) {
-    return !!read('SELECT thread_id FROM ' + prefix + 'threads WHERE thread_id=? AND deleted_at IS NULL AND archived_at IS NULL', thread)
+    const row = read(`SELECT json_extract(payload_json,'$.createdBy') AS creator FROM ${prefix}threads
+      WHERE thread_id=? AND deleted_at IS NULL AND archived_at IS NULL`, thread)
+    return !!row && (row.creator !== 'agent' || policy().agentThreads === true)
   },
   authorize(thread, parentId, id, childThread, requireBinding) {
     const record = read('SELECT t.thread_id, s.thread_id AS parent, s.child_thread_id, s.status, s.completed_at FROM ' +

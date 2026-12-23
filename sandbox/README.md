@@ -61,7 +61,7 @@ Claude through Antigravity uses the Antigravity profile and options. Enroll `cla
 
 ### Write the policy
 
-The preload reads `userdata/poteto-mxc/policy.json` under the T3 home. Enrollment stays off when the file is missing or `enabled` is not `true`. Set `agentThreads` to the JSON boolean `true` to also admit fresh agent-created threads. Only that exact value enables them. Run `serve.ps1 AgentsOn` or `serve.ps1 AgentsOff` to change the setting and `serve.ps1 Status` to check it. Changes apply at the next enrollment without restarting. Keep the policy outside every checkout, approved tool directory, and evidence grant.
+The preload reads `userdata/poteto-mxc/policy.json` under the T3 home. Enrollment stays off when the file is missing or `enabled` is not `true`. Set `agentThreads` to the JSON boolean `true` to also admit fresh agent-created threads. Only that exact value enables them. Run `serve.ps1 AgentsOn` or `serve.ps1 AgentsOff` to change the setting and `serve.ps1 Status` to check it. AgentsOff also ends running sessions started by agents. T3 shows only a general “could not start” message for a refused thread. Find the reason in the newest `%USERPROFILE%\.t3-mxc\worker-*.log`. Keep the policy outside every checkout, approved tool directory, and evidence grant.
 
 This example enrolls one instance of each driver and lets one parent start an implementation worker. Replace the keys under `providers` with your exact T3 instance IDs. Keep the driver names as shown.
 

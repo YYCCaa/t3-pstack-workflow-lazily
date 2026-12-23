@@ -1,4 +1,6 @@
 import { ClaudeSettings } from "@t3tools/contracts"
+import { Clock, Duration } from "effect"
+import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts"
 import { DatabaseSync } from "node:sqlite"
 import { NodeHttpServer } from "@effect/platform-node"
 import { HttpRouter, HttpServer } from "effect/http"
@@ -22,6 +24,10 @@ describe("T3 protected delegation", () => {
   it.live("creates a projected isolated worker and revokes its tools", () =>
     Effect.gen(function* () {
       const cwd = process.env.T3_TEST_REPO!
+      const clock = yield* Clock.Clock
+      const idleClock: Clock.Clock = Object.create(clock)
+      idleClock.sleep = duration =>
+        clock.sleep(Duration.toMillis(duration) === 120_000 ? Duration.millis(100) : duration)
       expect(workerSandbox.managed(parentThreadId)).toBe(true)
       const selection = JSON.parse(process.env.T3_TEST_SELECTION!)
       const provider = ({ driver, model }: { driver: string, model: string }) => ({
@@ -185,6 +191,28 @@ describe("T3 protected delegation", () => {
           role: "assistant", text: fixture.answer, streaming: false,
         }))
         expect(ordinarySession).toBe(false)
+        if (parent.driver === "claudeAgent" && !selection.explicit && role === "implementation") {
+          const manager = yield* ProviderSessionManagerV2
+          const session = projection.providerSessions.at(-1)!
+          yield* Effect.sleep("1 second")
+          expect(yield* manager.isLive(session.id)).toBe(false)
+          const followup = yield* orchestrator.dispatch({
+            type: "message.dispatch", createdBy: "user", creationSource: "web",
+            commandId: CommandId.make("command:after-idle"), threadId: parentThreadId,
+            messageId: MessageId.make("message:after-idle"), text: "sandbox-after-idle",
+            attachments: [], modelSelection: { instanceId: parent.instanceId, model: parent.model },
+            dispatchMode: { type: "start_immediately" },
+          })
+          yield* orchestrator.streamStoredEventsFrom({
+            threadId: parentThreadId, afterSequence: followup.sequence,
+          }).pipe(
+            Stream.filter(({event}) => event.type === "run.updated" && ["completed", "failed"].includes(event.payload.status)),
+            Stream.runHead, Effect.timeout("30 seconds"),
+          )
+          const resumed = yield* orchestrator.getThreadProjection(parentThreadId)
+          expect(resumed.runs.at(-1)?.status).toBe("completed")
+          expect(resumed.messages.filter(m => m.role === "assistant" && m.text === fixture.answer)).toHaveLength(2)
+        }
         const adapter = (driver: ProviderDriverKind) => driver === "claudeAgent" ? "ClaudeAdapterV2" : "protectedAdapter"
         writeFileSync(join(home, "verification.json"), JSON.stringify({
           branch: workspace.branch, projection: true, answer: fixture.answer, driver: parent.driver, selectedModel: parent.model,
@@ -196,7 +224,8 @@ describe("T3 protected delegation", () => {
           revoked: true, model: "loopback fixture", parent: fixture.parent,
           tools: fixture.state.tools, errors: fixture.state.errors,
         }))
-      }).pipe(Effect.provide(layerTest), Effect.ensuring(Effect.sync(() => fixture.close())))
+      }).pipe(Effect.provide(layerTest), Effect.provideService(Clock.Clock, idleClock),
+        Effect.ensuring(Effect.sync(() => fixture.close())))
     }).pipe(Effect.provide(NodeHttpServer.layerTest))
   )
 })

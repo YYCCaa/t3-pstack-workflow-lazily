@@ -28,7 +28,9 @@ function inside() {
   }
   if (payload.op === 'shell') {
     const { spawnSync } = require('node:child_process')
-    const result = spawnSync(payload.argv[0], payload.argv.slice(1), {
+    const [executable, ...args] = payload.argv
+    const result = spawnSync(executable, args, {
+      windowsVerbatimArguments: /^cmd(?:\.exe)?$/i.test(path.basename(executable)) && args.some(arg => arg.includes('"')),
       stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true,
     })
     if (result.error) throw result.error

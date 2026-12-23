@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
 import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
+import { production, realTarget, shellTool, writes } from './writes.mjs'
 import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks.mjs'
 
 const destructive =
@@ -20,6 +21,7 @@ export const modules = [
   'continuity.mjs',
   'pretool.mjs',
   'guard.mjs',
+  'writes.mjs',
   'git-checks.mjs',
 ]
 const hooks = dirname(fileURLToPath(import.meta.url))
@@ -33,33 +35,6 @@ function words(command) {
   const text = command.trim()
   if (!oneCommand.test(text) || /%[a-z_][^%]*%/i.test(text)) return []
   return text.match(new RegExp(word, 'g')).map((w) => w.replace(/^(["'])(.*)\1$/, '$2'))
-}
-
-function realTarget(path) {
-  for (let location = path; ; location = dirname(location)) {
-    try {
-      return realpathSync.native(location)
-    } catch (error) {
-      if (error.code !== 'ENOENT' || dirname(location) === location) throw error
-    }
-  }
-}
-
-const fileEdit = /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|replace_file_content|write_to_file)$/i
-
-function targets(tool, args, shell, cwd) {
-  const paths = [args.Path, args.file_path, args.path, args.notebook_path, args.TargetFile, args.AbsolutePath]
-  const files = paths.filter((path) => typeof path === 'string' && path.trim())
-  if (fileEdit.test(tool) && !files.length) throw Error('Missing worker target path')
-  if (tool === 'apply_patch') {
-    const patch = args.command ?? args.patch
-    const headers = /^\*\*\* (?:Add File|Update File|Delete File|Move to):([^\r\n]*)/gm
-    const edits = typeof patch === 'string' ? [...patch.matchAll(headers)].map((m) => m[1].trim()) : []
-    if (!edits.length || edits.includes('')) throw Error('Missing patch target path')
-    files.push(...edits)
-  }
-  if (shell) files.push(cwd)
-  return files.map((file) => resolve(cwd, file))
 }
 
 const cliPath = join(hooks, 'continuity.mjs')
@@ -87,7 +62,7 @@ function workerGuide(path) {
 const shellOptions = new Set([
   'command', 'CommandLine', 'cmd', 'workdir', 'Cwd', 'cwd', 'timeout', 'description',
   'yield_time_ms', 'max_output_tokens', 'login', 'tty', 'sandbox_permissions', 'justification',
-  'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
+  'NotificationTimeoutSeconds', 'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
 ])
 
 function continuityVerb(cmd, args, thread, task, assigned) {
@@ -160,7 +135,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   if (typeof tool !== 'string' || !tool || (input.toolCall && (input.tool_name || input.tool_input)))
     throw Error('Missing or ambiguous tool identity')
   const desktopRoot = assigned?.desktop && linkedCheckout(assigned)
-  const shell = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i.test(tool)
+  const shell = shellTool.test(tool)
   const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
   if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
   const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned) : undefined
@@ -207,11 +182,17 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
     checkDelegation(delegation)
   }
-  if (task.kind === 'worker' && !readTool.test(tool) && !verb) {
-    const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())
-    for (const path of targets(tool, args, shell, cwd))
-      if (!within(task.cwd, realTarget(path)))
-        throw Error('Worker target is outside the assigned checkout')
+  const cwd = resolve(input.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
+  for (const file of writes(tool, args, cmd, cwd)) {
+    const path = realTarget(file)
+    if (task.kind === 'worker') {
+      if (!within(task.cwd, path)) throw Error('Worker target is outside the assigned checkout')
+    } else if (!within(join(task.cwd, '.audit/poteto'), path) && production(path)) {
+      throw Error('You are the orchestrator. This writes production code at ' + path +
+        '. Doing it yourself spends the context window you need for planning, review and recovery. ' +
+        'Delegate with delegate_task role "implementation". The worker gets its own worktree. ' +
+        'Keep your notes in .audit/poteto/' + task.id + '/.')
+    }
   }
   protect(s, task, tool, cmd, wrappedTool(tool, args))
   if (!isNested) s.admit(task.id)

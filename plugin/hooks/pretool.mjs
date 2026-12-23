@@ -24,7 +24,9 @@ export async function pretool(provider, body) {
         if ((nested || mismatch) && (task?.kind === 'worker' || delegation && !delegation.takeover))
           throw Error('Worker revoked or unverified T3 worker session')
         const { guard } = await import('./guard.mjs')
-        guard(s, input, { assigned: delegation, nested })
+        const { codexCalls } = await import('./writes.mjs')
+        for (const call of provider === 'codex' ? codexCalls(input) : [input])
+          guard(s, call, { assigned: delegation, nested })
       }
     }
     return {}

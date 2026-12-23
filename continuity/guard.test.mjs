@@ -72,7 +72,8 @@ test('worker edits stay in the assigned checkout and stop on parent interruption
   for (const tool_name of ['send_message', 'deploy']) check({ tool_name, cwd })
   assert.throws(() => check(shell('gh repo delete team/demo', cwd)), /Ask the user/)
   assert.throws(() => check({ tool_name: 'mcp__github__delete_branch', cwd }), /Ask the user/)
-  assert.throws(() => check(shell('git status', dir)), /outside/)
+  check(shell('git status', dir))
+  assert.throws(() => check(shell('touch x', dir)), /outside/)
   assert.throws(() => check({ ...edit, tool_input: { file_path: join(dir, 'x') } }), /outside/)
   assert.throws(
     () =>

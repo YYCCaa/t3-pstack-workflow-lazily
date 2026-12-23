@@ -77,7 +77,7 @@ export async function verifyProfile(host, dir, manifest) {
     assert.deepEqual(run('git status'), {})
     assert.match(denied('git push --force'), /explicit branch/)
     assert.match(denied('gh repo delete team/demo'), /Ask the user/)
-    assert.deepEqual(run('Remove-Item important.txt'), {})
+    assert.match(denied('Remove-Item important.txt'), /production code/)
     assert.deepEqual(run('gh pr merge 7'), {})
 
     const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', tree, 'check', host)

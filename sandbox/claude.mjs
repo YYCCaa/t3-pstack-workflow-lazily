@@ -12,11 +12,10 @@ export async function claudeProvider(t3Server, { fixture = false } = {}) {
     return (options, registry) => {
       const { sessionId, resume, resumeSessionAt, forkSession } = options
       if (main && (forkSession || resumeSessionAt !== undefined ||
-          (resume !== undefined && (!nativeId || resume !== nativeId || sessionId !== undefined)) ||
-          (nativeId && sessionId !== undefined && sessionId !== nativeId)))
+          (resume !== undefined && (!nativeId || resume !== nativeId || sessionId !== undefined))))
         throw Error('Protected main cannot resume a foreign or forked session')
       const result = configure(main, layout, model, options, registry)
-      if (main) nativeId ??= sessionId
+      if (main && sessionId !== undefined) nativeId = sessionId
       return result
     }
   }

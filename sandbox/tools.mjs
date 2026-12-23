@@ -40,7 +40,10 @@ function inside() {
     throw Error('Expected a checkout file')
   const file = payload.path
   if (payload.op === 'read') return process.stdout.write(fs.readFileSync(file))
-  if (payload.op === 'edit') return fs.writeFileSync(file, payload.text)
+  if (payload.op === 'edit') {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    return fs.writeFileSync(file, payload.text)
+  }
   if (payload.op === 'patch') {
     const text = fs.readFileSync(file, 'utf8')
     if (!payload.before || text.split(payload.before).length !== 2) throw Error('Expected a unique match')

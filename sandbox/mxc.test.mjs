@@ -12,15 +12,14 @@ import { workload, commitGit } from './mxc.mjs'
 for (const role of ['implementation', 'tester']) {
   test(role + ' can delete scratch files but MXC preserves read-only files', async t => {
     const a = { ...fixture(t).worker(), role }
-    const del = file => tool(a, { op: 'shell', argv: ['cmd', '/d', '/c', 'del ' + file + ' & if exist ' + file + ' exit /b 1'] })
     const scratch = join(a.scratch, 'draft')
     writeFileSync(scratch, 'temp')
-    const cleanup = await tool(a, { op: 'shell', argv: ['cmd', '/d', '/c', 'cd /d %TEMP% && del draft'] })
+    const cleanup = await tool(a, { op: 'shell', argv: ['cmd', '/d', '/c', 'cd /d %USERPROFILE% && del draft'] })
     assert.equal(cleanup.exitCode, 0, cleanup.stderr)
     assert.equal(existsSync(scratch), false)
     const file = role === 'tester' ? 'tracked' : '.git'
     const before = readFileSync(join(a.cwd, file))
-    const blocked = await del(file)
+    const blocked = await tool(a, { op: 'shell', argv: ['cmd', '/d', '/c', 'del /a ' + file + ' & if exist ' + file + ' exit /b 1'] })
     assert.notEqual(blocked.exitCode, 0)
     assert.match(blocked.stderr, /access is denied/i)
     assert.deepEqual(readFileSync(join(a.cwd, file)), before)

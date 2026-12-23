@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { pretool } from './pretool.mjs'
 import { store } from './store.mjs'
 import { writes } from './writes.mjs'
+
+test('shells can use the system home and temp directories without HOME or TMPDIR', () => {
+  delete process.env.HOME
+  delete process.env.TMPDIR
+  for (const [tool, command, destination] of [
+    ['Bash', 'echo x > "$TMPDIR/d.patch"', join(tmpdir(), 'd.patch')],
+    ['PowerShell', 'echo x > $HOME/notes.txt', join(homedir(), 'notes.txt')],
+    ['PowerShell', 'echo x > $other/notes.txt', resolve('C:/repo')],
+  ]) assert.deepEqual(writes(tool, {}, command, 'C:/repo'), [destination], command)
+})
 
 test('provider tools and shells respect the destination of each write', async t => {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), 'write paths-'))
@@ -46,6 +56,7 @@ test('provider tools and shells respect the destination of each write', async t 
     ['PowerShell', 'Copy-Item -Filter *.js -Path src -Dest:.audit/poteto/x/plan.md', plan],
     ['PowerShell', 'pwsh -NoProfile -Command "Set-Content f x"', 'f'],
     ['Bash', 'patch -p1 < x.diff', '.'],
+    ['Bash', 'patch --dry-run -p1 < x.diff'],
     ['Bash', 'curl -o src/file https://example.org', 'src/file'],
     ['Bash', 'curl https://example.org --output src/file', 'src/file'],
     ['PowerShell', 'Invoke-WebRequest https://example.org -OutFile src/file', 'src/file'],
@@ -62,6 +73,9 @@ test('provider tools and shells respect the destination of each write', async t 
     ['Bash', 'black --version'],
     ['Bash', 'rustfmt --version'],
     ['Bash', 'curl https://example.org'],
+    ['Bash', 'curl -o - https://example.org'],
+    ['Bash', 'curl --output=/dev/null https://example.org'],
+    ['PowerShell', 'Set-Content -Encoding:utf8 -Value hello -Path:src/a.js', 'src/a.js'],
     ['PowerShell', 'Invoke-WebRequest https://example.org'],
     ['Bash', 'git clean -fd -- leftover'],
     ...['npx', 'pnpm exec', 'pnpm dlx', 'yarn', 'bunx'].map(runner =>

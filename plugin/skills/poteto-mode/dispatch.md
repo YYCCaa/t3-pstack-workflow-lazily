@@ -19,7 +19,7 @@ Registration creates implementation worktrees from the freshly fetched default b
 
 ## Main write boundary
 
-While Poteto is active, the main chat plans, delegates, reads and reviews. This rule overrides every routed skill, playbook, example and fallback. Write only for orchestration under `.audit/poteto/<active-main-record-id>/` relative to the project root. Use the active main record's ID, never a thread ID, worker ID or slug. Keep the directory ignored and untracked. Never follow links out, commit it or let a worker write it. If unavailable, report the gap in chat. Never redirect to another directory.
+While Poteto is active, the main chat plans, delegates, reads and reviews. This rule overrides every routed skill, playbook, example and fallback. Write only for orchestration under `.audit/poteto/<active-main-record-id>/` relative to the project root. Use the active main record's ID, never a thread ID, worker ID or slug. In checkout projects, worker registration adds `/.audit/` and `/worktrees/` to Git’s `info/exclude`. Never follow links out, commit it or let a worker write it. If unavailable, report the gap in chat. Never redirect to another directory.
 
 - Use `plan.md` for phases and the progress tracker. Keep todos in the session task tool when available. Otherwise use `plan.md`.
 - Append decisions and evidence returned by workers to the append-only trail in `decisions.tsv`. Only the main chat writes the trail.

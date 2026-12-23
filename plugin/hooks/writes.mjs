@@ -1,6 +1,8 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { homedir, tmpdir } from 'node:os'
+import { commands } from './shell-commands.mjs'
 
 export function realTarget(path) {
   let ancestor = path
@@ -35,9 +37,9 @@ export const shellTool = /^(?:Bash|PowerShell|exec_command|run_command|shell_com
 export function writes(tool, args, cmd, cwd, worker) {
   if (shellTool.test(tool)) {
     const shell = args.shell || tool
-    const powershell = /(?:powershell|pwsh)/i.test(shell) ||
-      (process.platform === 'win32' && !/bash|\bsh\b/i.test(shell))
-    return shellWrites(cmd, cwd, worker, powershell)
+    const dialect = /bash|\bsh\b/i.test(shell) ? 'bash' : /\bcmd\b/i.test(shell) ? 'cmd' :
+      /powershell|pwsh/i.test(shell) || process.platform === 'win32' ? 'powershell' : 'bash'
+    return shellWrites(cmd, resolve(cwd), worker, dialect)
   }
   if (tool === 'apply_patch') {
     const patch = typeof args === 'string' ? args : args.command ?? args.patch ?? args.input
@@ -87,89 +89,103 @@ export function codexCalls(input) {
   return calls.length ? calls.map(call => ({ ...input, ...call })) : [input]
 }
 
-const change = /^(?:rm|rmdir|rd|unlink|del|erase|touch|mkdir|md|truncate|chmod|chown|tee|tee-object|remove-item|ri|new-item|ni|clear-content|clc|clear-item|cli|set-item|si|set-content|sc|add-content|ac|out-file|export-csv|export-clixml)$/
-const copy = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi|ren|rename|rename-item|rni)$/
 const formatter = /^(?:prettier|eslint|biome|stylelint|dprint|gofmt|ruff|oxlint|clang-format)$/
-const gitWrite = /^(?:add|commit|apply|am|checkout|switch|restore|reset|merge|rebase|cherry-pick|revert|stash|pull|rm|mv|clean|update-index|checkout-index)$/
+const gitWrite = /^(?:add|commit|apply|am|checkout|switch|restore|reset|merge|rebase|cherry-pick|revert|stash|pull|rm|mv|update-index|checkout-index)$/
 
-function* commands(source, powershell) {
-  source = source.replaceAll('\r\n', '\n')
-  const operator = /(?:\d|\*)?>>?(?:&\d)?|<<-?|&&?|\|\|?|[;(){}\n]/y
-  const dotnet = /\[(?:system\.)?io\.\w+\]::\w+\s*\([^)\n]*\)/iy
-  const escape = powershell ? '`' : '\\'
-  let i = 0
-  function word() {
-    let value = '', quote
-    while (i < source.length) {
-      const ch = source[i]
-      if (!quote && /[\s;&|><(){}]/.test(ch)) break
-      i++
-      if (ch === quote) {
-        if (powershell && source[i] === quote) value += source[i++]
-        else quote = undefined
-      } else if (!quote && /['"]/.test(ch)) quote = ch
-      else if (ch === escape && quote !== "'" && i < source.length &&
-          (powershell || (quote ? /["\\$`\n]/ : /[\s;&|><(){}'"\\#]/).test(source[i]))) {
-        if (source[i] !== '\n') value += source[i]
-        i++
-      } else value += ch
-    }
-    return value
-  }
+const pathFlags = ['path', 'literalpath']
+const filters = ['filter', 'include', 'exclude', 'credential']
+const families = [
+  { names: 'cd chdir set-location sl pushd push-location', targets: pathFlags, values: ['stackname'], position: 0, cd: true },
+  { names: 'new-item ni', targets: ['path'], values: ['itemtype', 'type', 'name', 'value', 'credential'], position: 0 },
+  { names: 'set-content sc add-content ac set-item si clear-content clc clear-item cli',
+    targets: pathFlags, values: [...filters, 'value', 'encoding', 'stream'], position: 0 },
+  { names: 'out-file tee-object', targets: ['filepath', 'literalpath'], values: ['inputobject', 'encoding', 'width'], position: 0 },
+  { names: 'export-csv export-clixml', targets: pathFlags, values: ['inputobject', 'encoding', 'delimiter', 'depth', 'usequotes'], position: 0 },
+  { names: 'cp copy copy-item cpi', targets: ['destination'], values: [...pathFlags, ...filters, 'tosession', 'fromsession'], position: -1 },
+  { names: 'mv move move-item mi ren rename rename-item rni', targets: ['destination', 'newname'],
+    values: [...pathFlags, ...filters], position: -1, move: true },
+  { names: 'rm rmdir rd del erase remove-item ri', targets: pathFlags, values: [...filters, 'stream'], position: 'all' },
+  { names: 'mkdir md', targets: pathFlags, values: ['itemtype', 'type', 'm', '-mode'], position: 'all' },
+  { names: 'touch truncate', values: ['d', 'r', 't', 's', '-size', '-reference', '-date'], position: 'all', native: true },
+  { names: 'chmod chown', values: ['-reference'], position: -1, native: true },
+  { names: 'unlink tee', position: 'all' },
+  { names: 'curl', targets: ['o', '-output'], values: ['H', '-header', 'd', '-data', 'X', '-request', 'u', '-user'], native: true },
+  { names: 'invoke-webrequest iwr', targets: ['outfile'], values: ['uri', 'method', 'headers', 'body', 'infile', 'credential'] },
+  { names: 'patch', targets: ['o', '-output'], values: ['d', '-directory', 'p', '-strip', 'i', '-input'], position: 0, native: true },
+]
+const commandsByName = new Map(families.flatMap(spec => spec.names.split(' ').map(name => [name, spec])))
 
-  let words = [], outputs = [], input, skip = 0
-  while (i < source.length) {
-    if (/[^\S\n]/.test(source[i])) { i++; continue }
-    if (source[i] === '#') {
-      const end = source.indexOf('\n', i)
-      i = end < 0 ? source.length : end
-      continue
-    }
-    if (source[i] === '@' && /['"]/.test(source[i + 1]) && source[i + 2] === '\n') {
-      const end = source.indexOf('\n' + source[i + 1] + '@', i + 2)
-      input = source.slice(i + 3, end < 0 ? source.length : end)
-      i = end < 0 ? source.length : end + 3
-      continue
-    }
-    operator.lastIndex = i
-    const op = operator.exec(source)?.[0]
-    if (!op) {
-      if (source[i] === '<') { i++; continue }
-      dotnet.lastIndex = i
-      const call = dotnet.exec(source)
-      if (call) i = dotnet.lastIndex
-      words.push(call?.[0] ?? word())
-      continue
-    }
-    i += op.length
-    if (op.startsWith('<<')) {
-      while (/[ \t]/.test(source[i])) i++
-      const marker = word()
-      const start = skip || source.indexOf('\n', i) + 1
-      if (!start || !marker) continue
-      let end = start
-      while (end < source.length) {
-        const next = source.indexOf('\n', end)
-        const line = source.slice(end, next < 0 ? source.length : next)
-        if ((op === '<<-' ? line.replace(/^\t+/, '') : line) === marker) break
-        end += line.length + 1
+function fileOperands(spec, args, powershell) {
+  const { targets = [], values = [], position } = spec
+  const options = [...targets, ...values]
+  const named = new Map(), files = [], operands = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--') { operands.push(...args.slice(i + 1)); break }
+    if (/^\/[qsyf]$/i.test(arg) || (spec.cd && /^\/d$/i.test(arg))) continue
+    if (!arg.startsWith('-')) { operands.push(arg); continue }
+    const match = /^-([^:=]+)(?:[:=](.*))?$/.exec(arg)
+    if (!match) continue
+    let flag = match[1]
+    if (powershell) {
+      flag = flag.toLowerCase()
+      if (!options.includes(flag)) {
+        const matches = options.filter(name => name.startsWith(flag))
+        if (matches.length !== 1) continue
+        flag = matches[0]
       }
-      input = source.slice(start, end)
-      skip = source.indexOf('\n', end) + 1 || source.length
-    } else if (op.includes('>')) {
-      if (!op.includes('&')) {
-        while (/[ \t]/.test(source[i])) i++
-        outputs.push(word())
-      }
-    } else {
-      yield { words, outputs, input, op }
-      if (op === '\n' && skip) { i = skip; skip = 0 }
-      if (op !== '|' || (words.length && words.join(' ') !== 'cat')) input = undefined
-      words = []
-      outputs = []
     }
+    if (!options.includes(flag)) continue
+    const value = match[2] ?? args[++i]
+    named.set(flag, value)
+    if (targets.includes(flag)) files.push(value)
   }
-  yield { words, outputs, input }
+  if (!files.length && position !== undefined) {
+    if (position === 'all') files.push(...(operands.length ? operands : [undefined]))
+    else files.push(operands.at(position))
+  }
+  if (named.has('name')) return [join(files[0] || '.', named.get('name') || '.')]
+  if (spec.move) files.push(named.get('literalpath') ?? named.get('path') ?? operands[0])
+  if (spec.names === 'curl') return files.filter(file => file !== '-')
+  if (spec.names === 'patch') {
+    if (args.includes('--dry-run')) return []
+    const dir = named.get('d') ?? named.get('-directory')
+    if (dir) return [join(dir, files[0] || '.')]
+  }
+  return files
+}
+
+function shellPath(cwd, file, dialect) {
+  if (!file) return cwd
+  file = file.replace(/^~(?=[\\/]|$)/, () => dialect === 'bash' ? process.env.HOME || homedir() : homedir())
+    .replace(/^\$(?:\{([\w:]+)\}|([\w:]+))(?=[\\/]|$)/, (token, braced, plain) => {
+      const name = (braced ?? plain).toUpperCase()
+      if (name === 'HOME') return process.env.HOME || homedir()
+      if (name === 'TMPDIR') return process.env.TMPDIR || tmpdir()
+      if (/^(?:TMP|TEMP|ENV:(?:TEMP|TMP|USERPROFILE))$/.test(name))
+        return process.env[name.replace(/^ENV:/, '')] || token
+      return token
+    })
+  if (/[$\x60%*?]/.test(file)) return cwd
+  if (dialect === 'bash' && process.platform === 'win32')
+    file = file.replace(/^\/([a-z])\//i, (_, drive) => drive.toUpperCase() + ':/')
+  return resolve(cwd, file)
+}
+
+function formatFiles(exe, args) {
+  if (/^(?:npx|yarn|bunx)$/.test(exe) || (exe === 'pnpm' && /^(exec|dlx)$/.test(args[0])) ||
+      (exe === 'uv' && args[0] === 'run') || (/^(python[\d.]*|py)$/.test(exe) && args[0] === '-m')) {
+    if (/^(?:pnpm|uv|python[\d.]*|py)$/.test(exe)) args.shift()
+    while (args[0]?.startsWith('-')) args.shift()
+    exe = args.shift()
+  }
+  if (args.some(arg => /^(--version|--help|-h|--check)$/.test(arg))) return []
+  if (formatter.test(exe) && args.some(a => /^(?:--write|--fix|--fix-only|-w|-i)$/.test(a)) ||
+      /^(?:black|rustfmt)$/.test(exe) ||
+      /^(?:cargo|go|deno|ruff|dotnet)$/.test(exe) && /^(?:fmt|format)$/.test(args[0])) {
+    return [args.filter(a => !a.startsWith('-')).at(-1)]
+  }
+  return []
 }
 
 function scriptWrites(code, add) {
@@ -194,9 +210,9 @@ function inPlaceFiles(args) {
   return files.length ? files : [undefined]
 }
 
-function shellWrites(command, cwd, worker, powershell) {
+function shellWrites(command, cwd, worker, dialect) {
   const paths = []
-  const path = file => resolve(cwd, !file || /[$`%*?]/.test(file) ? '.' : file)
+  const path = file => shellPath(cwd, file, dialect)
   const add = file => {
     if (!/^(?:nul|\/dev\/null|\$null)$/i.test(file)) paths.push(path(file))
   }
@@ -215,62 +231,54 @@ function shellWrites(command, cwd, worker, powershell) {
       const i = args.findIndex(arg => pattern.test(arg))
       if (i >= 0) return args[i + 1]
     }
-    const positional = args.filter(a => !a.startsWith('-') && !/^\/[qsyf]$/i.test(a))
-    const target = option(/^-(?:literalpath|filepath|path)$/i) ?? positional[0]
+    const spec = commandsByName.get(exe)
     const stdin = args.find(arg => !arg.startsWith('-') || arg === '-') ?? '-'
     if (/^(?:cmd|pwsh|powershell|bash|sh)$/.test(exe)) {
-      const inline = /^[-/](?:c|command|lc)$/i.test(args[0]) && args[1] !== '-'
-      const inner = inline ? args.slice(1).join(' ') : stdin === '-' && input
-      if (inner) paths.push(...shellWrites(inner, cwd, worker, /^(?:pwsh|powershell)$/.test(exe)))
-    } else if (/^(?:cd|chdir|set-location|sl|pushd|push-location)$/.test(exe)) {
-      cwd = path(target?.toLowerCase() === '/d' ? positional[1] : target)
+      const shell = /^(?:pwsh|powershell)$/.test(exe) ? 'powershell' : exe === 'cmd' ? 'cmd' : 'bash'
+      const i = args.findIndex(arg => /^[-/](?:c|command|lc)$/i.test(arg))
+      const inner = i >= 0 && args[i + 1] !== '-' ? args.slice(i + 1).join(' ') : stdin === '-' && input
+      if (inner) paths.push(...shellWrites(inner, cwd, worker, shell))
+    } else if (spec) {
+      const ps = exe.includes('-') || (dialect === 'powershell' && !spec.native)
+      const files = fileOperands(spec, args, ps)
+      if (spec.cd) cwd = path(files[0])
+      else files.forEach(add)
     } else if (exe === 'git') {
       let dir = cwd
       while (args[0]?.startsWith('-')) {
         const flag = args.shift()
-        if (flag === '-C') dir = resolve(dir, args.shift() || '.')
+        if (flag === '-C') dir = shellPath(dir, args.shift(), dialect)
         else if (flag === '-c' || flag === '--git-dir') args.shift()
         else if (flag === '--work-tree') dir = path(args.shift())
         else if (flag.startsWith('--work-tree=')) dir = path(flag.slice(12))
       }
-      if (gitWrite.test(args[0]) && !(args[0] === 'stash' && /^(list|show)$/.test(args[1]))) {
+      if ((gitWrite.test(args[0]) || worker && args[0] === 'clean') &&
+          !(args[0] === 'stash' && /^(list|show)$/.test(args[1]))) {
         let root = realTarget(dir)
         while (!existsSync(join(root, '.git')) && dirname(root) !== root) root = dirname(root)
         paths.push(dirname(root) === root ? dir : root)
       }
       if (worker && args[0] === 'worktree' && /^(add|remove|move)$/.test(args[1])) {
         const operands = args.slice(2).filter((arg, i) => !arg.startsWith('-') && !/^(-[bB]|--reason)$/.test(args[i + 1]))
-        paths.push(resolve(dir, operands[0] ?? '.'))
-        if (args[1] === 'move') paths.push(resolve(dir, operands[1] ?? '.'))
+        paths.push(shellPath(dir, operands[0], dialect))
+        if (args[1] === 'move') paths.push(shellPath(dir, operands[1], dialect))
       }
       const output = option(/^--output$/) ?? args.find(a => a.startsWith('--output='))?.slice(9)
       if (output) add(output)
-    } else if (copy.test(exe)) {
-      add(option(/^-(?:destination|newname)$/i) ?? positional.at(-1))
-      if (/^(?:mv|move|move-item|mi|ren|rename|rename-item|rni)$/.test(exe)) add(target)
-    } else if (change.test(exe)) {
-      if (/^(?:rm|del|touch|mkdir|tee|rmdir|erase|unlink)$/.test(exe) && positional.length)
-        positional.forEach(add)
-      else add(target)
     } else if (/^(?:sed|perl)$/.test(exe) && args.some(a => /^-(?:\w*i|-in-place)/.test(a))) {
       inPlaceFiles(args).forEach(add)
-    } else if (/^(?:node|python[\d.]*|py|ruby)$/.test(exe)) {
+    } else if (/^(?:node|python[\d.]*|py|ruby)$/.test(exe) && args[0] !== '-m') {
       const code = option(/^(?:-c|-e|--eval)$/) ?? (stdin === '-' && input)
       if (code) scriptWrites(code, add)
     } else if (/^\[(?:system\.)?io\./i.test(first)) {
       scriptWrites(first, add)
     } else if (/^(?:npm|yarn|pnpm|bun|pip\d*)$/.test(exe) &&
-        (/^(?:i|ci|install|add|remove|uninstall|update|upgrade)$/.test(positional[0]) || (exe === 'yarn' && !args.length))) {
+        (/^(?:i|ci|install|add|remove|uninstall|update|upgrade)$/.test(args.find(a => !a.startsWith('-'))) || (exe === 'yarn' && !args.length))) {
       add(option(/^--(?:prefix|dir|cwd)$/))
-    } else if ((formatter.test(exe) || positional.some(a => formatter.test(a))) &&
-        args.some(a => /^(?:--write|--fix|--fix-only|-w|-i)$/.test(a)) ||
-        /^(?:black|rustfmt)$/.test(exe) && !args.includes('--check') ||
-        /^(?:cargo|go|deno|ruff|dotnet)$/.test(exe) && /^(?:fmt|format)$/.test(args[0]) && !args.includes('--check')) {
-      add(positional.at(-1))
-    }
+    } else formatFiles(exe, args).forEach(add)
   }
   const dirs = []
-  for (const { words, outputs, input, op } of commands(command, powershell)) {
+  for (const { words, outputs, input, op } of commands(command, dialect === 'powershell')) {
     outputs.forEach(add)
     inspect(words, input)
     if (op === '(') dirs.push(cwd)

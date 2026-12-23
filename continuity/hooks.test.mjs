@@ -274,12 +274,13 @@ test('an agent-created parent needs an active main record to dispatch desktop wo
   assert.match(await agent('codex', ordinary, repo).read(), /Inactive/)
 })
 
-for (const stage of ['branch', 'gitfile', 'initializing']) {
+for (const stage of ['branch', 'gitfile', 'placeholder', 'initializing']) {
   test('registration resumes an interrupted worktree add after ' + stage, async t => {
     const { t3, repo, agent, parent } = fixture(t)
     const git = init(repo)
     writeFileSync(join(repo, 'tracked'), 'worker version')
-    git('add', 'tracked')
+    writeFileSync(join(repo, 'edited'), 'original')
+    git('add', 'tracked', 'edited')
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'worker')
     const branch = 't3/fixture-retry'
     const path = join(repo, 'worktrees/fixture-retry')
@@ -292,7 +293,9 @@ for (const stage of ['branch', 'gitfile', 'initializing']) {
         rmSync(join(admin, 'HEAD'))
         rmSync(join(admin, 'commondir'))
       }
+      if (stage === 'placeholder') writeFileSync(join(admin, 'HEAD'), '0'.repeat(40) + '\n')
       writeFileSync(join(admin, 'index.lock'), '')
+      writeFileSync(join(path, 'edited'), 'keep this edit')
       writeFileSync(join(path, 'notes'), 'unsaved')
     }
     await parent()
@@ -300,7 +303,10 @@ for (const stage of ['branch', 'gitfile', 'initializing']) {
     const worker = agent('codex', child, repo)
     assert.equal((await worker.run('worker')).active.cwd, path)
     assert.equal(readFileSync(join(path, 'tracked'), 'utf8'), 'worker version')
-    if (stage !== 'branch') assert.equal(readFileSync(join(path, 'notes'), 'utf8'), 'unsaved')
+    if (stage !== 'branch') {
+      assert.equal(readFileSync(join(path, 'notes'), 'utf8'), 'unsaved')
+      assert.equal(readFileSync(join(path, 'edited'), 'utf8'), 'keep this edit')
+    }
     assert.equal(git('-C', path, 'branch', '--show-current').toString().trim(), branch)
     assert.doesNotMatch(git('worktree', 'list', '--porcelain').toString(), /locked/)
     writeFileSync(join(path, 'tracked'), 'unsaved edits')

@@ -70,8 +70,8 @@ const edits = {
       '4. Under Poteto use registered worker homes. Outside Poteto give each candidate',
     ],
     [
-      /On T3 that worktree comes from .*?says so\./,
-      'On T3 use the registered home per [Dispatch on T3](../poteto-mode/dispatch.md#dispatch-on-t3). Outside Poteto retain the manual worktree fallback when required.',
+      /On T3 that worktree comes from .*?its reply names the path\./,
+      'Follow [Dispatch on T3](../poteto-mode/dispatch.md#dispatch-on-t3). Ask each candidate to report its output path.',
     ],
     [
       /Fold each graft in by hand/,

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { locked, sameCheckout } from './store.mjs'
 import { realTarget } from './writes.mjs'
 
@@ -12,15 +12,13 @@ export function workerHome(project, role, thread) {
     raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 67) + '-' +
       createHash('sha256').update(thread).digest('hex').slice(0, 12)
   return role === 'implementation'
-    ? { path: join(project, 'worktrees', name), branch: 't3/' + name }
-    : { path: join(project, '.audit', role, name) }
+    ? { path: realTarget(join(project, 'worktrees', name)), branch: 't3/' + name }
+    : { path: realTarget(join(project, '.audit', role, name)) }
 }
 
 function exclude(common) {
   const info = join(common, 'info')
   const file = join(info, 'exclude')
-  if (!sameCheckout(realTarget(file), file) || lstatSync(file, { throwIfNoEntry: false })?.nlink > 1)
-    throw Error('Expected a local Git exclude file')
   const lines = existsSync(file) ? readFileSync(file, 'utf8').split(/\r?\n/) : []
   const missing = ['/worktrees/', '/.audit/'].filter(rule => !lines.includes(rule))
   if (!missing.length) return
@@ -30,12 +28,37 @@ function exclude(common) {
 
 const gitTimeout = 5 * 60_000
 
+function resumeInitialization(path, common, branch, git, options) {
+  const file = join(path, '.git')
+  if (!statSync(file).isFile()) return
+  const pointer = /^gitdir: (.+)$/m.exec(readFileSync(file, 'utf8'))
+  if (!pointer) return
+  const admin = resolve(path, pointer[1])
+  const lock = join(admin, 'locked')
+  if (!sameCheckout(dirname(admin), join(common, 'worktrees')) ||
+      !existsSync(lock) || readFileSync(lock, 'utf8').trim() !== 'initializing') return
+
+  // Git can publish the worktree pointer before HEAD and commondir exist.
+  for (const [name, content] of [['gitdir', file], ['commondir', '../..'], ['HEAD', 'ref: refs/heads/' + branch]]) {
+    const entry = join(admin, name)
+    const current = existsSync(entry) && readFileSync(entry, 'utf8').trim()
+    if (!current || (name === 'HEAD' && /^0+$/.test(current))) writeFileSync(entry, content + '\n')
+  }
+  if (!existsSync(join(admin, 'index'))) {
+    rmSync(join(admin, 'index.lock'), { force: true })
+    git('-C', path, 'read-tree', 'HEAD')
+  }
+  const missing = git('-C', path, 'ls-files', '--deleted', '-z')
+  if (missing) execFileSync('git', ['-C', path, 'checkout-index', '--stdin', '-z'], { ...options, input: missing })
+  git('worktree', 'unlock', path)
+}
+
 export function createHome(project, { path, branch }) {
-  if (!sameCheckout(realTarget(path), path)) throw Error('Worker home cannot follow a link')
-  const git = (...args) => execFileSync('git', args, {
+  const options = {
     cwd: project, windowsHide: true, stdio: 'pipe', encoding: 'utf8', timeout: gitTimeout,
     env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
-  }).trimEnd()
+  }
+  const git = (...args) => execFileSync('git', args, options).trimEnd()
   if (!existsSync(join(project, '.git'))) {
     if (branch) throw Error('Implementation requires a Git repository at the T3 project root')
     mkdirSync(path, { recursive: true })
@@ -52,18 +75,11 @@ export function createHome(project, { path, branch }) {
     }
     const origin = git('remote').split(/\r?\n/).includes('origin')
     if (existsSync(join(path, '.git'))) {
-      const [root, repo, admin] = git('-C', path, 'rev-parse', '--path-format=absolute', '--show-toplevel',
-        '--git-common-dir', '--absolute-git-dir').split(/\r?\n/)
+      resumeInitialization(path, common, branch, git, options)
+      const [root, repo] = git('-C', path, 'rev-parse', '--path-format=absolute', '--show-toplevel',
+        '--git-common-dir').split(/\r?\n/)
       if (!sameCheckout(resolve(root), path) || !sameCheckout(resolve(repo), common))
         throw Error('Unexpected repository at worker home')
-      const lock = join(admin, 'locked')
-      if (existsSync(lock) && readFileSync(lock, 'utf8').trim() === 'initializing') {
-        if (!existsSync(join(admin, 'index'))) {
-          rmSync(join(admin, 'index.lock'), { force: true })
-          git('-C', path, 'read-tree', '--reset', '-u', 'HEAD')
-        }
-        git('worktree', 'unlock', path)
-      }
     } else if (git('branch', '--list', '--format=%(refname)', branch)) {
       git('worktree', 'add', path, branch)
     } else {

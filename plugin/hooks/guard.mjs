@@ -22,6 +22,7 @@ export const modules = [
   'pretool.mjs',
   'guard.mjs',
   'writes.mjs',
+  'shell-commands.mjs',
   'homes.mjs',
   'git-checks.mjs',
 ]
@@ -183,9 +184,12 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   for (const file of writes(tool, args, cmd, cwd, task.kind === 'worker')) {
     const path = realTarget(file)
     if (task.kind === 'worker') {
-      if (!within(task.cwd, path) && (!shell || !assigned?.project || within(assigned.project, path) || production(path)))
-        throw Error('Worker target is outside your home and working folder. Write in ' + task.cwd)
-    } else if (!within(join(task.cwd, '.audit/poteto'), path) && production(path)) {
+      const project = assigned.project ?? assigned.task.cwd
+      if (!within(task.cwd, path) && (!shell || within(project, path) || production(path))) {
+        const folder = assigned.desktop ? 'home and working folder' : 'assigned checkout'
+        throw Error('Worker target is outside your ' + folder + '. Write in ' + task.cwd)
+      }
+    } else if (!within(realTarget(join(task.cwd, '.audit/poteto')), path) && production(path)) {
       throw Error('You are the orchestrator. This writes production code at ' + path +
         '. Doing it yourself spends the context window you need for planning, review and recovery. ' +
         'Delegate with delegate_task role "implementation". The worker gets its own worktree. ' +

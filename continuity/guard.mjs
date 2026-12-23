@@ -218,8 +218,8 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
 }
 
 export function protectSandboxCommand(command) {
-  if (destructive.test(command) || /\bgit(?:\.exe)?\b.*\b(?:worktree(?!\s+list\b)|push|gc|maintenance|pack-refs)\b/i.test(command))
-    throw Error('Refer this operation to the parent for approval')
+  if (destructive.test(command) || /\bgit(?:\.exe)?\b.*\b(?:worktree(?!\s+list\b)|push|gc|maintenance|pack-refs)\b/i.test(command) ||
+      /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 
 function protect(s, task, tool, cmd, wrapped) {

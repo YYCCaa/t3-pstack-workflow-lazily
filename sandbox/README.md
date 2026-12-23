@@ -138,7 +138,7 @@ The host registers each worker and checks its lease and MXC policy before exposi
 
 All workers have `shell`, `read`, `digest`, and `checkpoint`. For reviewers, auditors, and testers, MXC mounts the checkout, Git metadata, and approved evidence read-only. Use the private runtime for temporary build files. Shell commands and their child processes receive no writable project directory.
 
-The shell can run `node`, `powershell`, `cmd`, and `git` by name. Pass double quotes in `cmd` arguments as you would at the command prompt. The guard allows file cleanup, `git worktree list`, and `gh pr merge`. MXC still blocks writes outside the session's writable directories and denies network access. Where available, `edit` creates missing parent directories.
+The shell can run `node`, `powershell`, `cmd`, and `git` by name. Pass double quotes in `cmd` arguments as you would at the command prompt. The guard allows file cleanup and `git worktree list`. MXC still blocks writes outside the session's writable directories and denies network access. Where available, `edit` creates missing parent directories.
 
 Use `artifact` to create a UTF-8 file. Claude Agent calls it `mcp__sandbox__artifact`. The tool description gives the assigned directory under the original project, even for nested delegations. Pass only a filename and the text.
 

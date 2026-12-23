@@ -108,7 +108,8 @@ describe("T3 protected delegation", () => {
           // INSERT
         const role = process.env.T3_TEST_ROLE
         const delegated = yield* Effect.promise(() => fixture.delegated).pipe(Effect.timeout("45 seconds"))
-        expect(fixture.parent.errors.slice(0, 5)).toEqual([false, true, true, false, false])
+        expect(fixture.parent.errors.slice(0, 6)).toEqual([false, true, true, false, false, false])
+        expect(fixture.parent.catalog.providers).toContainEqual({ providerInstanceId: child.instanceId, models: [child.model] })
         expect(readFileSync(join(cwd, fixture.plan), "utf8")).toBe("protected plan")
         expect(readFileSync(join(cwd, ".git/HEAD"), "utf8")).toMatch(/^ref: refs\/heads\//)
         const task = yield* decodeDelegateTaskResult(delegated).pipe(Effect.orDie)
@@ -167,8 +168,9 @@ describe("T3 protected delegation", () => {
         }
         fixture.cancel()
         const { status, cancellation } = yield* Effect.promise(() => fixture.finished).pipe(Effect.timeout("30 seconds"))
-        expect(fixture.parent.errors).toEqual([false, true, true, false, false, false, false])
+        expect(fixture.parent.errors).toEqual([false, true, true, false, false, false, false, false])
         expect(fixture.mcp).toMatchObject([
+          { name: "orchestrator_capabilities", args: {} },
           { name: "delegate_task", args: { target, isolation: "worktree",
             role: role === "tester" ? "test" : role === "auditor" ? "review" : "implementation" } },
           { name: "task_status", args: { taskId: task.taskId } },
@@ -177,7 +179,7 @@ describe("T3 protected delegation", () => {
         expect(status).toMatchObject({ ...target, taskId: task.taskId, childThreadId: thread, workState: "working" })
         expect(cancellation).toMatchObject({ taskId: task.taskId, status: "cancel_requested" })
         expect(fixture.parent.tools.sort()).toEqual(["checkpoint", "delegate_task", "digest", "edit",
-          "patch", "read", "shell", "task_cancel", "task_status"].map(toolName(parent.driver)))
+          "orchestrator_capabilities", "patch", "read", "shell", "task_cancel", "task_status"].map(toolName(parent.driver)))
         expect(() => workerSandbox.workspace(thread)).toThrow()
         yield* orchestrator.streamStoredEventsFrom({
           threadId: parentThreadId, afterSequence: parentCreate.sequence,
@@ -216,7 +218,7 @@ describe("T3 protected delegation", () => {
         const adapter = (driver: ProviderDriverKind) => driver === "claudeAgent" ? "ClaudeAdapterV2" : "protectedAdapter"
         writeFileSync(join(home, "verification.json"), JSON.stringify({
           branch: workspace.branch, projection: true, answer: fixture.answer, driver: parent.driver, selectedModel: parent.model,
-          adapter: adapter(parent.driver), explicitTarget: selection.explicit, target: fixture.mcp[0].args.target,
+          adapter: adapter(parent.driver), explicitTarget: selection.explicit, target: fixture.mcp[1].args.target,
           child: { ...child, role: worker.role, adapter: adapter(child.driver) },
           ...(game ? { game: workspace.worktreePath } : { localEdit: !verifier, parentDenied: true }),
           workState: status.workState, cancellation: cancellation.status,

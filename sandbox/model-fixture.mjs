@@ -49,6 +49,7 @@ export async function modelFixture(cwd, selection) {
     ['edit', { path: 'tracked', text: 'forbidden' }],
     ['shell', { argv: [process.execPath, '-e', 'require("fs").writeFileSync(".git/HEAD","bad")'] }],
     ['checkpoint', { done: 'verified parent boundary', next: 'delegate' }],
+    ['orchestrator_capabilities', {}],
     ['delegate_task', {
       task: 'sandbox-fixture-turn', clientRequestId: 'protected-1',
       role: role === 'tester' ? 'test' : role === 'auditor' ? 'review' : 'implementation',
@@ -88,6 +89,8 @@ export async function modelFixture(cwd, selection) {
   async function advance(isParent, provider, names, results) {
     const turn = isParent ? parent : state
     Object.assign(turn, provider, { tools: names, errors: results.map(b => !!b.is_error) })
+    if (isParent && parentCalls[results.length - 1]?.[0] === 'orchestrator_capabilities')
+      parent.catalog = taskResult(results.at(-1))
     if (isParent && parentCalls[results.length - 1]?.[0] === 'delegate_task') {
       const task = taskResult(results.at(-1))
       if (task) parentCalls.push(['task_status', { taskId: task.taskId }], ['task_cancel', { taskId: task.taskId }])

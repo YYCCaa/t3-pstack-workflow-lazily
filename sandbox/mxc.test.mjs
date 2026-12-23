@@ -2,12 +2,30 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, existsSync, linkSync, symlinkSync, unlinkSync } from 'node:fs'
-import { verifyContainment } from './tools.mjs'
+import { tool, verifyContainment } from './tools.mjs'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { fixture } from './fixture.mjs'
 import { gitExe } from './worktree.mjs'
 import { workload, commitGit } from './mxc.mjs'
+
+for (const role of ['implementation', 'tester']) {
+  test(role + ' can delete scratch files but MXC preserves read-only files', async t => {
+    const a = { ...fixture(t).worker(), role }
+    const del = file => tool(a, { op: 'shell', argv: ['cmd', '/d', '/c', 'del ' + file + ' & if exist ' + file + ' exit /b 1'] })
+    const scratch = join(a.scratch, 'draft')
+    writeFileSync(scratch, 'temp')
+    const cleanup = await tool(a, { op: 'shell', argv: ['cmd', '/d', '/c', 'cd /d %TEMP% && del draft'] })
+    assert.equal(cleanup.exitCode, 0, cleanup.stderr)
+    assert.equal(existsSync(scratch), false)
+    const file = role === 'tester' ? 'tracked' : '.git'
+    const before = readFileSync(join(a.cwd, file))
+    const blocked = await del(file)
+    assert.notEqual(blocked.exitCode, 0)
+    assert.match(blocked.stderr, /access is denied/i)
+    assert.deepEqual(readFileSync(join(a.cwd, file)), before)
+  })
+}
 
 test('admission refuses pre-existing hard links and junctions and probes link creation', async t => {
   const { repo, worker } = fixture(t)

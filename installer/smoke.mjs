@@ -95,6 +95,7 @@ try {
   const policy = json(policyPath)
   assert.equal(policy.enabled, true)
   assert.equal(policy.agentThreads, undefined)
+  const serviceState = read(state)
   const custom = { ...policy, extra: [{ keep: '2026-01-01T00:00:00Z' }] }
   put(policyPath, JSON.stringify(custom))
   for (const action of ['AgentsOn', 'AgentsOn', 'AgentsOff', 'AgentsOff', 'AgentsOn']) {
@@ -104,7 +105,7 @@ try {
       { env, encoding: 'utf8', windowsHide: true })
     assert.match(output, allowed ? /allowed/i : /disabled/i)
     assert.deepEqual(json(policyPath), { ...custom, agentThreads: allowed })
-    assert.equal(json(state).started, '1')
+    assert.equal(read(state), serviceState)
   }
   for (const driver of ['codex', 'claudeAgent', 'antigravity'])
     assert.deepEqual(policy.providers[driver], { driver, verified: true })

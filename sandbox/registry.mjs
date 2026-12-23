@@ -1,3 +1,5 @@
+class DispatchError extends Error {}
+
 async function taskControl(server, name, args, signal) {
   if (server?.type !== 'http' || !server.headers?.Authorization) throw Error('Missing T3 session')
   const version = '2026-07-28'
@@ -18,7 +20,15 @@ async function taskControl(server, name, args, signal) {
   })
   if (!response.ok) throw Error('T3 control failed')
   const { result } = await response.json()
-  if (!result || result.isError) throw Error('T3 control failed')
+  if (!result || result.isError) {
+    if (name === 'delegate_task') {
+      const code = result?.structuredContent?.code
+      const reason = code === 'model_unavailable' ? 'The model is unavailable.'
+        : code === 'provider_unavailable' ? 'The provider is unavailable.' : 'T3 refused the dispatch.'
+      throw new DispatchError(reason + ' Check the target with orchestrator_capabilities and verify the task options.')
+    }
+    throw Error('T3 control failed')
+  }
   return result.structuredContent ?? result.content
 }
 
@@ -40,7 +50,10 @@ export function toolRegistry(z, { role, layout, sessionId, instanceId, model, ca
           text = err.message
         else if (role === 'main') {
           const hint = ['edit', 'patch', 'shell'].includes(name) ? '\n' + layout.guidance : ''
-          text = JSON.stringify({ exitCode: 1, stdout: '', stderr: 'Operation failed.' + hint })
+          const failure = err instanceof DispatchError ? err.message
+            : name === 'delegate_task' ? 'Could not dispatch. Check the task, role, clientRequestId and T3 connection.'
+              : 'Operation failed.' + hint
+          text = JSON.stringify({ exitCode: 1, stdout: '', stderr: failure })
         }
         return { content: [{ type: 'text', text }], isError: true }
       }
@@ -65,15 +78,30 @@ export function toolRegistry(z, { role, layout, sessionId, instanceId, model, ca
   add('checkpoint', 'Record progress at a milestone.' + (layout ? ' ' + layout.checkpoint : ''),
     { done: z.string(), next: z.string() })
   if (role === 'main') {
-    add('delegate_task', 'Start a protected worktree task. Omit target to use this provider and model.', {
+    function enrolled(id, model) {
+      try { requireProvider(id, model); return true } catch { return false }
+    }
+    add('orchestrator_capabilities', 'List enrolled providerInstanceId and model IDs for delegate_task. Search for other models.',
+      { search: path.optional() }, async (args, signal) => {
+        const catalog = await taskControl(server, 'orchestrator_capabilities', args, signal)
+        const providers = []
+        for (const { providerInstanceId, canRunChildTask, models } of catalog.providers) {
+          if (!canRunChildTask) continue
+          const ids = models.map(m => m.id).filter(id => enrolled(providerInstanceId, id))
+          if (ids.length) providers.push({ providerInstanceId, models: ids })
+        }
+        return { providers }
+      })
+    add('delegate_task', 'Start a protected worktree task. Omit target to inherit or use orchestrator_capabilities for IDs.', {
       task: path, role: z.enum(['implementation', 'test', 'review']), clientRequestId: path,
       model: path.optional(),
       target: z.object({ providerInstanceId: path, model: path,
         options: z.record(z.string(), z.union([z.string(), z.boolean()])).optional() }).strict().optional(),
     }, (args, signal) => {
-      if (args.target && args.model) throw Error('Ambiguous model')
+      if (args.target && args.model) throw new DispatchError('Do not set both model and target.')
       const target = args.target ?? { providerInstanceId: instanceId, model: args.model ?? model }
-      requireProvider(target.providerInstanceId, target.model)
+      if (!enrolled(target.providerInstanceId, target.model))
+        throw new DispatchError('Provider or model not enrolled. Use orchestrator_capabilities for valid IDs.')
       return taskControl(server, 'delegate_task', {
         task: args.task, role: args.role, clientRequestId: args.clientRequestId,
         isolation: 'worktree', mode: 'async', target,

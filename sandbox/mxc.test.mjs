@@ -9,6 +9,16 @@ import { fixture } from './fixture.mjs'
 import { gitExe } from './worktree.mjs'
 import { workload, commitGit } from './mxc.mjs'
 
+test('edit creates missing parents inside the checkout', async t => {
+  const a = fixture(t).worker()
+  const edit = path => tool(a, { op: 'edit', path, text: 'new' })
+  const result = await edit('src/nested/file')
+  assert.equal(result.exitCode, 0, result.stderr)
+  assert.equal(readFileSync(join(a.cwd, 'src/nested/file'), 'utf8'), 'new')
+  assert.notEqual((await edit('outside/../../file')).exitCode, 0)
+  assert.equal(existsSync(join(a.cwd, 'outside')), false)
+})
+
 test('the sandbox PATH resolves Node and Windows PowerShell', async t => {
   const a = fixture(t).worker()
   const node = await tool(a, { op: 'shell', argv: ['node', '--version'] })

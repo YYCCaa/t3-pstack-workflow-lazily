@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { pretool } from './pretool.mjs'
 import { store } from './store.mjs'
@@ -33,8 +33,41 @@ test('provider tools and shells respect the destination of each write', async t 
   const refusal = /orchestrator.*production code.*context window.*delegate_task.*implementation.*\.audit/i
   const bash = (command, cwd) => check('claude', 'Bash', { command }, cwd)
   const plan = '.audit/poteto/x/plan.md'
+  Object.assign(process.env, { TMPDIR: home, TMP: home, TEMP: home })
   const body = "don't run these\n> quoted line\nrm old code\nmkdir later"
   const cases = [
+    ['PowerShell', 'New-Item -ItemType Directory -Force .audit\\poteto\\x\\evidence', '.audit/poteto/x/evidence'],
+    ['PowerShell', 'New-Item -Path .audit/poteto/x -Name plan.md -Type File', plan],
+    ['PowerShell', 'ni -ItemT:File -Pa:.audit/poteto/x -Na:plan.md', plan],
+    ['PowerShell', 'Set-Content -Encoding utf8 src\\a.js "code"', 'src/a.js'],
+    ['PowerShell', 'Set-Content -Enc:utf8 -Lit:src/a.js -Val:code', 'src/a.js'],
+    ['PowerShell', 'Out-File -Encoding utf8 src\\a.js', 'src/a.js'],
+    ['PowerShell', 'Out-File -Width 120 -FileP:src/a.js', 'src/a.js'],
+    ['PowerShell', 'Copy-Item -Filter *.js -Path src -Dest:.audit/poteto/x/plan.md', plan],
+    ['PowerShell', 'pwsh -NoProfile -Command "Set-Content f x"', 'f'],
+    ['Bash', 'patch -p1 < x.diff', '.'],
+    ['Bash', 'curl -o src/file https://example.org', 'src/file'],
+    ['Bash', 'curl https://example.org --output src/file', 'src/file'],
+    ['PowerShell', 'Invoke-WebRequest https://example.org -OutFile src/file', 'src/file'],
+    ['PowerShell', 'iwr -Uri https://example.org -OutF:src/file', 'src/file'],
+    ['Bash', 'echo x > "$TMPDIR/d.patch"', '../d.patch'],
+    ['PowerShell', 'echo x | Out-File $env:TEMP\\x.txt', '../x.txt'],
+    ['Bash', 'echo x > ~/notes.txt', '../notes.txt'],
+    ...['HOME', 'TMPDIR', 'TMP', 'TEMP', 'env:TEMP', 'env:TMP', 'env:USERPROFILE'].flatMap(name =>
+      ['$' + name, '$' + '{' + name + '}'].map(prefix =>
+        [name.startsWith('env:') ? 'PowerShell' : 'Bash', 'echo x > ' + prefix + '/notes.txt', '../notes.txt'])),
+    ['Bash', 'echo x > "$UNKNOWN/d.patch"', '.'],
+    ['Bash', 'rg -i eslint .'],
+    ['Bash', 'grep -w ruff pyproject.toml'],
+    ['Bash', 'black --version'],
+    ['Bash', 'rustfmt --version'],
+    ['Bash', 'curl https://example.org'],
+    ['PowerShell', 'Invoke-WebRequest https://example.org'],
+    ['Bash', 'git clean -fd -- leftover'],
+    ...['npx', 'pnpm exec', 'pnpm dlx', 'yarn', 'bunx'].map(runner =>
+      ['Bash', runner + ' prettier --write src/a.js', 'src/a.js']),
+    ['Bash', 'uv run ruff format src/a.py', 'src/a.py'],
+    ['Bash', 'python -m black src/a.py', 'src/a.py'],
     ['Bash', `cat > ${plan} <<'EOF'\n${body}\nEOF`, plan],
     ['PowerShell', `@'\n${body}\n'@ | Set-Content ${plan}`, plan],
     ['Bash', "python - <<'EOF'\nopen('src/a.py','w').write('x')\nEOF", 'src/a.py'],
@@ -71,7 +104,7 @@ test('provider tools and shells respect the destination of each write', async t 
     const reason = tool === 'exec_command' ? await check('codex', tool, { cmd: command }) :
       tool === 'run_command' ? await check('antigravity', tool, { CommandLine: command, Cwd: repo }) :
         await check('claude', tool, { command })
-    const production = files.find(file => file !== plan)
+    const production = files.find(file => !file.startsWith('.audit/poteto/') && !file.startsWith('../'))
     if (production) {
       assert.match(reason, refusal)
       assert.ok(reason.includes(join(repo, production)))
@@ -86,7 +119,7 @@ test('provider tools and shells respect the destination of each write', async t 
     '[IO.File]::WriteAllText("x","hi")', 'node -e "require(\'fs\').writeFileSync(\'x\',\'y\')"',
     'python -c "open(\'x\',\'w\').write(\'hi\')"', 'npx prettier --write .', 'eslint --fix file',
     'npm install', 'pnpm add dep', 'yarn install', 'git -c user.name=x commit -m hi',
-    ...'add commit apply am checkout switch restore reset merge rebase cherry-pick revert stash pull rm mv clean'.split(' ').map(v => 'git ' + v),
+    ...'add commit apply am checkout switch restore reset merge rebase cherry-pick revert stash pull rm mv'.split(' ').map(v => 'git ' + v),
   ]) assert.match(await bash(command), refusal, command)
   for (const command of [
     'git diff', 'git status', 'git fetch origin', 'git log', 'git push origin HEAD',
@@ -96,6 +129,7 @@ test('provider tools and shells respect the destination of each write', async t 
     'git status 2>&1', 'cat x > /dev/null', 'prettier --check .', 'rg -w pattern',
   ]) assert.equal(await bash(command), undefined, command)
   assert.equal(await bash('mkdir scratch', bare), undefined)
+  assert.match(await check('claude', 'PowerShell', { command: 'Set-Content -Encoding utf8 worktrees/feature/a.js x' }, bare), refusal)
   assert.match(await check('antigravity', 'run_command', { CommandLine: 'rm file' }, null), refusal)
   assert.match(await bash('echo text >> .git/config'), refusal)
   assert.match(await bash('cd worktrees/feature && touch x', bare), refusal)
@@ -116,4 +150,13 @@ test('provider tools and shells respect the destination of each write', async t 
   assert.equal(await check('claude', 'Write', { file_path: join(notes, 'plan.md') }), undefined)
   process.env.T3CODE_THREAD_ID = 'ordinary'
   assert.equal(await bash('git add .'), undefined)
+})
+
+test('only Bash maps Git Bash drive paths on Windows', { skip: process.platform !== 'win32' }, () => {
+  for (const [tool, command, target] of [
+    ['Bash', 'echo x > /c/repo/wt/a.js', 'C:/repo/wt/a.js'],
+    ['Bash', 'cd /c/repo/wt && sed -i s/a/b/ a.js', 'C:/repo/wt/a.js'],
+    ['PowerShell', 'echo x > /c/repo/wt/a.js', 'C:/c/repo/wt/a.js'],
+    ['Bash', 'cmd /c "echo x > /c/repo/wt/a.js"', 'C:/c/repo/wt/a.js'],
+  ]) assert.deepEqual(writes(tool, {}, command, 'C:/repo'), [resolve(target)], command)
 })

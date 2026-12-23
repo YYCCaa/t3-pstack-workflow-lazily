@@ -274,7 +274,7 @@ test('an agent-created parent needs an active main record to dispatch desktop wo
   assert.match(await agent('codex', ordinary, repo).read(), /Inactive/)
 })
 
-for (const stage of ['branch', 'initializing']) {
+for (const stage of ['branch', 'gitfile', 'initializing']) {
   test('registration resumes an interrupted worktree add after ' + stage, async t => {
     const { t3, repo, agent, parent } = fixture(t)
     const git = init(repo)
@@ -285,15 +285,22 @@ for (const stage of ['branch', 'initializing']) {
     const path = join(repo, 'worktrees/fixture-retry')
     git('branch', branch)
     git('switch', '--detach', 'HEAD~')
-    if (stage === 'initializing') {
+    if (stage !== 'branch') {
       git('worktree', 'add', '--no-checkout', '--lock', '--reason', 'initializing', path, branch)
-      writeFileSync(join(repo, '.git/worktrees/fixture-retry/index.lock'), '')
+      const admin = join(repo, '.git/worktrees/fixture-retry')
+      if (stage === 'gitfile') {
+        rmSync(join(admin, 'HEAD'))
+        rmSync(join(admin, 'commondir'))
+      }
+      writeFileSync(join(admin, 'index.lock'), '')
+      writeFileSync(join(path, 'notes'), 'unsaved')
     }
     await parent()
     const child = t3.desktop('p', 'retry', 'implementation')
     const worker = agent('codex', child, repo)
     assert.equal((await worker.run('worker')).active.cwd, path)
     assert.equal(readFileSync(join(path, 'tracked'), 'utf8'), 'worker version')
+    if (stage !== 'branch') assert.equal(readFileSync(join(path, 'notes'), 'utf8'), 'unsaved')
     assert.equal(git('-C', path, 'branch', '--show-current').toString().trim(), branch)
     assert.doesNotMatch(git('worktree', 'list', '--porcelain').toString(), /locked/)
     writeFileSync(join(path, 'tracked'), 'unsaved edits')
@@ -358,16 +365,25 @@ test('T3 isolation and retries never determine a worker home', async t => {
   }
 })
 
-test('desktop registration denies stale assignments and redirected homes', async t => {
+test('desktop registration accepts junctions and linked excludes and denies stale assignments', async t => {
   const { t3, repo, tree, parent, agent } = fixture(t)
   init(repo)
   await parent()
-  const thread = t3.desktop('p', 'job', 'implementation')
+  linkSync(join(repo, '.git/info/exclude'), join(tree, 'exclude'))
   symlinkSync(tree, join(repo, 'worktrees'), 'junction')
-  const worker = agent('codex', thread, repo)
-  await assert.rejects(worker.run('worker'), /link/)
-  t3.end(thread)
-  assert.match(await worker.read(), /Inactive/)
+  symlinkSync(tree, join(repo, '.audit'), 'junction')
+  for (const role of ['implementation', 'research']) {
+    const thread = t3.desktop('p', role, role)
+    const worker = agent('codex', thread, repo)
+    const { active } = await worker.run('worker')
+    const folder = role === 'implementation' ? tree : join(tree, role)
+    assert.equal(active.cwd, join(folder, 'fixture-' + role))
+    assert.equal(await worker.call('Edit', { file_path: join(active.cwd, 'file') }), null)
+    assert.equal((await worker.run('worker')).active.id, active.id)
+    t3.end(thread)
+    assert.match(await worker.read(), /Inactive/)
+  }
+  assert.match(readFileSync(join(tree, 'exclude'), 'utf8'), /\/worktrees\/\s+\/\.audit\//)
 })
 
 test('desktop reads require a live verifier in the assigned checkout and a regular file', async t => {

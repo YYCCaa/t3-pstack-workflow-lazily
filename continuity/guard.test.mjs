@@ -73,8 +73,11 @@ test('worker edits stay in the assigned checkout and stop on parent interruption
   assert.throws(() => check(shell('gh repo delete team/demo', cwd)), /Ask the user/)
   assert.throws(() => check({ tool_name: 'mcp__github__delete_branch', cwd }), /Ask the user/)
   check(shell('git status', dir))
-  assert.throws(() => check(shell('touch x', dir)), /outside/)
-  assert.throws(() => check({ ...edit, tool_input: { file_path: join(dir, 'x') } }), /outside/)
+  check(shell('touch x', dir))
+  assert.throws(() => check({ ...edit, tool_input: { file_path: join(dir, 'x') } }), /outside.*checkout/)
+  execFileSync('git', ['init', '-q', '-b', 'base', dir])
+  for (const command of ['touch x', 'git clean -fd'])
+    assert.throws(() => check(shell(command, dir)), /outside.*checkout/)
   assert.throws(
     () =>
       check({

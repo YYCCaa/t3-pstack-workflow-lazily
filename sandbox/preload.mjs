@@ -55,15 +55,19 @@ const api = bridge({
   dedicated,
   userTask(thread, cwd) {
     if (!dedicated || !cwd || thread.startsWith('thread:delegated-task:')) return
-    const row = read(`SELECT t.title, p.workspace_root FROM ${prefix}threads t
+    const row = read(`SELECT t.title, p.workspace_root, json_extract(t.payload_json,'$.createdBy') AS creator FROM ${prefix}threads t
       JOIN projection_projects p ON t.project_id=p.project_id
       WHERE t.thread_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL
       AND p.archived_at IS NULL AND p.deleted_at IS NULL
-      AND json_extract(t.payload_json,'$.createdBy')='user'
       AND json_extract(t.payload_json,'$.forkedFrom') IS NULL
       AND json_extract(t.payload_json,'$.worktreePath') IS NULL
       AND NOT EXISTS(SELECT 1 FROM ${prefix}subagents WHERE child_thread_id=t.thread_id)`, thread)
-    if (row && sameCheckout(cwd, row.workspace_root)) return row.title?.trim() || 'Protected T3 task'
+    if (!row || !sameCheckout(cwd, row.workspace_root)) return
+    if (row.creator === 'agent') {
+      if (policy().agentThreads !== true)
+        throw Error('Agent threads are disabled. Run serve.ps1 AgentsOn to allow them.')
+    } else if (row.creator !== 'user') return
+    return row.title?.trim() || 'Protected T3 task'
   },
   enabled: () => policy().enabled === true,
   authorizeMain(thread) {

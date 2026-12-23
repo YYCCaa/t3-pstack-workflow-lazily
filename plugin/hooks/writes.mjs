@@ -33,7 +33,12 @@ const fileEdit = /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|(?:
 export const shellTool = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i
 
 export function writes(tool, args, cmd, cwd, worker) {
-  if (shellTool.test(tool)) return shellWrites(cmd, cwd, worker)
+  if (shellTool.test(tool)) {
+    const shell = args.shell || tool
+    const powershell = /(?:powershell|pwsh)/i.test(shell) ||
+      (process.platform === 'win32' && !/bash|\bsh\b/i.test(shell))
+    return shellWrites(cmd, cwd, worker, powershell)
+  }
   if (tool === 'apply_patch') {
     const patch = typeof args === 'string' ? args : args.command ?? args.patch ?? args.input
     const headers = /^\*\*\* (?:Add File|Update File|Delete File|Move to):([^\r\n]*)/gm
@@ -86,18 +91,124 @@ const change = /^(?:rm|rmdir|rd|unlink|del|erase|touch|mkdir|md|truncate|chmod|c
 const copy = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi|ren|rename|rename-item|rni)$/
 const formatter = /^(?:prettier|eslint|biome|stylelint|dprint|gofmt|ruff|oxlint|clang-format)$/
 const gitWrite = /^(?:add|commit|apply|am|checkout|switch|restore|reset|merge|rebase|cherry-pick|revert|stash|pull|rm|mv|clean|update-index|checkout-index)$/
-const tokens = /"[^"]*"|'[^']*'|(?:\d|\*)?>>?(?:&\d)?|&&?|\|\|?|[;\r\n]|[^\s"';&|>]+/g
-const unquote = value => value.replace(/^(["'])(.*)\1$/s, '$2')
 
-function shellWrites(command, cwd, worker) {
+function* commands(source, powershell) {
+  source = source.replaceAll('\r\n', '\n')
+  const operator = /(?:\d|\*)?>>?(?:&\d)?|<<-?|&&?|\|\|?|[;(){}\n]/y
+  const dotnet = /\[(?:system\.)?io\.\w+\]::\w+\s*\([^)\n]*\)/iy
+  const escape = powershell ? '`' : '\\'
+  let i = 0
+  function word() {
+    let value = '', quote
+    while (i < source.length) {
+      const ch = source[i]
+      if (!quote && /[\s;&|><(){}]/.test(ch)) break
+      i++
+      if (ch === quote) {
+        if (powershell && source[i] === quote) value += source[i++]
+        else quote = undefined
+      } else if (!quote && /['"]/.test(ch)) quote = ch
+      else if (ch === escape && quote !== "'" && i < source.length &&
+          (powershell || (quote ? /["\\$`\n]/ : /[\s;&|><(){}'"\\#]/).test(source[i]))) {
+        if (source[i] !== '\n') value += source[i]
+        i++
+      } else value += ch
+    }
+    return value
+  }
+
+  let words = [], outputs = [], input, skip = 0
+  while (i < source.length) {
+    if (/[^\S\n]/.test(source[i])) { i++; continue }
+    if (source[i] === '#') {
+      const end = source.indexOf('\n', i)
+      i = end < 0 ? source.length : end
+      continue
+    }
+    if (source[i] === '@' && /['"]/.test(source[i + 1]) && source[i + 2] === '\n') {
+      const end = source.indexOf('\n' + source[i + 1] + '@', i + 2)
+      input = source.slice(i + 3, end < 0 ? source.length : end)
+      i = end < 0 ? source.length : end + 3
+      continue
+    }
+    operator.lastIndex = i
+    const op = operator.exec(source)?.[0]
+    if (!op) {
+      if (source[i] === '<') { i++; continue }
+      dotnet.lastIndex = i
+      const call = dotnet.exec(source)
+      if (call) i = dotnet.lastIndex
+      words.push(call?.[0] ?? word())
+      continue
+    }
+    i += op.length
+    if (op.startsWith('<<')) {
+      while (/[ \t]/.test(source[i])) i++
+      const marker = word()
+      const start = skip || source.indexOf('\n', i) + 1
+      if (!start || !marker) continue
+      let end = start
+      while (end < source.length) {
+        const next = source.indexOf('\n', end)
+        const line = source.slice(end, next < 0 ? source.length : next)
+        if ((op === '<<-' ? line.replace(/^\t+/, '') : line) === marker) break
+        end += line.length + 1
+      }
+      input = source.slice(start, end)
+      skip = source.indexOf('\n', end) + 1 || source.length
+    } else if (op.includes('>')) {
+      if (!op.includes('&')) {
+        while (/[ \t]/.test(source[i])) i++
+        outputs.push(word())
+      }
+    } else {
+      yield { words, outputs, input, op }
+      if (op === '\n' && skip) { i = skip; skip = 0 }
+      if (op !== '|' || (words.length && words.join(' ') !== 'cat')) input = undefined
+      words = []
+      outputs = []
+    }
+  }
+  yield { words, outputs, input }
+}
+
+function scriptWrites(code, add) {
+  const api = /(?:\b(?:writeFile|appendFile|mkdir|unlink|rm|createWriteStream)(?:Sync)?|\bFile\.(?:write|binwrite|delete)|::(?:Write\w*|Append\w*|Delete|CreateDirectory)|\bopen(?=\([^)]*,\s*['"][wax+]))\s*\(\s*(?:['"]([^'"]+)['"])?/gi
+  for (const m of code.matchAll(api)) add(m[1])
+  if (/\.(?:write_text|write_bytes|unlink|mkdir)\s*\(/.test(code))
+    add(/\bPath\(['"]([^'"]+)/.exec(code)?.[1])
+}
+
+function inPlaceFiles(args) {
+  const files = []
+  let script = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (/^(-[ef]|--expression|--file)$/.test(arg)) { script = true; i++ }
+    else if (/^(-[ef].|--(?:expression|file)=)/.test(arg)) script = true
+    else if (!arg.startsWith('-')) {
+      if (script) files.push(arg)
+      script = true
+    }
+  }
+  return files.length ? files : [undefined]
+}
+
+function shellWrites(command, cwd, worker, powershell) {
   const paths = []
   const path = file => resolve(cwd, !file || /[$`%*?]/.test(file) ? '.' : file)
   const add = file => {
     if (!/^(?:nul|\/dev\/null|\$null)$/i.test(file)) paths.push(path(file))
   }
-  let words = []
-  function inspect() {
-    const [first, ...args] = words.map(unquote)
+  function inspect(words, input) {
+    let start = 0
+    while (/^(?:do|then|else|!)$/.test(words[start])) start++
+    while (/^[a-z_]\w*=/i.test(words[start])) start++
+    if (words[start] === 'env') {
+      start++
+      while (/^(?:-|[a-z_]\w*=)/i.test(words[start])) start++
+    }
+    const [first, ...args] = words.slice(start)
     if (!first) return
     const exe = first.split(/[\\/]/).pop().replace(/\.(exe|cmd)$/i, '').toLowerCase()
     const option = pattern => {
@@ -106,9 +217,11 @@ function shellWrites(command, cwd, worker) {
     }
     const positional = args.filter(a => !a.startsWith('-') && !/^\/[qsyf]$/i.test(a))
     const target = option(/^-(?:literalpath|filepath|path)$/i) ?? positional[0]
-    if (/^(?:cmd|pwsh|powershell|bash|sh)$/.test(exe) && /^[-/](?:c|command|lc)$/i.test(args[0])) {
-      const inner = args.length === 2 ? args[1] : words.slice(2).join(' ')
-      paths.push(...shellWrites(inner, cwd, worker))
+    const stdin = args.find(arg => !arg.startsWith('-') || arg === '-') ?? '-'
+    if (/^(?:cmd|pwsh|powershell|bash|sh)$/.test(exe)) {
+      const inline = /^[-/](?:c|command|lc)$/i.test(args[0]) && args[1] !== '-'
+      const inner = inline ? args.slice(1).join(' ') : stdin === '-' && input
+      if (inner) paths.push(...shellWrites(inner, cwd, worker, /^(?:pwsh|powershell)$/.test(exe)))
     } else if (/^(?:cd|chdir|set-location|sl|pushd|push-location)$/.test(exe)) {
       cwd = path(target?.toLowerCase() === '/d' ? positional[1] : target)
     } else if (exe === 'git') {
@@ -140,13 +253,12 @@ function shellWrites(command, cwd, worker) {
         positional.forEach(add)
       else add(target)
     } else if (/^(?:sed|perl)$/.test(exe) && args.some(a => /^-(?:\w*i|-in-place)/.test(a))) {
-      add(positional.at(-1))
-    } else if (/^(?:node|python[\d.]*|py|ruby)$/.test(exe) || /^\[(?:system\.)?io\./i.test(first)) {
-      const code = words.join(' ')
-      const api = /(?:\b(?:writeFile|appendFile|mkdir|unlink|rm|createWriteStream)(?:Sync)?|::(?:Write\w*|Append\w*|Delete|CreateDirectory)|\bopen(?=\([^)]*,\s*['"][wax+]))\s*\(\s*(?:['"]([^'"]+)['"])?/gi
-      for (const m of code.matchAll(api)) add(m[1])
-      if (/\.(?:write_text|write_bytes|unlink|mkdir)\s*\(/.test(code))
-        add(/\bPath\(['"]([^'"]+)/.exec(code)?.[1])
+      inPlaceFiles(args).forEach(add)
+    } else if (/^(?:node|python[\d.]*|py|ruby)$/.test(exe)) {
+      const code = option(/^(?:-c|-e|--eval)$/) ?? (stdin === '-' && input)
+      if (code) scriptWrites(code, add)
+    } else if (/^\[(?:system\.)?io\./i.test(first)) {
+      scriptWrites(first, add)
     } else if (/^(?:npm|yarn|pnpm|bun|pip\d*)$/.test(exe) &&
         (/^(?:i|ci|install|add|remove|uninstall|update|upgrade)$/.test(positional[0]) || (exe === 'yarn' && !args.length))) {
       add(option(/^--(?:prefix|dir|cwd)$/))
@@ -157,15 +269,12 @@ function shellWrites(command, cwd, worker) {
       add(positional.at(-1))
     }
   }
-  const parts = command.match(tokens) ?? []
-  for (let i = 0; i <= parts.length; i++) {
-    const token = parts[i]
-    if (!token || /^[;&|\r\n]/.test(token)) {
-      inspect()
-      words = []
-    } else if (/^[\d*]?>/.test(token)) {
-      if (!token.includes('&')) add(unquote(parts[++i] ?? ''))
-    } else words.push(token)
+  const dirs = []
+  for (const { words, outputs, input, op } of commands(command, powershell)) {
+    outputs.forEach(add)
+    inspect(words, input)
+    if (op === '(') dirs.push(cwd)
+    if (op === ')' && dirs.length) cwd = dirs.pop()
   }
   return paths
 }

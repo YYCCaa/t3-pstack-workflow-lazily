@@ -42,7 +42,7 @@ export function assigned(thread, dir = root, file = dbFile) {
   const parent = store(dir, a.parent).read()
   const task = parent?.kind === 'main' ? parent : null
   if (a.desktop && (parent || desktopEnabled)) {
-    const root = a.active && desktopProject(a.parent, file)
+    const root = a.active && desktopProject(a.parent, file, !!task)
     if (!root || !isAbsolute(root) || !a.dispatchRun || (parent && (!task || task.sandbox || a.startedAt < task.createdAt)))
       return { ...a, stale: true }
     const project = realpathSync.native(root)

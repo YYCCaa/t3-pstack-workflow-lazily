@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { locked, sameCheckout } from './store.mjs'
 import { realTarget } from './writes.mjs'
@@ -28,10 +28,12 @@ function exclude(common) {
   appendFileSync(file, '\n' + missing.join('\n') + '\n')
 }
 
+const gitTimeout = 5 * 60_000
+
 export function createHome(project, { path, branch }) {
   if (!sameCheckout(realTarget(path), path)) throw Error('Worker home cannot follow a link')
   const git = (...args) => execFileSync('git', args, {
-    cwd: project, windowsHide: true, stdio: 'pipe', encoding: 'utf8', timeout: 60000,
+    cwd: project, windowsHide: true, stdio: 'pipe', encoding: 'utf8', timeout: gitTimeout,
     env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
   }).trimEnd()
   if (!existsSync(join(project, '.git'))) {
@@ -50,10 +52,20 @@ export function createHome(project, { path, branch }) {
     }
     const origin = git('remote').split(/\r?\n/).includes('origin')
     if (existsSync(join(path, '.git'))) {
-      const [root, repo] = git('-C', path, 'rev-parse', '--path-format=absolute', '--show-toplevel',
-        '--git-common-dir').split(/\r?\n/)
+      const [root, repo, admin] = git('-C', path, 'rev-parse', '--path-format=absolute', '--show-toplevel',
+        '--git-common-dir', '--absolute-git-dir').split(/\r?\n/)
       if (!sameCheckout(resolve(root), path) || !sameCheckout(resolve(repo), common))
         throw Error('Unexpected repository at worker home')
+      const lock = join(admin, 'locked')
+      if (existsSync(lock) && readFileSync(lock, 'utf8').trim() === 'initializing') {
+        if (!existsSync(join(admin, 'index'))) {
+          rmSync(join(admin, 'index.lock'), { force: true })
+          git('-C', path, 'read-tree', '--reset', '-u', 'HEAD')
+        }
+        git('worktree', 'unlock', path)
+      }
+    } else if (git('branch', '--list', '--format=%(refname)', branch)) {
+      git('worktree', 'add', path, branch)
     } else {
       let base = 'HEAD'
       if (origin) {
@@ -65,5 +77,5 @@ export function createHome(project, { path, branch }) {
       git('worktree', 'add', '--no-track', '-b', branch, path, base)
     }
     return origin ? undefined : ' No origin remote. This worktree uses the project HEAD.'
-  }, 120000)
+  }, 3 * gitTimeout)
 }

@@ -12,7 +12,6 @@ function setup(t, options = {}) {
   let service
   t.after(() => service?.close())
   const { repo, base, home, git } = fixture(t)
-  writeFileSync(join(repo, '.gitignore'), '/.audit/poteto/\n')
   const root = join(home, 'host')
   mkdirSync(root)
   const registry = join(home, 'registry')
@@ -189,6 +188,7 @@ test('a failed checkpoint leaves progress intact and never follows a junction', 
   const record = worker.read()
   const file = join(repo, '.audit/poteto', record.id, 'checkpoint.json')
   const save = done => s.call({ op: 'checkpoint', done, next: 'continue' })
+  writeFileSync(join(repo, '.gitignore'), '/.audit/poteto/\n')
   await save('first')
   const first = readFileSync(file, 'utf8')
   await s.call({ op: 'read', path: 'tracked' })

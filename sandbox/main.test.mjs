@@ -44,11 +44,9 @@ test('main writes only its ignored record and private runtime', async t => {
   const record = owner.begin({ cwd: repo, goal: 'plan' })
   const config = { root, registry, enabled: () => true, authorizeMain: () => true }
   const open = () => mainSession(config, 'parent', record, new AbortController().signal)
-  await assert.rejects(open)
-  writeFileSync(join(repo, '.gitignore'), '.audit/\n')
   const sibling = join(repo, '.audit/poteto/other')
-  mkdirSync(sibling)
   const s = await open()
+  mkdirSync(sibling)
   const base = '.audit/poteto/' + record.id + '/'
   const path = base + 'plan.md'
   const shell = code => s.call({ op: 'shell', argv: [process.execPath, '-e', code] })

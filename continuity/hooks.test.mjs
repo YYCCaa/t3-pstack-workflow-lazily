@@ -114,7 +114,7 @@ for (const provider of providers) {
     const { main, id } = await parent(provider)
     const input = { clientRequestId: 'key', role: 'implementation' }
     assert.equal(await main.call('mcp__t3_code_direct__delegate_task', input), null)
-    assert.match(await main.call('mcp__t3_code_direct__delegate_task', { ...input, isolation: 'worktree' }), /shared/)
+    assert.equal(await main.call('mcp__t3_code_direct__delegate_task', { ...input, isolation: 'worktree' }), null)
     assert.equal(await main.dispatch(), null)
     const wrapped = { ServerName: 't3-code', ToolName: 'delegate_task',
       Arguments: { isolation: 'shared', clientRequestId: 'test', role: 'general' } }
@@ -227,7 +227,7 @@ for (const provider of providers) {
   })
 }
 
-test('shared workers register once from the T3 project, even after a crash or competing fetch', async t => {
+test('desktop workers register once from the T3 project, even after a crash or competing fetch', async t => {
   const { t3, home, repo, tree, parent, agent, state } = fixture(t)
   const remote = init(tree)
   const git = init(repo)
@@ -267,7 +267,6 @@ test('bare projects use remote main and give non-implementers plain folders', as
   await parent()
   const register = role => {
     const thread = t3.desktop('p', role, role)
-    t3.run("UPDATE orchestration_v2_projection_turn_items SET payload_json=json_remove(payload_json,'$.input.isolation')")
     return agent('codex', thread, repo).run('worker')
   }
   const { active, message } = await register('implementation')
@@ -282,7 +281,38 @@ test('bare projects use remote main and give non-implementers plain folders', as
   }
 })
 
-test('shared registration denies stale assignments and redirected homes', async t => {
+test('T3 isolation and retries never determine a worker home', async t => {
+  const { t3, repo, tree, parent, agent } = fixture(t)
+  const git = init(repo)
+  git('worktree', 'add', '--detach', tree, 'HEAD')
+  await parent()
+  const items = 'orchestration_v2_projection_turn_items'
+  for (const [role, folder] of [['implementation', 'worktrees'], ['test', '.audit/tester']]) {
+    for (const isolated of [false, true]) {
+      const key = role + (isolated ? '-isolated' : '-default')
+      const thread = t3.desktop('p', key, role)
+      if (isolated) {
+        t3.run("UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.worktreePath',?) WHERE thread_id=?", tree, thread)
+        t3.run(`UPDATE ${items} SET payload_json=json_set(payload_json,'$.input.isolation','worktree')
+          WHERE json_extract(payload_json,'$.input.clientRequestId')=?`, key)
+      }
+      const worker = agent('codex', thread, isolated ? tree : repo)
+      const { active } = await worker.run('worker')
+      assert.equal(active.cwd, join(repo, folder, 'fixture-' + key))
+      assert.match(await worker.edit(), /outside/)
+      assert.match(await worker.check('touch file'), /outside/)
+      assert.equal(await worker.call('exec_command', { cmd: 'touch file', workdir: active.cwd }), null)
+      t3.run(`INSERT INTO ${items} SELECT thread_id, run_id, type, status,
+        json_set(payload_json,'$.input.isolation',?), 2 FROM ${items}
+        WHERE json_extract(payload_json,'$.input.clientRequestId')=?`, isolated ? 'shared' : 'worktree', key)
+      const retry = await worker.run('worker')
+      assert.equal(retry.active.id, active.id)
+      assert.equal(retry.active.cwd, active.cwd)
+    }
+  }
+})
+
+test('desktop registration denies stale assignments and redirected homes', async t => {
   const { t3, repo, tree, parent, agent } = fixture(t)
   init(repo)
   await parent()
@@ -484,7 +514,6 @@ test('desktop registration needs an unambiguous parent request, even with a plau
   const set = (key, value) => t3.run(`UPDATE ${table} SET payload_json=json_set(payload_json,?,?)`, '$.' + key, value)
   for (const [key, valid, invalid] of [
     ['input.role', 'implementation', ['general', null, 'review', 'unknown']],
-    ['input.isolation', 'shared', ['worktree', null]],
     ['input.clientRequestId', 'job', ['different', null]],
     ['output.childThreadId', thread, ['other']],
     ['output.taskId', thread.replace('thread:', 'node:'), ['other']],
@@ -501,7 +530,6 @@ test('desktop registration needs an unambiguous parent request, even with a plau
     "payload_json=json_set(payload_json,'$.toolName','t3-code.delegate_task')",
     "payload_json=json_set(payload_json,'$.toolName','unknown')",
     "payload_json=json_set(payload_json,'$.input.clientRequestId','other')",
-    "payload_json=json_set(payload_json,'$.input.isolation','worktree')",
     "payload_json=json_set(payload_json,'$.input.target.environmentId','remote')",
     "payload_json=json_set(payload_json,'$.input.task','different task')",
     "payload_json=json_set(payload_json,'$.output.childThreadId','other')",

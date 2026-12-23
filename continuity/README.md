@@ -59,7 +59,7 @@ tool call -> T3 thread
 
 ### Registration
 
-Use shared isolation or omit isolation on local `delegate_task` calls. Supply an explicit role and a unique `clientRequestId`. This also applies to ordinary chats after setup. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone with the worker's provider plugin. The command returns the same ID and home on retry.
+Omit `isolation` on local `delegate_task` calls. Registration creates the same home either way. Any checkout created by T3 goes unused. Supply an explicit role and a unique `clientRequestId`. This also applies to ordinary chats after setup. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone with the worker's provider plugin. The command returns the same ID and home on retry.
 
 Use the [project layout and setup commands](main.md#project-layout). Registration uses the T3 project root. It names homes after thread IDs and returns the absolute path in `active.cwd`.
 

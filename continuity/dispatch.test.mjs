@@ -49,7 +49,7 @@ for (const source of originals()) {
       'begin "short goal"',
       'ack PARENT_RECORD_ID',
       'clientRequestId',
-      'isolation: "shared"',
+      'Omit `isolation`',
       'as the first tool call',
       '## Models',
       '## Subagents',

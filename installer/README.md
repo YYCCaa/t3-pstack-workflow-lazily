@@ -55,7 +55,7 @@ before launch. Reviewers and testers can run commands with read-only access
 to the checkout. Use the [artifact tool](../sandbox/README.md#save-verification-artifacts)
 to save a report.
 
-Desktop workers use shared isolation, a named role and a unique request ID.
+Give desktop workers a named role and a unique request ID. Omit `isolation`.
 First run `node "<absolute plugin root>/hooks/continuity.mjs" worker` alone
 with the worker's provider plugin. If Node is off PATH, use the hook's
 [registration command](../continuity/README.md#registration).

@@ -42,7 +42,7 @@ main and `.audit/` for orchestration. Existing checkouts also work. See the
 [setup commands](continuity/main.md#project-layout).
 
 Desktop chats use local `delegate_task` with a named role, a unique
-`clientRequestId` and shared isolation. Each worker first runs
+`clientRequestId` and no `isolation` option. Each worker first runs
 `node "<absolute plugin root>/hooks/continuity.mjs" worker` alone.
 [Registration](continuity/README.md#registration) creates a worktree for an
 implementer and a private working folder for each other role. The folder

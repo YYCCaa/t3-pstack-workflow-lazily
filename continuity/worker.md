@@ -8,7 +8,7 @@ Respect hook denials. Refer blocked or irreversible operations to the parent wit
 
 For a desktop T3 delegation, first run `node "<absolute CLI path>" worker` alone with no extra arguments. Use the local provider's `hooks/continuity.mjs` two directories above this worker folder. Follow any hook correction. If Node is off PATH, use the quoted executable from the hook. Prefix it with `&` in PowerShell. If T3CODE_THREAD_ID is absent, insert `--thread "your child thread ID"` before the command.
 
-Registration returns your ID, pinned models and home in `active.cwd`. This is your working folder. Use absolute edit paths. Set the working directory on every shell call with `workdir`, `cd`, `Set-Location` or `git -C`. Read anywhere. Keep your changes in your home. Use native tools for files and commands.
+Registration returns your ID, pinned models and home in `active.cwd`. This is your working folder. Leave the starting directory unchanged, even if T3 supplied a checkout. Use absolute edit paths. Set the working directory on every shell call with `workdir`, `cd`, `Set-Location` or `git -C`. Read anywhere. Keep your changes in your home. Use native tools for files and commands.
 
 Implementers receive a worktree on a new branch. Other roles receive a folder under `.audit/`. For a separate checkout, run `git -C PROJECT worktree add --detach HOME REVISION` while your folder is empty. Check the requested head and base. Report your home and results to the parent.
 

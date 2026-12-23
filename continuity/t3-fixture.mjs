@@ -109,7 +109,7 @@ export function t3Fixture(home) {
       claude: ['mcp__t3-code__delegate_task', { content: JSON.stringify(result) }],
       antigravity: ['t3-code.delegate_task', JSON.stringify(result)],
     }[provider]
-    const input = { clientRequestId: key, role, isolation: 'shared', task }
+    const input = { clientRequestId: key, role, task }
     run(`INSERT INTO ${prefix}turn_items
       SELECT thread_id, run_id, 'dynamic_tool', 'completed', json_set(?, '$.startedAt', started_at), 1
       FROM ${prefix}subagents WHERE subagent_id=?`,

@@ -85,7 +85,7 @@ function desktopRole(all, row) {
   if (!request) return
   const requestId = decodeURIComponent(request[1])
   const calls = all(
-    `SELECT i.payload_json, i.status, i.run_id, r.status AS runStatus,
+    `SELECT json_remove(i.payload_json,'$.input.isolation') AS payload_json, i.status, i.run_id, r.status AS runStatus,
         json_extract(i.payload_json,'$.toolName') IN
           ('t3-code-direct.delegate_task','mcp__t3-code__delegate_task','t3-code.delegate_task') AS delegation,
         coalesce(json_extract(i.payload_json,'$.output.content'), json_extract(i.payload_json,'$.output')) AS result
@@ -116,7 +116,7 @@ function desktopRole(all, row) {
     if (result.taskId !== row.assignmentId || result.childThreadId !== row.child) return
   }
   const input = original.input
-  if (input?.clientRequestId !== requestId || (input.isolation !== undefined && input.isolation !== 'shared') || input.target?.environmentId)
+  if (input?.clientRequestId !== requestId || input.target?.environmentId)
     return
   if (row.prompt?.split(/\r?\n/, 1)[0] !== 'Act as the ' + input.role + ' sub-agent for this task.') return
   return roles.get(input.role)

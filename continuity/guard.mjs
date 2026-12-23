@@ -120,8 +120,6 @@ function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
 }
 
 export function checkDelegation(delegation) {
-  if (delegation.isolation !== undefined && delegation.isolation !== 'shared')
-    throw Error('Use isolation: "shared" or omit it on delegate_task. Registration creates the worker home.')
   if (delegation.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
   if (!desktopRoleAllowed(delegation.role) || !delegation.clientRequestId?.trim())
     throw Error('Specify a named worker role and unique clientRequestId on delegate_task')

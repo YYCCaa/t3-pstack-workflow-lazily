@@ -40,7 +40,7 @@ function updateLinks(file, source) {
   const path = file.startsWith(mode) ? '../dispatch.md' : '../poteto-mode/dispatch.md'
   const result = source
     .replace(/Every worker runs on this machine, so a worker that writes gets .*?, per/, 'Registration creates a home for each worker, per')
-    .replace(/and `isolation: "worktree"` that starts from fresh trunk/, 'and shared isolation')
+    .replace(/and `isolation: "worktree"` that starts from fresh trunk/, 'and no isolation option')
     .replace(/A file-writing delegate works in your checkout .*?from `HEAD`,/, 'A file-writing delegate works in its registered home,')
     .replaceAll(/\.\.\/SKILL\.md#(models|subagents)/g, path + '#$1')
     .replaceAll(

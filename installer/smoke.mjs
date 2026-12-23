@@ -86,6 +86,8 @@ try {
     assert.equal(sha(readFileSync(join(release, name))), hash, name)
   assert.ok(manifest.files['sandbox/artifacts.mjs'])
   assert.ok(manifest.files['sandbox/desktop.mjs'])
+  const runtime = read(join(release, 'server/dist/runtimeLayer-BBIp31fs.mjs'))
+  assert.ok(runtime.includes('canResumeAfterRestart:!1,idleTimeoutMs:r?2147483647:void 0,providerSession:'))
   assert.equal(read(join(home, '.local/state/t3-pstack/continuity/desktop-workers')), '1\n')
   execFileSync(node, [join(repo, 'scripts/check-deployment.mjs')], { env, stdio: 'inherit' })
   assert.equal(read(auth), 'sign-in stays here')

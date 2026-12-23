@@ -27,7 +27,7 @@ describe("T3 protected delegation", () => {
       const clock = yield* Clock.Clock
       const idleClock: Clock.Clock = Object.create(clock)
       idleClock.sleep = duration =>
-        clock.sleep(Duration.toMillis(duration) === 120_000 ? Duration.millis(100) : duration)
+        clock.sleep([120_000, 1_800_000].includes(Duration.toMillis(duration)) ? Duration.millis(100) : duration)
       expect(workerSandbox.managed(parentThreadId)).toBe(true)
       const selection = JSON.parse(process.env.T3_TEST_SELECTION!)
       const provider = ({ driver, model }: { driver: string, model: string }) => ({
@@ -191,11 +191,11 @@ describe("T3 protected delegation", () => {
           role: "assistant", text: fixture.answer, streaming: false,
         }))
         expect(ordinarySession).toBe(false)
-        if (parent.driver === "claudeAgent" && !selection.explicit && role === "implementation") {
+        if (!selection.explicit && role === "implementation" && process.env.T3_TEST_DEDICATED === "1") {
           const manager = yield* ProviderSessionManagerV2
           const session = projection.providerSessions.at(-1)!
           yield* Effect.sleep("1 second")
-          expect(yield* manager.isLive(session.id)).toBe(false)
+          expect(yield* manager.isLive(session.id)).toBe(parent.driver !== "claudeAgent")
           const followup = yield* orchestrator.dispatch({
             type: "message.dispatch", createdBy: "user", creationSource: "web",
             commandId: CommandId.make("command:after-idle"), threadId: parentThreadId,

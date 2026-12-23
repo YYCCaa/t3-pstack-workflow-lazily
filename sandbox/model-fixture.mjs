@@ -104,6 +104,11 @@ export async function modelFixture(cwd, selection) {
   async function sandboxGenerate({ instanceId, model }, prompt, signal) {
     const lines = prompt.split('\n')
     const messages = JSON.parse(lines.pop())
+    if (messages.at(-1).user === 'sandbox-after-idle') {
+      if (messages[0].user !== 'sandbox-parent-turn' || messages[1].assistant !== answer)
+        throw Error('Lost parent history')
+      return { kind: 'final', text: answer, name: '', arguments: '' }
+    }
     const names = JSON.parse(lines.pop()).map(t => t.name)
     const isParent = messages[0].user === 'sandbox-parent-turn'
     const expected = isParent ? selection.parent : selection.child

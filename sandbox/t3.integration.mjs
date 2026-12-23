@@ -400,7 +400,8 @@ test('main activation fences prior runtimes and exposes only scoped Claude tools
       return
     }
     if (calls.at(-1).arguments.clientRequestId === 'bad') {
-      res.end(JSON.stringify({ result: { isError: true, content: [{ text: 'http://127.0.0.1 Bearer fixture at host()' }] } }))
+      const text = JSON.stringify({ code: 'model_unavailable', message: 'http://127.0.0.1 Bearer fixture at host()' })
+      res.end(JSON.stringify({ result: { isError: true, content: [{ type: 'text', text }] } }))
       return
     }
     res.end(JSON.stringify({ result: { structuredContent: { taskId: 'child' } } }))
@@ -453,7 +454,7 @@ test('main activation fences prior runtimes and exposes only scoped Claude tools
     { providers: [{ providerInstanceId: 'secondary', models: ['review'] }] })
   assert.deepEqual(calls.pop().arguments, { search: 'review' })
   await assert.rejects(call('delegate_task', { ...task, clientRequestId: 'bad' }), error => {
-    assert.match(error.message, /T3.*orchestrator_capabilities/)
+    assert.match(error.message, /model is unavailable.*orchestrator_capabilities/)
     assert.doesNotMatch(error.message, /127\.0|Bearer|fixture|host\(/)
     return true
   })

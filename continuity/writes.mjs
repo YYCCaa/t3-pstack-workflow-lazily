@@ -97,8 +97,8 @@ const gitWrite = /^(?:add|commit|apply|am|checkout|switch|restore|reset|merge|re
 const pathFlags = ['path', 'literalpath']
 const filters = ['filter', 'include', 'exclude', 'credential']
 const commonValues = [
-  'erroraction', 'ea', 'warningaction', 'wa', 'informationaction', 'progressaction',
-  'errorvariable', 'ev', 'warningvariable', 'wv', 'informationvariable',
+  'erroraction', 'ea', 'warningaction', 'wa', 'informationaction', 'infa', 'progressaction', 'proga',
+  'errorvariable', 'ev', 'warningvariable', 'wv', 'informationvariable', 'iv',
   'outvariable', 'ov', 'outbuffer', 'ob', 'pipelinevariable', 'pv',
 ]
 const families = [
@@ -208,18 +208,23 @@ function scriptWrites(code, add) {
 
 function inPlaceFiles(exe, args) {
   const files = []
-  const edit = exe === 'perl' ? /^-[anplwWT]*i/ : /^(?:-[nErsuz]*i|--in-place(?:=|$))/
+  const perl = exe === 'perl'
+  const edit = perl ? /^-(?:[anplwWT]|0[0-7]{0,3}(?![0-7]))*i/ : /^(?:-[bcnErsuz]*i|--in-place(?:=|$))/
+  const program = perl ? /^-[eE]/ : /^(?:-[ef]|--(?:expression|file)(?:=|$))/
   let script = false, inplace = false, options = true
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
     if (options && arg === '--') options = false
     else if (options && edit.test(arg)) inplace = true
-    else if (options && /^(-[ef]|--expression|--file)$/.test(arg)) { script = true; i++ }
-    else if (options && /^(-[ef].|--(?:expression|file)=)/.test(arg)) script = true
+    else if (options && perl && arg === '-I') i++
+    else if (options && program.test(arg)) {
+      script = true
+      if (arg.length === 2 || arg === '--expression' || arg === '--file') i++
+    }
     else if (!options || !arg.startsWith('-')) {
       if (script) files.push(arg)
       script = true
-      if (exe === 'perl') options = false
+      if (perl) options = false
     }
   }
   if (!inplace) return []
@@ -304,6 +309,7 @@ function shellWrites(command, cwd, worker, dialect) {
       let value
       if (assignment.literal && words.length === 1) value = words[0]
       else if (/^join-path$/i.test(words[0]) && words.length === 3) value = words[1] + '/' + words[2]
+      else if (!assignment.literal) inspect(words, input)
       variables.set(key(assignment.name), op === '|' ? undefined : value)
     } else {
       if (dialect === 'bash') {

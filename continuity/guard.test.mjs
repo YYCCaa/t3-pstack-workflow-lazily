@@ -10,13 +10,13 @@ import { fileURLToPath } from 'node:url'
 
 const shell = (command, cwd) => ({ tool_name: 'Bash', tool_input: { command }, cwd })
 
-test('sandbox commands allow local cleanup, PR merges and worktree listing', () => {
+test('sandbox commands allow local cleanup and worktree listing but refuse PR merges', () => {
   for (const cmd of ['del file', 'erase file', 'rm -rf build', 'rmdir build', 'rd build', 'Remove-Item file',
-    'unlink file', 'Clear-Content file', 'truncate file', 'gh pr merge 7', 'git worktree list --porcelain'])
+    'unlink file', 'Clear-Content file', 'truncate file', 'git worktree list --porcelain'])
     protectSandboxCommand(cmd)
   for (const cmd of ['git push', 'git.exe gc', 'git maintenance run', 'git pack-refs', 'git worktree prune',
     'git worktree add x', 'git worktree list && git worktree remove x', 'gh repo delete', 'gh release delete',
-    'gh branch delete', 'npm publish', 'vercel deploy'])
+    'gh branch delete', 'gh pr merge 7', 'npm publish', 'vercel deploy'])
     assert.throws(() => protectSandboxCommand(cmd), /approval/)
 })
 function fixture(t) {

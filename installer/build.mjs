@@ -16,6 +16,15 @@ const tmp = mkdtempSync(join(tmpdir(), 'pstack-build-'))
 const read = name => readFileSync(join(repo, name))
 const tracked = new Set(execFileSync('git', ['ls-files', '-z'], { cwd: repo, encoding: 'utf8' }).split('\0'))
 const project = new Map()
+// The pinned r5 bundle predates the main idle timeout in workerSandbox.ts.txt.
+const layer = 'server/dist/runtimeLayer-BBIp31fs.mjs'
+const original = readFileSync(files.get(layer))
+const marker = 'providerSessionId:s,canResumeAfterRestart:!1,providerSession:'
+const source = original.toString()
+if (source.split(marker).length !== 2 || !source.includes('function protectedAdapter(e,t,n,r,i)'))
+  throw Error('Unexpected r5 protected adapter')
+project.set(layer, Buffer.from(source.replace(marker,
+  'providerSessionId:s,canResumeAfterRestart:!1,idleTimeoutMs:r?2147483647:void 0,providerSession:')))
 function add(name, dest = name) {
   const file = join(repo, name)
   if (!tracked.has(name) || !lstatSync(file).isFile() || realpathSync.native(file) !== file)
@@ -52,9 +61,9 @@ function* archive() {
   }
   const hashes = []
   for (const [name, path] of files) {
-    const bytes = readFileSync(path)
+    const bytes = name === layer ? original : readFileSync(path)
     hashes.push([name, sha(bytes)])
-    yield* entry('release/' + name, bytes)
+    if (name !== layer) yield* entry('release/' + name, bytes)
   }
   if (sha(JSON.stringify({ hashes, links })) !== pinned) throw Error('Expected the reviewed v0.1.16-r5 runtime')
   for (const [name, bytes] of project) yield* entry('release/' + name, bytes)

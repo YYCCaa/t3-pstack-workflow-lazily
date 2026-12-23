@@ -8,7 +8,7 @@ import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, ve
 import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks.mjs'
 
 const destructive =
-  /(?:^|[\s;|&("'/\\])(?:rm|rmdir|del|erase|remove-item|rd|unlink|clear-content|remove-itemproperty|truncate|format-volume|dropdb|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete|replace)|(?:npm|pnpm|yarn|cargo|dotnet)\s+publish|(?:vercel|netlify|wrangler|flyctl|fly)\s+(?:deploy|publish)|deploy|git(?:\.exe)?\s+(?:clean|reset\s+--hard|branch\s+-(?:d|D)|checkout\s+-f|restore)|gh\s+(?:repo|release|branch)\s+delete|drop\s+(?:database|table)|delete\s+from)\b/i
+  /(?:^|[\s;|&("'/\\])(?:remove-itemproperty|format-volume|dropdb|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete|replace)|(?:npm|pnpm|yarn|cargo|dotnet)\s+publish|(?:vercel|netlify|wrangler|flyctl|fly)\s+(?:deploy|publish)|deploy|git(?:\.exe)?\s+(?:clean|reset\s+--hard|branch\s+-(?:d|D)|checkout\s+-f|restore)|gh\s+(?:repo|release|branch)\s+delete|drop\s+(?:database|table)|delete\s+from)\b/i
 const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file)$/i
 
 const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?t3_submit_output$/i
@@ -218,7 +218,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
 }
 
 export function protectSandboxCommand(command) {
-  if (destructive.test(command) || /\bgit(?:\.exe)?\b.*\b(?:worktree|push|gc|maintenance|pack-refs)\b/i.test(command) ||
+  if (destructive.test(command) || /\bgit(?:\.exe)?\b.*\b(?:worktree(?!\s+list\b)|push|gc|maintenance|pack-refs)\b/i.test(command) ||
       /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 

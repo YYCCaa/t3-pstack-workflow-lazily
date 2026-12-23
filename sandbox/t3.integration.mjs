@@ -20,7 +20,7 @@ test('the registry validates requests before calling the host and scopes tools t
   const { z } = createRequire(join(serverRoot, 'package.json'))('zod')
   const calls = []
   for (const [role, extra] of Object.entries({
-    main: ['delegate_task', 'task_status', 'task_cancel'], tester: [], auditor: ['transcript'], implementation: ['commit'],
+    main: ['orchestrator_capabilities', 'delegate_task', 'task_status', 'task_cancel'], tester: [], auditor: ['transcript'], implementation: ['commit'],
   })) {
     const verifier = role === 'tester' || role === 'auditor'
     const layout = role === 'main' ? mainAudit('active-record') : verifier ? testerLayout : undefined
@@ -372,6 +372,20 @@ test('main activation fences prior runtimes and exposes only scoped Claude tools
   const guard = api.guard('main', 'new')
   guard('main')
   assert.throws(() => api.claude({ ...input, options: { cwd: repo, resume: 'old' } }))
+  const configure = options => api.claude({ ...input, options: { cwd: repo, ...options } })
+  configure({ sessionId: 'native' })
+  await api.prepare(input, false)
+  api.adapter(input, fallback)
+  assert.equal(configure({ resume: 'native' }).resume, 'native')
+  for (const options of [
+    { resume: 'old' }, { resume: 'native', sessionId: 'copy' },
+    { resume: 'native', forkSession: true }, { resume: 'native', resumeSessionAt: 'earlier' },
+  ]) assert.throws(() => configure(options))
+  assert.equal(configure({ sessionId: 'other' }).sessionId, 'other')
+  assert.throws(() => configure({ resume: 'native' }))
+  assert.equal(configure({ resume: 'other' }).resume, 'other')
+  const other = factory({ role: 'main', model: 'test', layout: mainAudit('other') })
+  assert.throws(() => other({ resume: 'native' }, () => []))
   const env = { OpenAI_API_KEY: 'host-only', GEMINI_API_KEY: 'host-only', KEEP: 'yes' }
   assert.deepEqual(api.claude({ ...input, options: { cwd: repo } }, env).env, { KEEP: 'yes' })
   assert.deepEqual(api.claude({ ...input, options: { cwd: repo, env } }).env, { KEEP: 'yes' })
@@ -381,6 +395,18 @@ test('main activation fences prior runtimes and exposes only scoped Claude tools
     let body = ''
     for await (const chunk of req) body += chunk
     calls.push({ ...JSON.parse(body).params, authorization: req.headers.authorization })
+    if (calls.at(-1).name === 'orchestrator_capabilities') {
+      const providers = ['secondary', 'missing'].map(providerInstanceId => ({
+        providerInstanceId, canRunChildTask: true, displayName: 'private', models: [{ id: 'review' }, { id: 'hidden' }],
+      }))
+      res.end(JSON.stringify({ result: { structuredContent: { providers } } }))
+      return
+    }
+    if (calls.at(-1).arguments.clientRequestId === 'bad') {
+      const text = JSON.stringify({ code: 'model_unavailable', message: 'http://127.0.0.1 Bearer fixture at host()' })
+      res.end(JSON.stringify({ result: { isError: true, content: [{ type: 'text', text }] } }))
+      return
+    }
     res.end(JSON.stringify({ result: { structuredContent: { taskId: 'child' } } }))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -424,10 +450,22 @@ test('main activation fences prior runtimes and exposes only scoped Claude tools
   await assert.rejects(call('checkpoint', { done: saved.done, next: saved.next }), /checkpoint.*done.*next/)
   assert.equal(owner.read().done, 'checked files')
   const task = { task: 'test', role: 'test', clientRequestId: 'one' }
+  await assert.rejects(call('delegate_task', { ...task, model: 'test', target: {
+    providerInstanceId: 'primary', model: 'test',
+  } }), /both model and target/)
+  assert.deepEqual(await call('orchestrator_capabilities', { search: 'review' }),
+    { providers: [{ providerInstanceId: 'secondary', models: ['review'] }] })
+  assert.deepEqual(calls.pop().arguments, { search: 'review' })
+  await assert.rejects(call('delegate_task', { ...task, clientRequestId: 'bad' }), error => {
+    assert.match(error.message, /model is unavailable.*orchestrator_capabilities/)
+    assert.doesNotMatch(error.message, /127\.0|Bearer|fixture|host\(/)
+    return true
+  })
+  calls.pop()
   await call('delegate_task', task)
   for (const target of [{ providerInstanceId: 'missing', model: 'test' },
     { providerInstanceId: 'secondary', model: 'wrong' }])
-    await assert.rejects(call('delegate_task', { ...task, target }))
+    await assert.rejects(call('delegate_task', { ...task, target }), /not enrolled.*orchestrator_capabilities/)
   const target = { providerInstanceId: 'secondary', model: 'review', options: { effort: 'high' } }
   await call('delegate_task', { ...task, clientRequestId: 'two', target })
   await call('task_status', { taskId: 'child' })

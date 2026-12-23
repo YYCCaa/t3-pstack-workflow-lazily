@@ -28,9 +28,11 @@ function policy(a, commit) {
       readwritePaths.push(a.cwd)
     } else readonlyPaths.push(a.cwd)
   }
+  const path = [join(gitRoot, 'mingw64/bin'), join(process.env.SystemRoot, 'System32')]
+  if (!commit) path.push(dirname(process.execPath), join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0'))
   const environment = {
     SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
-    PATH: [join(gitRoot, 'mingw64/bin'), join(process.env.SystemRoot, 'System32')].join(';'),
+    PATH: path.join(';'),
     LOCALAPPDATA: home, APPDATA: home, USERPROFILE: home, HOME: home, TEMP: home, TMP: home,
     DOTNET_CLI_HOME: home, NUGET_PACKAGES: join(home, 'nuget-cache'), XDG_DATA_HOME: home,
     DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1',

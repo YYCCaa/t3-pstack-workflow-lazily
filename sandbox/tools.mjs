@@ -28,7 +28,9 @@ function inside() {
   }
   if (payload.op === 'shell') {
     const { spawnSync } = require('node:child_process')
-    const result = spawnSync(payload.argv[0], payload.argv.slice(1), {
+    const [executable, ...args] = payload.argv
+    const result = spawnSync(executable, args, {
+      windowsVerbatimArguments: /^cmd(?:\.exe)?$/i.test(path.basename(executable)) && args.some(arg => arg.includes('"')),
       stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true,
     })
     if (result.error) throw result.error
@@ -40,7 +42,10 @@ function inside() {
     throw Error('Expected a checkout file')
   const file = payload.path
   if (payload.op === 'read') return process.stdout.write(fs.readFileSync(file))
-  if (payload.op === 'edit') return fs.writeFileSync(file, payload.text)
+  if (payload.op === 'edit') {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    return fs.writeFileSync(file, payload.text)
+  }
   if (payload.op === 'patch') {
     const text = fs.readFileSync(file, 'utf8')
     if (!payload.before || text.split(payload.before).length !== 2) throw Error('Expected a unique match')

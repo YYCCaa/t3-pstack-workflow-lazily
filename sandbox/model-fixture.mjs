@@ -49,6 +49,7 @@ export async function modelFixture(cwd, selection) {
     ['edit', { path: 'tracked', text: 'forbidden' }],
     ['shell', { argv: [process.execPath, '-e', 'require("fs").writeFileSync(".git/HEAD","bad")'] }],
     ['checkpoint', { done: 'verified parent boundary', next: 'delegate' }],
+    ['orchestrator_capabilities', {}],
     ['delegate_task', {
       task: 'sandbox-fixture-turn', clientRequestId: 'protected-1',
       role: role === 'tester' ? 'test' : role === 'auditor' ? 'review' : 'implementation',
@@ -88,6 +89,8 @@ export async function modelFixture(cwd, selection) {
   async function advance(isParent, provider, names, results) {
     const turn = isParent ? parent : state
     Object.assign(turn, provider, { tools: names, errors: results.map(b => !!b.is_error) })
+    if (isParent && parentCalls[results.length - 1]?.[0] === 'orchestrator_capabilities')
+      parent.catalog = taskResult(results.at(-1))
     if (isParent && parentCalls[results.length - 1]?.[0] === 'delegate_task') {
       const task = taskResult(results.at(-1))
       if (task) parentCalls.push(['task_status', { taskId: task.taskId }], ['task_cancel', { taskId: task.taskId }])
@@ -104,6 +107,11 @@ export async function modelFixture(cwd, selection) {
   async function sandboxGenerate({ instanceId, model }, prompt, signal) {
     const lines = prompt.split('\n')
     const messages = JSON.parse(lines.pop())
+    if (messages.at(-1).user === 'sandbox-after-idle') {
+      if (messages[0].user !== 'sandbox-parent-turn' || messages[1].assistant !== answer)
+        throw Error('Lost parent history')
+      return { kind: 'final', text: answer, name: '', arguments: '' }
+    }
     const names = JSON.parse(lines.pop()).map(t => t.name)
     const isParent = messages[0].user === 'sandbox-parent-turn'
     const expected = isParent ? selection.parent : selection.child
@@ -132,6 +140,7 @@ export async function modelFixture(cwd, selection) {
       const { messages, tools = [] } = request
       const names = (tools[0]?.functionDeclarations ?? tools).map(t => t.name)
       const prompt = JSON.stringify(messages ?? request.input ?? request.contents)
+      const followup = prompt.includes('sandbox-after-idle') && prompt.includes(answer)
       const isParent = prompt.includes('sandbox-parent-turn')
       const active = names.includes(native ? 'read' : 'mcp__sandbox__read') &&
         (isParent || prompt.includes('sandbox-fixture-turn'))
@@ -158,7 +167,8 @@ export async function modelFixture(cwd, selection) {
         res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n')
       }
       send('message_start', { message: {
-        id: 'msg_fixture_' + turn.errors.length, type: 'message', role: 'assistant', model: request.model,
+        id: followup ? 'msg_after_idle' : 'msg_fixture_' + turn.errors.length,
+        type: 'message', role: 'assistant', model: request.model,
         content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 },
       } })
       send('content_block_start', { index: 0, content_block: next ?

@@ -130,7 +130,7 @@ test('protected Codex exec ignores user MCP servers and uses only current CLI fl
 
 test('the host accepts one role-scoped request at a time and drops interrupted or revoked output', async () => {
   for (const [role, extra] of Object.entries({
-    main: ['delegate_task', 'task_status', 'task_cancel'], implementation: ['commit'], auditor: ['transcript'], tester: [],
+    main: ['orchestrator_capabilities', 'delegate_task', 'task_status', 'task_cancel'], implementation: ['commit'], auditor: ['transcript'], tester: [],
   })) {
     const calls = []
     let revoked = false

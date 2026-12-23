@@ -2,12 +2,58 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync, existsSync, linkSync, symlinkSync, unlinkSync } from 'node:fs'
-import { verifyContainment } from './tools.mjs'
+import { tool, verifyContainment } from './tools.mjs'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { fixture } from './fixture.mjs'
 import { gitExe } from './worktree.mjs'
 import { workload, commitGit } from './mxc.mjs'
+
+test('cmd preserves quoted for options without changing other executables', async t => {
+  const a = fixture(t).worker()
+  const shell = argv => tool(a, { op: 'shell', argv })
+  for (const cmd of ['cmd', 'CMD.EXE']) {
+    const result = await shell([cmd, '/d', '/c', 'for /f "tokens=2 delims=:" %A in ("key:value") do @echo %A'])
+    assert.equal(result.stdout.trim(), 'value', result.stderr)
+  }
+  const node = await shell([process.execPath, '-e', 'console.log("one argument")'])
+  assert.equal(node.stdout.trim(), 'one argument', node.stderr)
+})
+
+test('edit creates missing parents inside the checkout', async t => {
+  const a = fixture(t).worker()
+  const edit = path => tool(a, { op: 'edit', path, text: 'new' })
+  const result = await edit('src/nested/file')
+  assert.equal(result.exitCode, 0, result.stderr)
+  assert.equal(readFileSync(join(a.cwd, 'src/nested/file'), 'utf8'), 'new')
+  assert.notEqual((await edit('outside/../../file')).exitCode, 0)
+  assert.equal(existsSync(join(a.cwd, 'outside')), false)
+})
+
+test('the sandbox PATH resolves Node and Windows PowerShell', async t => {
+  const a = fixture(t).worker()
+  const node = await tool(a, { op: 'shell', argv: ['node', '--version'] })
+  assert.equal(node.stdout.trim(), process.version, node.stderr)
+  const ps = await tool(a, { op: 'shell', argv: ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Write-Output ready'] })
+  assert.equal(ps.stdout.trim(), 'ready', ps.stderr)
+})
+
+for (const role of ['implementation', 'tester']) {
+  test(role + ' can delete scratch files but MXC preserves read-only files', async t => {
+    const a = { ...fixture(t).worker(), role }
+    const scratch = join(a.scratch, 'draft')
+    writeFileSync(scratch, 'temp')
+    const cleanup = await tool(a, { op: 'shell', argv: ['cmd', '/d', '/c', 'cd /d %USERPROFILE% && del draft'] })
+    assert.equal(cleanup.exitCode, 0, cleanup.stderr)
+    assert.equal(existsSync(scratch), false)
+    const file = role === 'tester' ? 'tracked' : '.git'
+    const before = readFileSync(join(a.cwd, file))
+    const blocked = await tool(a, { op: 'shell', argv: ['cmd', '/d', '/c', 'del /a ' + file + ' & if exist ' + file + ' exit /b 1'] })
+    assert.notEqual(blocked.exitCode, 0)
+    assert.match(blocked.stderr, /access is denied/i)
+    assert.deepEqual(readFileSync(join(a.cwd, file)), before)
+  })
+}
 
 test('admission refuses pre-existing hard links and junctions and probes link creation', async t => {
   const { repo, worker } = fixture(t)

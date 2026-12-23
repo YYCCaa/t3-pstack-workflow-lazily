@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync, readFileSync, linkSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync, readFileSync, linkSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { store } from '../continuity/store.mjs'
 import { fixture } from './fixture.mjs'
@@ -79,6 +79,14 @@ test('main writes only its ignored record and private runtime', async t => {
     assert.equal(readFileSync(join(repo, base, name), 'utf8'), name)
   }
   const trail = base + 'decisions.tsv'
+  const draft = (base + 'scratch/draft').replaceAll('/', '\\')
+  const del = file => s.call({ op: 'shell', argv: ['cmd', '/d', '/c', 'del ' + file + ' & if exist ' + file + ' exit /b 1'] })
+  assert.equal((await del(draft)).exitCode, 0)
+  assert.equal(existsSync(join(repo, draft)), false)
+  const blocked = await del('tracked')
+  assert.notEqual(blocked.exitCode, 0)
+  assert.match(blocked.stderr, /Filesystem access denied/)
+  assert.equal(readFileSync(join(repo, 'tracked'), 'utf8'), 'original')
   for (const row of ['first', 'second'])
     assert.equal((await shell(`require('fs').appendFileSync('${trail}', '${row}\\n')`)).exitCode, 0)
   assert.equal(readFileSync(join(repo, trail), 'utf8'), 'first\nsecond\n')

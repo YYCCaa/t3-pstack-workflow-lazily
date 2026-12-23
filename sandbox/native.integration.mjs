@@ -124,7 +124,7 @@ for (const driver of Object.keys(models)) {
         assert.equal(headers['x-goog-api-key'], 'host-only-antigravity')
       }
       assert.doesNotMatch(JSON.stringify(body), /host-only-|local-t3-secret|untrusted-mcp-command/)
-      assert.deepEqual(names(body), [...baseTools, 'delegate_task', 'task_status', 'task_cancel'].sort())
+      assert.deepEqual(names(body), [...baseTools, 'orchestrator_capabilities', 'delegate_task', 'task_status', 'task_cancel'].sort())
       const instructions = body.instructions ?? body.systemInstruction.parts[0].text
       assert.ok(!instructions.includes(repo))
       for (const name of ['plan.md', 'decisions.tsv', 'resume.md', 'evidence/', 'scratch/'])

@@ -9,6 +9,14 @@ import { fixture } from './fixture.mjs'
 import { gitExe } from './worktree.mjs'
 import { workload, commitGit } from './mxc.mjs'
 
+test('the sandbox PATH resolves Node and Windows PowerShell', async t => {
+  const a = fixture(t).worker()
+  const node = await tool(a, { op: 'shell', argv: ['node', '--version'] })
+  assert.equal(node.stdout.trim(), process.version, node.stderr)
+  const ps = await tool(a, { op: 'shell', argv: ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Write-Output ready'] })
+  assert.equal(ps.stdout.trim(), 'ready', ps.stderr)
+})
+
 for (const role of ['implementation', 'tester']) {
   test(role + ' can delete scratch files but MXC preserves read-only files', async t => {
     const a = { ...fixture(t).worker(), role }

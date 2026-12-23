@@ -52,6 +52,14 @@ test('provider tools and shells respect the destination of each write', async t 
     ...'WarningAction WA InformationAction ProgressAction ErrorVariable EV WarningVariable WV InformationVariable OutVariable OV OutBuffer OB PipelineVariable PV'
       .split(' ').map(flag => ['PowerShell', 'Remove-Item ../s -' + flag + ' value', '../s']),
     ['PowerShell', 'Remove-Item -EA:Stop src/a.js', 'src/a.js'],
+    ...['iv v', 'infa Stop', 'proga Continue'].map(option =>
+      ['PowerShell', 'Remove-Item $env:TEMP\\x -' + option, '../x']),
+    ['PowerShell', '$null = New-Item -ItemType File src/x.ts', 'src/x.ts'],
+    ['PowerShell', '$r = Copy-Item a src/b -PassThru', 'src/b'],
+    ['PowerShell', '$x = Get-Content src/a.js'],
+    ['PowerShell', '$x = git status --short'],
+    ['PowerShell', '$x = "rm src/a.js"'],
+    ['PowerShell', '$x = "rm"'],
     ['PowerShell', '$f = ".audit\\poteto\\x\\b.md"; Set-Content $f x', '.audit/poteto/x/b.md'],
     ['PowerShell', '$p = "src/a.js"; Set-Content $p x', 'src/a.js'],
     ['PowerShell', "$d='.audit/poteto/x'; $f = Join-Path $D plan.md; Set-Content $f x", plan],
@@ -80,6 +88,13 @@ test('provider tools and shells respect the destination of each write', async t 
     ['Bash', "sed -finput.sed src/a.js"],
     ['Bash', "sed -e '-i' src/a.js"],
     ['Bash', "perl -Ilib -pi -e 's/a/b/' src/a.js", 'src/a.js'],
+    ...['-0pi', '-0777pi', '-012ni', '-p0i'].map(flag =>
+      ['Bash', "perl " + flag + " -e 's/a/b/s' src/a.js", 'src/a.js']),
+    ['Bash', "perl -I lib -pi -e 's/a/b/' src/a.js", 'src/a.js'],
+    ['Bash', "perl -E 's/a/b/' -pi src/a.js", 'src/a.js'],
+    ['Bash', "perl -E '-i' src/a.js"],
+    ['Bash', "sed -bi 's/a/b/' src/a.js", 'src/a.js'],
+    ['Bash', "sed -ci 's/a/b/' src/a.js", 'src/a.js'],
     ['Bash', "sed --in-place=.bak 's/a/b/' src/a.js", 'src/a.js'],
     ['Bash', "sed -ni 's/a/b/p' src/a.js", 'src/a.js'],
     ...['-i', '-pi', '-ni', '-i.bak'].map(flag => ['Bash', 'perl ' + flag + ' -e "s/a/b/" src/a.js', 'src/a.js']),

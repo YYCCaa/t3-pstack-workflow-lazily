@@ -4,7 +4,8 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
-import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
+import { artifactInput, guides, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
+import { production, realTarget, shellTool, writes } from './writes.mjs'
 import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks.mjs'
 
 const destructive =
@@ -20,6 +21,9 @@ export const modules = [
   'continuity.mjs',
   'pretool.mjs',
   'guard.mjs',
+  'writes.mjs',
+  'shell-commands.mjs',
+  'homes.mjs',
   'git-checks.mjs',
 ]
 const hooks = dirname(fileURLToPath(import.meta.url))
@@ -33,33 +37,6 @@ function words(command) {
   const text = command.trim()
   if (!oneCommand.test(text) || /%[a-z_][^%]*%/i.test(text)) return []
   return text.match(new RegExp(word, 'g')).map((w) => w.replace(/^(["'])(.*)\1$/, '$2'))
-}
-
-function realTarget(path) {
-  for (let location = path; ; location = dirname(location)) {
-    try {
-      return realpathSync.native(location)
-    } catch (error) {
-      if (error.code !== 'ENOENT' || dirname(location) === location) throw error
-    }
-  }
-}
-
-const fileEdit = /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|replace_file_content|write_to_file)$/i
-
-function targets(tool, args, shell, cwd) {
-  const paths = [args.Path, args.file_path, args.path, args.notebook_path, args.TargetFile, args.AbsolutePath]
-  const files = paths.filter((path) => typeof path === 'string' && path.trim())
-  if (fileEdit.test(tool) && !files.length) throw Error('Missing worker target path')
-  if (tool === 'apply_patch') {
-    const patch = args.command ?? args.patch
-    const headers = /^\*\*\* (?:Add File|Update File|Delete File|Move to):([^\r\n]*)/gm
-    const edits = typeof patch === 'string' ? [...patch.matchAll(headers)].map((m) => m[1].trim()) : []
-    if (!edits.length || edits.includes('')) throw Error('Missing patch target path')
-    files.push(...edits)
-  }
-  if (shell) files.push(cwd)
-  return files.map((file) => resolve(cwd, file))
 }
 
 const cliPath = join(hooks, 'continuity.mjs')
@@ -87,7 +64,7 @@ function workerGuide(path) {
 const shellOptions = new Set([
   'command', 'CommandLine', 'cmd', 'workdir', 'Cwd', 'cwd', 'timeout', 'description',
   'yield_time_ms', 'max_output_tokens', 'login', 'tty', 'sandbox_permissions', 'justification',
-  'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
+  'NotificationTimeoutSeconds', 'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
 ])
 
 function continuityVerb(cmd, args, thread, task, assigned) {
@@ -106,7 +83,7 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if ((!task || task.readOnly || verificationRole(task.role)) &&
       (rest.some(value => /[%;&|<>^]/.test(value)) || cmd.includes("'"))) return
   if (verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
-  if (assigned?.desktop && task?.readOnly) {
+  if (assigned?.desktop && verificationRole(task?.role)) {
     if (verb === 'artifact' && artifactInput(values)) return verb
     if (verb === 'verify' && verificationInput(values)) return verb
     if (verb === 'read' && readInput(values)) return verb
@@ -144,7 +121,6 @@ function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
 }
 
 export function checkDelegation(delegation) {
-  if (delegation.isolation !== 'worktree') throw Error('Poteto requires isolation: "worktree" on delegate_task')
   if (delegation.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
   if (!desktopRoleAllowed(delegation.role) || !delegation.clientRequestId?.trim())
     throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
@@ -159,17 +135,14 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   const args = input.tool_input ?? input.toolCall?.args ?? {}
   if (typeof tool !== 'string' || !tool || (input.toolCall && (input.tool_name || input.tool_input)))
     throw Error('Missing or ambiguous tool identity')
-  const desktopRoot = assigned?.desktop && linkedCheckout(assigned)
-  const shell = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i.test(tool)
+  if (assigned?.desktop && assigned.stale) throw Error('Inactive or unverified T3 worker assignment')
+  const shell = shellTool.test(tool)
   const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
   if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
   const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned) : undefined
-  const workerRoot = desktopRoot || (task?.kind === 'worker' && task.cwd)
-  if (workerRoot && (verb || desktopRoot)) {
-    const allowed = verb || !task ? sameCheckout : within
+  if (!assigned?.desktop && task?.kind === 'worker' && verb) {
     for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
-      if (path === undefined) continue
-      if (!isAbsolute(path) || !allowed(workerRoot, realpathSync.native(path)))
+      if (path !== undefined && (!isAbsolute(path) || !sameCheckout(task.cwd, realpathSync.native(path))))
         throw Error('Run from the assigned worktree root')
     }
   }
@@ -197,9 +170,9 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (replyTool.test(tool)) return
     throw Error('Worker revoked or awaiting acknowledgement')
   }
-  if ((task.readOnly || (task.kind === 'worker' && verificationRole(task.role))) &&
+  if (!assigned?.desktop && (task.readOnly || (task.kind === 'worker' && verificationRole(task.role))) &&
       !readTool.test(tool) && !replyTool.test(tool))
-    throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the installed Windows Worker Sandbox via the same CLI with verify git diff, verify node --test or artifact report.txt "result".`)
+    throw Error('This worker is read-only. Use native reads and reporting.')
   if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))
     throw Error('Return delegation to the Poteto parent')
   const delegation = delegationInput(tool, args)
@@ -207,11 +180,21 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
     checkDelegation(delegation)
   }
-  if (task.kind === 'worker' && !readTool.test(tool) && !verb) {
-    const cwd = resolve(args.workdir ?? args.Cwd ?? input.cwd ?? process.cwd())
-    for (const path of targets(tool, args, shell, cwd))
-      if (!within(task.cwd, realTarget(path)))
-        throw Error('Worker target is outside the assigned checkout')
+  const cwd = resolve(input.cwd ?? assigned?.task?.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
+  for (const file of writes(tool, args, cmd, cwd, task.kind === 'worker')) {
+    const path = realTarget(file)
+    if (task.kind === 'worker') {
+      const project = assigned.project ?? assigned.task.cwd
+      if (!within(task.cwd, path) && (!shell || within(project, path) || production(path))) {
+        const folder = assigned.desktop ? 'home and working folder' : 'assigned checkout'
+        throw Error('Worker target is outside your ' + folder + '. Write in ' + task.cwd)
+      }
+    } else if (!within(realTarget(join(task.cwd, '.audit/poteto')), path) && production(path)) {
+      throw Error('You are the orchestrator. This writes production code at ' + path +
+        '. Doing it yourself spends the context window you need for planning, review and recovery. ' +
+        'Delegate with delegate_task role "implementation". The worker gets its own worktree. ' +
+        'Keep your notes in .audit/poteto/' + task.id + '/.')
+    }
   }
   protect(s, task, tool, cmd, wrappedTool(tool, args))
   if (!isNested) s.admit(task.id)

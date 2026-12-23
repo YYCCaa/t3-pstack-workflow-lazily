@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-repo="${1:-$(git rev-parse --show-toplevel 2>/dev/null)}"
+repo="${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 [ -z "$repo" ] && { echo "not in a git repo; pass a repo path" >&2; exit 1; }
 cd "$repo" || exit 1
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "error: not a git repo: $repo" >&2; exit 1; }

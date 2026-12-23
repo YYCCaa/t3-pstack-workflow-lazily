@@ -87,11 +87,11 @@ function replace(temp, path) {
   }
 }
 
-function locked(lock, action) {
+export function locked(lock, action, timeout = 5000) {
   const owner = `${process.pid}-${randomUUID()}`
   const pending = join(dirname(lock), owner)
   mkdirSync(join(pending, owner), { recursive: true, mode: 0o700 })
-  const deadline = performance.now() + 5000
+  const deadline = performance.now() + timeout
   try {
     for (;;) {
       try {

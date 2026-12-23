@@ -24,7 +24,7 @@ Open a todolist with one entry per phase before launching anything.
 
 ## Phase B: Fan out
 
-Spawn all N workers in one response as `delegate_task` calls with `mode: "async"` and the step 3 `target`, left unset for `auto` or `inherit-parent`. Every worker runs on this machine, so a worker that writes gets `isolation: "worktree"`, per [Dispatch on T3](../poteto-mode/dispatch.md#dispatch-on-t3).
+Spawn all N workers in one response as `delegate_task` calls with `mode: "async"` and the step 3 `target`, left unset for `auto` or `inherit-parent`. Registration creates a home for each worker, per [Dispatch on T3](../poteto-mode/dispatch.md#dispatch-on-t3).
 
 When a worker must start from a non-default branch, it starts from that branch's head commit, per [Dispatch on T3](../poteto-mode/dispatch.md#dispatch-on-t3).
 

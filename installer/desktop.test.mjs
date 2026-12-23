@@ -127,8 +127,7 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     ].join('\n'))
     git(repo, 'add', file, 'read-only.test.mjs')
     git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'base')
-    const tree = join(home, key)
-    git(repo, 'worktree', 'add', '-b', key, tree)
+    const tree = join(repo, '.audit', folder, 'fixture-' + key)
     const parent = 'parent-' + key
     t3.open(parent)
     t3.project(parent, repo)
@@ -138,8 +137,8 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
       { cwd: repo, env: { ...env, T3CODE_THREAD_ID: parent }, windowsHide: true, stdio: 'pipe' }))
     const { active } = ordinary ? main('status') : main('begin', 'Inspect sources')
     const guide = join(plugins[host], 'skills/poteto-mode/worker.md')
-    const thread = t3.desktop(parent, key, role, tree, 'Read ' + guide, host)
-    const { hook, check, prefix, run } = worker(provider, plugins, thread, tree, env)
+    const thread = t3.desktop(parent, key, role, 'Read ' + guide, host)
+    const { hook, check, prefix, run } = worker(provider, plugins, thread, repo, env)
     const denial = check(prefix + 'read "' + file + '"')
     assert.match(denial, /Register/)
     if (bundled) {
@@ -156,10 +155,12 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     if (ordinary) assert.equal(active, null)
     else assert.deepEqual(main('status').workers, [])
     const record = JSON.parse(run(['worker'])).active
-    assert.equal(record.readOnly, true)
+    assert.equal(record.readOnly, false)
     assert.equal(record.role, folder)
     assert.equal(record.parentId, ordinary ? dispatchRun : active.id)
     assert.equal(record.cwd, tree)
+    assert.equal(check('git worktree add --detach "' + tree + '" HEAD'), undefined)
+    git(repo, 'worktree', 'add', '--detach', tree, 'HEAD')
     t3.end(parent)
     t3.run(`INSERT INTO orchestration_v2_projection_turn_items
       SELECT thread_id, ?, type, status, payload_json, 2 FROM orchestration_v2_projection_turn_items`, t3.turn(parent))
@@ -172,16 +173,14 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
       assert.deepEqual(run(['guide', 'agent']), readFileSync(join(plugins.codex, 'agents/poteto-agent.md')))
       assert.deepEqual(run(['guide', 'skill']), readFileSync(join(plugins.codex, 'skills/poteto-mode/SKILL.md')))
     }
-    assert.match(check('git diff'), /read-only/)
-    assert.match(check('gh pr merge 7'), /read-only/)
-    assert.match(hook('pull_request_merge', {}), /read-only/)
-    assert.match(check(prefix + 'read "' + file + '" > copy'), /read-only/)
-    assert.match(hook('apply_patch', { patch: 'change' }), /read-only/)
+    assert.equal(check('git diff'), undefined)
+    assert.match(check(prefix + 'read "' + file + '" > copy'), /outside/)
+    assert.match(hook('apply_patch', { patch: '*** Add File: copy' }), /outside/)
     assert.deepEqual(run(['read', file]), source)
     if (ordinary) {
       assert.match(run(['verify', 'git', 'show', '--stat', 'HEAD']).toString(), /read-only.test.mjs/)
       assert.match(run(['verify', 'node', '--test', 'read-only.test.mjs']).toString(), /MXC checked/)
-      assert.match(check(prefix + 'verify git status && git status'), /read-only/)
+      assert.equal(check(prefix + 'verify git status && git status'), undefined)
     }
     assert.equal(JSON.parse(run(['save', record.id, 'Read source', 'Write report'])).saved, record.id)
     const report = provider + ' verified UTF-8 ✓'

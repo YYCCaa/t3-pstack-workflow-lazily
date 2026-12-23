@@ -85,7 +85,7 @@ function desktopRole(all, row) {
   if (!request) return
   const requestId = decodeURIComponent(request[1])
   const calls = all(
-    `SELECT i.payload_json, i.status, i.run_id, r.status AS runStatus,
+    `SELECT json_remove(i.payload_json,'$.input.isolation') AS payload_json, i.status, i.run_id, r.status AS runStatus,
         json_extract(i.payload_json,'$.toolName') IN
           ('t3-code-direct.delegate_task','mcp__t3-code__delegate_task','t3-code.delegate_task') AS delegation,
         coalesce(json_extract(i.payload_json,'$.output.content'), json_extract(i.payload_json,'$.output')) AS result
@@ -116,21 +116,21 @@ function desktopRole(all, row) {
     if (result.taskId !== row.assignmentId || result.childThreadId !== row.child) return
   }
   const input = original.input
-  if (input?.clientRequestId !== requestId || input.isolation !== 'worktree' || input.target?.environmentId)
+  if (input?.clientRequestId !== requestId || input.target?.environmentId)
     return
   if (row.prompt?.split(/\r?\n/, 1)[0] !== 'Act as the ' + input.role + ' sub-agent for this task.') return
   return roles.get(input.role)
 }
 
-export function desktopProject(thread, file = dbFile) {
+export function desktopProject(thread, file = dbFile, activeMain = false) {
   return query(file, all => all(
     `SELECT p.workspace_root AS root FROM ${table}threads t
      JOIN projection_projects p ON p.project_id=t.project_id
      WHERE t.thread_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL
        AND p.archived_at IS NULL AND p.deleted_at IS NULL
-       AND json_extract(t.payload_json,'$.createdBy')='user'
+       AND (? OR json_extract(t.payload_json,'$.createdBy')='user')
        AND NOT EXISTS(SELECT 1 FROM ${table}subagents WHERE child_thread_id=t.thread_id)`,
-    thread,
+    thread, Number(activeMain),
   )[0]?.root)
 }
 

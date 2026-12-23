@@ -6,8 +6,9 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { sameCheckout, store, within } from './store.mjs'
+import { sameCheckout, store } from './store.mjs'
 import { assignment, dbFile, desktopProject, identify, stopped, verificationRole } from './t3.mjs'
+import { createHome, workerHome } from './homes.mjs'
 import { nativeFraction } from './usage.mjs'
 
 const home = homedir()
@@ -40,14 +41,13 @@ export function assigned(thread, dir = root, file = dbFile) {
   if (a.unknown) return desktopEnabled || hasRecords(dir) ? a : null
   const parent = store(dir, a.parent).read()
   const task = parent?.kind === 'main' ? parent : null
-  if (a.desktop && parent) {
-    return { ...a, task, stale: !task || !a.active || !a.worktreePath || !!task.sandbox ||
-      a.startedAt < task.createdAt }
-  }
-  if (desktopEnabled && a.desktop) {
-    const cwd = a.active && a.worktreePath && desktopProject(a.parent, file)
-    if (!cwd || !isAbsolute(cwd) || !a.dispatchRun) return { ...a, stale: true }
-    return { ...a, plain: true, task: { id: a.dispatchRun, cwd, models: '' } }
+  if (a.desktop && (parent || desktopEnabled)) {
+    const root = a.active && desktopProject(a.parent, file, !!task)
+    if (!root || !isAbsolute(root) || !a.dispatchRun || (parent && (!task || task.sandbox || a.startedAt < task.createdAt)))
+      return { ...a, stale: true }
+    const project = realpathSync.native(root)
+    return { ...a, project, home: workerHome(project, a.role, thread),
+      plain: !task, task: task ?? { id: a.dispatchRun, cwd: project, models: '' } }
   }
   if (!a.brief && (!task || a.startedAt < task.createdAt)) return null
   const stale = !a.active || !task || a.startedAt < task.createdAt || a.brief?.id !== task.id
@@ -56,11 +56,10 @@ export function assigned(thread, dir = root, file = dbFile) {
 
 export function matchesAssignment(a, worker) {
   if (a?.desktop) {
-    return !!a.task && !a.stale && !!a.worktreePath && !!a.plain === !!worker.plain &&
+    return !!a.task && !a.stale && !!a.home && !!a.plain === !!worker.plain &&
       worker.parentThread === a.parent &&
       worker.parentId === a.task.id && worker.assignmentId === a.assignmentId &&
-      worker.role === a.role && worker.readOnly === verificationRole(a.role) &&
-      sameCheckout(worker.cwd, resolve(a.worktreePath))
+      worker.role === a.role && !worker.readOnly && sameCheckout(worker.cwd, a.home.path)
   }
   if (!a?.task || a.stale || !a.brief) return false
   if (
@@ -87,24 +86,6 @@ function gitDirectories(cwd) {
   }).trimEnd().split(/\r?\n/)
   if (paths.length !== 3) throw Error('Unexpected Git worktree metadata')
   return paths.map(path => realpathSync.native(path))
-}
-
-export function linkedCheckout(delegation) {
-  const path = delegation.worktreePath
-  if (!path || !isAbsolute(path)) throw Error('Poteto requires isolation: "worktree" on delegate_task')
-  if (delegation.stale || !delegation.task) throw Error('Inactive or unverified T3 worker assignment')
-  const cwd = realpathSync.native(path)
-  const parent = realpathSync.native(delegation.task.cwd)
-  const pointer = join(cwd, '.git')
-  if (!sameCheckout(cwd, resolve(path)) || within(parent, cwd) || within(cwd, parent) ||
-      !lstatSync(pointer).isFile()) throw Error('Expected a separate T3 worktree')
-  const [source, shared] = gitDirectories(parent)
-  const [root, common, admin] = gitDirectories(cwd)
-  if (!sameCheckout(source, parent) || !sameCheckout(root, cwd) || !sameCheckout(common, shared) ||
-      !sameCheckout(resolve(admin, '..'), join(common, 'worktrees')) ||
-      !sameCheckout(realpathSync.native(resolve(admin, readFileSync(join(admin, 'gitdir'), 'utf8').trim())), pointer))
-    throw Error('Wrong repository or Git worktree binding')
-  return cwd
 }
 
 function checkoutRoot(cwd) {
@@ -229,16 +210,16 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
     if (worker && access !== undefined && access !== 'read-only') throw Error('Invalid worker access')
     const delegation = assigned(thread, dir, file)
     if (worker && delegation?.desktop) {
-      if (args.length !== 1) throw Error('Run worker without arguments for the assigned T3 worktree')
-      const cwd = linkedCheckout(delegation)
-      if (!sameCheckout(realpathSync.native(process.cwd()), cwd))
-        throw Error('Run worker from the assigned worktree root')
+      if (args.length !== 1) throw Error('Run worker without arguments')
+      if (delegation.stale || !delegation.home) throw Error('Inactive or unverified T3 worker assignment')
+      const cwd = delegation.home.path
+      const note = createHome(delegation.project, delegation.home)
       const active = s.begin({
         kind: 'worker', plain: delegation.plain, assignmentId: delegation.assignmentId, parentThread: delegation.parent,
         parentId: delegation.task.id, models: delegation.task.models, role: delegation.role,
-        readOnly: verificationRole(delegation.role), goal: delegation.goal, cwd,
+        goal: delegation.goal, cwd,
       })
-      return { thread, active }
+      return { thread, active, message: cwd + ' is your home and working folder.' + (note ?? '') }
     }
     if (!worker && delegation && !delegation.takeover)
       throw Error('Use worker, not begin, in a delegated task')
@@ -344,12 +325,10 @@ function desktopVerifier(thread) {
   const record = s.read()
   const a = assigned(thread)
   if (!a?.desktop || record?.kind !== 'worker' || record.sandbox || record.thread !== thread ||
-      !record.readOnly || record.reason === 'handoff' ||
+      !verificationRole(record.role) || record.reason === 'handoff' ||
       record.goal !== a.goal || !s.live(record) || !matchesAssignment(a, record))
     throw Error('Active desktop review or test registration required')
-  if (!sameCheckout(realpathSync.native(process.cwd()), linkedCheckout(a)))
-    throw Error('Run from the assigned worktree root')
-  return { record, project: a.task.cwd }
+  return { record, project: a.project }
 }
 
 export function readInput([path, ...extra]) {
@@ -405,6 +384,7 @@ async function desktopVerification(thread, action, values) {
   if (action === 'verify') {
     const { verify } = await import(pathToFileURL(runtime.module))
     const [cwd, commonDir, gitDir] = gitDirectories(record.cwd)
+    if (!sameCheckout(record.cwd, cwd)) throw Error('Add a detached checkout in your home before verification')
     const result = await verify({ cwd, commonDir, gitDir }, values)
     process.stdout.write(result.stdout)
     process.stderr.write(result.stderr)

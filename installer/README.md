@@ -55,17 +55,17 @@ before launch. Reviewers and testers can run commands with read-only access
 to the checkout. Use the [artifact tool](../sandbox/README.md#save-verification-artifacts)
 to save a report.
 
-On the ordinary desktop connection, local T3 workers in named roles must use
-a separate worktree and a unique client request ID. The worker must run `node "<absolute plugin root>/hooks/continuity.mjs" worker`
-alone in its assigned worktree. Use the worker's own provider plugin.
-The hook gives this command to the worker. If Node is missing from PATH, use the hook's [registration command](../continuity/README.md#registration)
-with the bundled Node executable. Desktop hooks verify the assigned worktree. They do
-not isolate arbitrary processes. Desktop verifiers can read checkout files and
-[submit single-line reports](../continuity/README.md#desktop-verification-artifacts)
-of up to 4096 UTF-8 bytes. They can [inspect Git and run Node tests](../continuity/README.md#desktop-checks)
-through MXC. Direct shell commands stay blocked.
+Desktop workers use shared isolation, a named role and a unique request ID.
+First run `node "<absolute plugin root>/hooks/continuity.mjs" worker` alone
+with the worker's provider plugin. If Node is off PATH, use the hook's
+[registration command](../continuity/README.md#registration).
+Registration creates a worktree for implementers and a folder for other roles.
+Use native reads and commands. Write in the home returned by registration.
 
-Both paths use MXC to create a new file in the original repository.
+Desktop verifiers can also [submit reports](../continuity/README.md#desktop-verification-artifacts)
+or [run checks](../continuity/README.md#desktop-checks) through MXC.
+
+Both report commands use MXC to create a new file in the original repository.
 The returned path is relative to that root.
 
 ```text

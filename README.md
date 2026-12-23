@@ -37,18 +37,20 @@ before launch. MXC isolates their commands. Reviewers and testers can
 [create verification reports](sandbox/README.md#save-verification-artifacts)
 in the original project.
 
-Open T3 Code normally after setup. Local projects need no pairing or environment
-switch. Ordinary chats and active Poteto parents use local
-`delegate_task` calls with a named role, a unique `clientRequestId` and
-`isolation: "worktree"`. Each desktop worker first runs
-`node "<absolute plugin root>/hooks/continuity.mjs" worker` alone in its assigned
-checkout. Codex, Claude and Antigravity hooks verify the parent request and
-linked Git worktree. Review and test roles are read-only. A Poteto parent can
-inspect active workers with `continuity.mjs status`. Registered reviewers and
-testers can [add verification artifacts](continuity/README.md#desktop-verification-artifacts)
-and [run Git checks and Node tests](continuity/README.md#desktop-checks) through the installed MXC runtime.
-Ordinary chats remain outside Poteto. See [registration](continuity/README.md#registration)
-for the distinction between assignment checks and MXC process isolation.
+A T3 project folder should contain a bare `.git`, worktrees created from remote
+main and `.audit/` for orchestration. Existing checkouts also work. See the
+[setup commands](continuity/main.md#project-layout).
+
+Desktop chats use local `delegate_task` with a named role, a unique
+`clientRequestId` and shared isolation. Each worker first runs
+`node "<absolute plugin root>/hooks/continuity.mjs" worker` alone.
+[Registration](continuity/README.md#registration) creates a worktree for an
+implementer and a private working folder for each other role. The folder
+name comes from the worker thread ID. Use the returned `active.cwd`.
+
+The Claude, Codex and Antigravity hooks refuse common production writes
+by an active Poteto orchestrator. They also check worker write destinations.
+Ordinary chats stay outside Poteto. Hooks cannot isolate arbitrary processes.
 
 Only native provider context usage triggers automatic checkpoint notices.
 At 75% the hook asks the main chat to save or the worker to hand off.

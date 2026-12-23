@@ -14,6 +14,7 @@ export function prepareGit(dir) {
     'Expected the original pstack 3.1.2 worktree audit',
   )
   const updated = source
+    .replace('git rev-parse --show-toplevel 2>/dev/null', 'git rev-parse --show-toplevel 2>/dev/null || pwd')
     .replace(
       /\t# Squash-merged.*\n\t# real signal;.*/,
       '\t# Only ancestry proves this exact head merged.',

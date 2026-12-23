@@ -18,13 +18,13 @@ Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. O
 
 During Poteto the main chat uses the session task tool for todos. Its only project writes go under `.audit/poteto/<active-main-record-id>/`. Keep `plan.md`, `decisions.tsv`, `resume.md`, `evidence/` and `scratch/` there. Ignore `/.audit/poteto/` before use and keep it out of the index. The host stores continuity records separately. Workers handle production edits, reviewer copies, builds that write elsewhere and deliverables outside the audit directory. Use controlled Git operations and follow Shipping for verification.
 
-This installer changes workflow instructions. It does not enable filesystem containment. The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.
+Provider hooks refuse common orchestrator writes in Git worktrees. They cannot contain arbitrary scripts. The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.
 
 ## What carries over
 
 Checkpoints belong to a single T3 thread on this machine. The hooks use the T3 thread ID or a matching active provider session in T3's read-only local database. Another thread in the same directory cannot resume the task by opening the folder. A portable handoff to another machine does not transfer the local record.
 
-The agent saves its goal, progress, next action and checks. It records each child task ID, role and checkout immediately after dispatch and checks for outstanding work on recovery. Workers register their assigned checkout by absolute path. Hooks record the Git branch and HEAD when context usage crosses the threshold. They do not copy transcripts, stash edits or make commits. The worker's checkout must remain available.
+The agent saves its goal, progress, next action and checks. It records each child task ID, role and checkout immediately after dispatch and checks for outstanding work on recovery. Registration creates a home for each worker. Hooks record the Git branch and HEAD when context usage crosses the threshold. They do not copy transcripts, stash edits or make commits. Keep the home available for recovery.
 
 At 75% context usage, the hook asks the main chat to save a checkpoint or the worker to hand off. Each task gets one notice until a native reading falls below 75%. Missing or invalid usage leaves the last state unchanged and never blocks a tool. T3 estimates, tool counts and compaction do not trigger notices.
 
@@ -51,14 +51,22 @@ tool call -> T3 thread
    |-- delegated local T3 child ------------> verify assignment and require registration
    |-- status save park handoff finish ----> pass, if it is the whole command
    |-- cancelled, handed off, orphaned ----> stop
-   |-- read-only worker attempts an edit --> stop
+   |-- orchestrator writes production -----> delegate
+   |-- worker edits outside its home ------> stop
    |-- deletes or reconfigures the remote -> stop
    '-- force push or worktree removal ----> check Git constraints
 ```
 
 ### Registration
 
-After Windows setup, ordinary local T3 chats and Poteto main tasks dispatch workers with `delegate_task`, an explicit role, a unique `clientRequestId` and `isolation: "worktree"`. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone in the assigned worktree before other tools. Use the CLI path for the worker's own provider. Registration takes no arguments and returns the same ID on retry. In Poteto mode, parent `status` lists the worker ID, T3 assignment, role and checkout.
+Use shared isolation or omit isolation on local `delegate_task` calls. Supply an explicit role and a unique `clientRequestId`. This also applies to ordinary chats after setup. Start the brief with `node "<absolute plugin root>/hooks/continuity.mjs" worker`. Run it alone with the worker's provider plugin. The command returns the same ID and home on retry.
+
+Use the [project layout and setup commands](main.md#project-layout). Registration uses the T3 project root. It names homes after thread IDs and returns the absolute path in `active.cwd`.
+
+- Implementers get `worktrees/<name>` on `t3/<name>` from the freshly fetched default branch of origin. A failed fetch stops registration. Projects without origin use their own HEAD.
+- Other roles get `.audit/<role>/<name>`. Review maps to auditor and test to tester. Use native reads and commands. Make edits in your home. For verification, add a detached worktree there with `git -C PROJECT worktree add --detach HOME REVISION`.
+
+The hook matches the parent request to the assignment, provider and run. It rejects stale or conflicting assignments. A Poteto parent can list workers with `status`. Registration leaves ordinary parents outside Poteto mode.
 
 If Node is off PATH, use the exact executable and CLI paths from the hook's registration message. Keep the same command prefix for each subsequent call.
 
@@ -70,11 +78,7 @@ If Node is off PATH, use the exact executable and CLI paths from the hook's regi
 "<absolute path to node.exe>" "<absolute plugin root>/hooks/continuity.mjs" worker
 ```
 
-The hook matches the parent tool input to T3's assignment, child thread, provider and run. It checks the active Poteto parent record when present. Otherwise it verifies the user-created parent thread and project root in T3. Ordinary registration leaves the parent outside Poteto mode. It verifies the linked Git worktree against the parent repository. Missing or conflicting roles, missing linked worktrees, nested workers and stale assignments fail the check. A later user turn in a completed child chat returns it to ordinary use.
-
-The `review` and `test` roles register as read-only auditors and testers. The same restrictions cover legacy reviewers, auditors, testers and verifiers. They can read through native tools, report results and use standalone continuity commands. Shell inspections, edits, patches and delegation are blocked.
-
-### Desktop verifier reads
+### Optional desktop verifier reads
 
 Without a native file reader, run each command alone after registration. The first three print the installed worker instructions, persona and skill.
 
@@ -89,7 +93,7 @@ node "<absolute plugin root>/hooks/continuity.mjs" read "src/file.mjs"
 
 ### Desktop checks
 
-After Windows setup, a registered review or test worker can run these standalone commands in the original desktop environment. Use the same executable and plugin path as registration.
+For these optional MXC checks, add a detached worktree at the root of your home first. Use the same executable and plugin path as registration.
 
 ```text
 node "<absolute plugin root>/hooks/continuity.mjs" verify git diff origin/main HEAD
@@ -101,7 +105,7 @@ Supported Git commands are `diff`, `show`, `status`, `log`, `rev-parse` and `ls-
 
 ### Desktop verification artifacts
 
-From the assigned worktree root, a registered T3 review or test worker can add one new text file per command.
+A registered T3 review or test worker can add one new text file per command.
 
 ```text
 node "<absolute plugin root>/hooks/continuity.mjs" artifact report.txt "Checks passed"
@@ -111,7 +115,7 @@ Run the command alone. Use a simple filename like `report.txt` and up to 4096 UT
 
 ### Windows sandbox registration
 
-The [Windows sandbox implementation](../sandbox/README.md) uses a separate host-only registration API before provider launch. The desktop hook verifies the assigned checkout. MXC process containment requires the sandbox backend.
+The [Windows sandbox implementation](../sandbox/README.md) uses a separate host-only registration API before provider launch. The desktop hook checks write destinations. MXC process containment requires the sandbox backend.
 
 `store(root, childThread).registerSandbox(assignment)` expects an authenticated dispatcher to verify the linked worktree and supply its canonical path. The method trusts its caller. It has no CLI command.
 
@@ -150,7 +154,7 @@ This hook can inspect only the tool names and arguments the provider supplies. I
 
 ### Worker assignments and handoffs
 
-Ordinary tasks can share a checkout. A worker can edit only within its assigned checkout. T3 supplies the role for desktop registration. An interrupted parent revokes worker recovery, saves and guarded tool use. Stop any already running processes before replacement.
+Desktop workers can read anywhere and edit only within their homes. T3 supplies the role for desktop registration. An interrupted parent revokes worker recovery, saves and guarded tool use. Stop any already running processes before replacement.
 
 A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the parent thread, run `status` to retrieve pending handoffs. Save the remaining work in the parent checkpoint, confirm the previous writer stopped, then run `ack PARENT_RECORD_ID CHILD_THREAD CHILD_RECORD_ID`. Pass the saved progress to the replacement. `status` also lists unfinished workers. If one died without a handoff, the same `ack` closes its record once T3 shows that it stopped.
 

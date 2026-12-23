@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
@@ -32,8 +32,8 @@ export function production(path) {
 const fileEdit = /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|(?:multi_)?replace_file_content|write_to_file)$/i
 export const shellTool = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i
 
-export function writes(tool, args, cmd, cwd) {
-  if (shellTool.test(tool)) return shellWrites(cmd, cwd)
+export function writes(tool, args, cmd, cwd, worker) {
+  if (shellTool.test(tool)) return shellWrites(cmd, cwd, worker)
   if (tool === 'apply_patch') {
     const patch = typeof args === 'string' ? args : args.command ?? args.patch ?? args.input
     const headers = /^\*\*\* (?:Add File|Update File|Delete File|Move to):([^\r\n]*)/gm
@@ -89,7 +89,7 @@ const gitWrite = /^(?:add|commit|apply|am|checkout|switch|restore|reset|merge|re
 const tokens = /"[^"]*"|'[^']*'|(?:\d|\*)?>>?(?:&\d)?|&&?|\|\|?|[;\r\n]|[^\s"';&|>]+/g
 const unquote = value => value.replace(/^(["'])(.*)\1$/s, '$2')
 
-function shellWrites(command, cwd) {
+function shellWrites(command, cwd, worker) {
   const paths = []
   const path = file => resolve(cwd, !file || /[$`%*?]/.test(file) ? '.' : file)
   const add = file => {
@@ -108,7 +108,7 @@ function shellWrites(command, cwd) {
     const target = option(/^-(?:literalpath|filepath|path)$/i) ?? positional[0]
     if (/^(?:cmd|pwsh|powershell|bash|sh)$/.test(exe) && /^[-/](?:c|command|lc)$/i.test(args[0])) {
       const inner = args.length === 2 ? args[1] : words.slice(2).join(' ')
-      paths.push(...shellWrites(inner, cwd))
+      paths.push(...shellWrites(inner, cwd, worker))
     } else if (/^(?:cd|chdir|set-location|sl|pushd|push-location)$/.test(exe)) {
       cwd = path(target?.toLowerCase() === '/d' ? positional[1] : target)
     } else if (exe === 'git') {
@@ -120,7 +120,16 @@ function shellWrites(command, cwd) {
         else if (flag === '--work-tree') dir = path(args.shift())
         else if (flag.startsWith('--work-tree=')) dir = path(flag.slice(12))
       }
-      if (gitWrite.test(args[0]) && !(args[0] === 'stash' && /^(list|show)$/.test(args[1]))) paths.push(dir)
+      if (gitWrite.test(args[0]) && !(args[0] === 'stash' && /^(list|show)$/.test(args[1]))) {
+        let root = realTarget(dir)
+        while (!existsSync(join(root, '.git')) && dirname(root) !== root) root = dirname(root)
+        paths.push(dirname(root) === root ? dir : root)
+      }
+      if (worker && args[0] === 'worktree' && /^(add|remove|move)$/.test(args[1])) {
+        const operands = args.slice(2).filter((arg, i) => !arg.startsWith('-') && !/^(-[bB]|--reason)$/.test(args[i + 1]))
+        paths.push(resolve(dir, operands[0] ?? '.'))
+        if (args[1] === 'move') paths.push(resolve(dir, operands[1] ?? '.'))
+      }
       const output = option(/^--output$/) ?? args.find(a => a.startsWith('--output='))?.slice(9)
       if (output) add(output)
     } else if (copy.test(exe)) {

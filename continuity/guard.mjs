@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
-import { artifactInput, guides, linkedCheckout, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
+import { artifactInput, guides, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
 import { production, realTarget, shellTool, writes } from './writes.mjs'
 import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks.mjs'
 
@@ -22,6 +22,7 @@ export const modules = [
   'pretool.mjs',
   'guard.mjs',
   'writes.mjs',
+  'homes.mjs',
   'git-checks.mjs',
 ]
 const hooks = dirname(fileURLToPath(import.meta.url))
@@ -81,7 +82,7 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if ((!task || task.readOnly || verificationRole(task.role)) &&
       (rest.some(value => /[%;&|<>^]/.test(value)) || cmd.includes("'"))) return
   if (verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
-  if (assigned?.desktop && task?.readOnly) {
+  if (assigned?.desktop && verificationRole(task?.role)) {
     if (verb === 'artifact' && artifactInput(values)) return verb
     if (verb === 'verify' && verificationInput(values)) return verb
     if (verb === 'read' && readInput(values)) return verb
@@ -119,7 +120,8 @@ function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
 }
 
 export function checkDelegation(delegation) {
-  if (delegation.isolation !== 'worktree') throw Error('Poteto requires isolation: "worktree" on delegate_task')
+  if (delegation.isolation !== undefined && delegation.isolation !== 'shared')
+    throw Error('Use isolation: "shared" or omit it on delegate_task. Registration creates the worker home.')
   if (delegation.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
   if (!desktopRoleAllowed(delegation.role) || !delegation.clientRequestId?.trim())
     throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
@@ -134,17 +136,14 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   const args = input.tool_input ?? input.toolCall?.args ?? {}
   if (typeof tool !== 'string' || !tool || (input.toolCall && (input.tool_name || input.tool_input)))
     throw Error('Missing or ambiguous tool identity')
-  const desktopRoot = assigned?.desktop && linkedCheckout(assigned)
+  if (assigned?.desktop && assigned.stale) throw Error('Inactive or unverified T3 worker assignment')
   const shell = shellTool.test(tool)
   const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
   if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
   const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned) : undefined
-  const workerRoot = desktopRoot || (task?.kind === 'worker' && task.cwd)
-  if (workerRoot && (verb || desktopRoot)) {
-    const allowed = verb || !task ? sameCheckout : within
+  if (!assigned?.desktop && task?.kind === 'worker' && verb) {
     for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
-      if (path === undefined) continue
-      if (!isAbsolute(path) || !allowed(workerRoot, realpathSync.native(path)))
+      if (path !== undefined && (!isAbsolute(path) || !sameCheckout(task.cwd, realpathSync.native(path))))
         throw Error('Run from the assigned worktree root')
     }
   }
@@ -172,9 +171,9 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (replyTool.test(tool)) return
     throw Error('Worker revoked or awaiting acknowledgement')
   }
-  if ((task.readOnly || (task.kind === 'worker' && verificationRole(task.role))) &&
+  if (!assigned?.desktop && (task.readOnly || (task.kind === 'worker' && verificationRole(task.role))) &&
       !readTool.test(tool) && !replyTool.test(tool))
-    throw Error(`This worker is read-only. Use native reads and reporting. Registered desktop verifiers can run ${cliCommand} guide worker or ${cliCommand} read "src/file" alone. Use the installed Windows Worker Sandbox via the same CLI with verify git diff, verify node --test or artifact report.txt "result".`)
+    throw Error('This worker is read-only. Use native reads and reporting.')
   if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))
     throw Error('Return delegation to the Poteto parent')
   const delegation = delegationInput(tool, args)
@@ -182,11 +181,12 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
     checkDelegation(delegation)
   }
-  const cwd = resolve(input.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
-  for (const file of writes(tool, args, cmd, cwd)) {
+  const cwd = resolve(input.cwd ?? assigned?.task?.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
+  for (const file of writes(tool, args, cmd, cwd, task.kind === 'worker')) {
     const path = realTarget(file)
     if (task.kind === 'worker') {
-      if (!within(task.cwd, path)) throw Error('Worker target is outside the assigned checkout')
+      if (!within(task.cwd, path) && (!shell || !assigned?.project || within(assigned.project, path) || production(path)))
+        throw Error('Worker target is outside your home and working folder. Write in ' + task.cwd)
     } else if (!within(join(task.cwd, '.audit/poteto'), path) && production(path)) {
       throw Error('You are the orchestrator. This writes production code at ' + path +
         '. Doing it yourself spends the context window you need for planning, review and recovery. ' +

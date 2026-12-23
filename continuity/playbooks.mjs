@@ -70,9 +70,12 @@ export function preparePlaybooks(dir) {
     ],
   ])
   edit('playbooks/worktree-cleanup.md', [
+    [/From the main checkout/, 'From the project root'],
+    [/and from the T3 threads bound .*?and cross-check every candidate\./,
+      'and check registered worker homes in continuity status. Check active and pinned T3 threads too. Shared threads may have no worktreePath.'],
     [
       /a plain `git worktree remove <path>`/,
-      'the continuity plugin check `node "<plugin root>/hooks/git-checks.mjs" clean REPO ABSOLUTE_TARGET` first. Stop on any error. Only then run `git worktree remove "ABSOLUTE_TARGET"` from the main checkout',
+      'the continuity plugin check `node "<plugin root>/hooks/git-checks.mjs" clean REPO ABSOLUTE_TARGET` first. Stop on any error. Only then run `git worktree remove "ABSOLUTE_TARGET"` from the project root',
     ],
   ])
 }

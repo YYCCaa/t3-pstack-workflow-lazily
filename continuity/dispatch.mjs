@@ -39,6 +39,9 @@ export const dispatchFiles = [shared, dispatch, worker, persona, ...callers]
 function updateLinks(file, source) {
   const path = file.startsWith(mode) ? '../dispatch.md' : '../poteto-mode/dispatch.md'
   const result = source
+    .replace(/Every worker runs on this machine, so a worker that writes gets .*?, per/, 'Registration creates a home for each worker, per')
+    .replace(/and `isolation: "worktree"` that starts from fresh trunk/, 'and shared isolation')
+    .replace(/A file-writing delegate works in your checkout .*?from `HEAD`,/, 'A file-writing delegate works in its registered home,')
     .replaceAll(/\.\.\/SKILL\.md#(models|subagents)/g, path + '#$1')
     .replaceAll(
       /Subagents section(?: of the \*\*poteto-mode\*\* skill)?/g,
@@ -74,7 +77,7 @@ export function prepareDispatch(dir) {
   write(shared, common.trimEnd() + '\n')
 
   const brief = 'Start each desktop brief with the standalone worker command from Task continuity. ' +
-    'Then tell the worker to read `<plugin root>/skills/poteto-mode/worker.md` in its own host plugin.'
+    'Tell the worker to use the returned home and read `<plugin root>/skills/poteto-mode/worker.md` in its own host plugin.'
   const rules = original
     .slice(subagents, reply)
     .replace('**Dispatch on T3.** ', () => '### Dispatch on T3\n\n' + brief + '\n\n')

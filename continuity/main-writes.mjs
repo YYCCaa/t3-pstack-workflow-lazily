@@ -28,7 +28,7 @@ const edits = {
   [mode + 'dispatch.md']: [
     [
       /A child starts in your checkout,.*?(?=A research delegate)/,
-      'Use `isolation: "worktree"` on every local Poteto `delegate_task` call. T3 starts from HEAD. Have the owner secure the required base. Preserve uncommitted work separately and transfer it through a reviewed patch. Never silently switch to shared isolation. Check read-only status before and after dispatch. Require the final checkout, branch and HEAD. Have a separate worker integrate reviewed changes under the protected Git rules. Open PRs only from the owning T3 branch. Follow Worktree cleanup for disposal. ',
+      'Registration gives each local worker its own home. Name the required base and any unpublished work in the brief. Transfer uncommitted changes through a reviewed patch. Require the final home, branch and HEAD. Follow Worktree cleanup for disposal. ',
     ],
     [/or `in-thread: <reason>`/, 'or the reason it remains blocked'],
     [/full tool access/, 'only the tools granted for the role'],
@@ -67,11 +67,11 @@ const edits = {
   [skill('arena')]: [
     [
       /4\. Give each candidate/,
-      '4. Under Poteto use separate worker worktrees from the host. Outside Poteto give each candidate',
+      '4. Under Poteto use registered worker homes. Outside Poteto give each candidate',
     ],
     [
       /On T3 that worktree comes from .*?says so\./,
-      'On T3 use host worktree isolation per [Dispatch on T3](../poteto-mode/dispatch.md#dispatch-on-t3). Outside Poteto retain the manual worktree fallback when required.',
+      'On T3 use the registered home per [Dispatch on T3](../poteto-mode/dispatch.md#dispatch-on-t3). Outside Poteto retain the manual worktree fallback when required.',
     ],
     [
       /Fold each graft in by hand/,
@@ -81,7 +81,7 @@ const edits = {
   [skill('interrogate')]: [
     [
       /Copy the scope's uncommitted changes/,
-      'Under Poteto delegate reviewer worktree copies to a separate setup worker before inspection. Otherwise copy the scope’s uncommitted changes',
+      'Under Poteto delegate reviewer worktree copies to each reviewer inside its home. Otherwise copy the scope’s uncommitted changes',
     ],
   ],
   [skill('deslop')]: [worker('all Deslop edits')],

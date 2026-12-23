@@ -116,7 +116,7 @@ function desktopRole(all, row) {
     if (result.taskId !== row.assignmentId || result.childThreadId !== row.child) return
   }
   const input = original.input
-  if (input?.clientRequestId !== requestId || input.isolation !== 'worktree' || input.target?.environmentId)
+  if (input?.clientRequestId !== requestId || (input.isolation !== undefined && input.isolation !== 'shared') || input.target?.environmentId)
     return
   if (row.prompt?.split(/\r?\n/, 1)[0] !== 'Act as the ' + input.role + ' sub-agent for this task.') return
   return roles.get(input.role)

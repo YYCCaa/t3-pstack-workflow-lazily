@@ -165,6 +165,8 @@ export function protectedAdapter(
 
       const runtime: Adapter.ProviderAdapterV2SessionRuntime = {
         instanceId, driver, providerSessionId, canResumeAfterRestart: false,
+        // Main history lives in memory. Use Node's longest safe timer.
+        ...(main ? { idleTimeoutMs: 2_147_483_647 } : {}),
         providerSession: {
           id: providerSessionId, driver, providerInstanceId: instanceId, status: "ready",
           cwd, model, capabilities, createdAt, updatedAt: createdAt, lastError: null,

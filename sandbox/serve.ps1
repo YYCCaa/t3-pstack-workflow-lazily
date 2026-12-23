@@ -125,6 +125,8 @@ if ($launch) {
     $env:T3CODE_HOME = $ProfileDir
     $env:T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD = 'false'
     $env:T3_MXC_SERVER_ROOT = "$Release\server"
+    # MXC holds two libuv threads per command across uncapped chats. Leave half the pool free at 16 commands.
+    $env:UV_THREADPOOL_SIZE = '64'
     $env:PATH = "$(Split-Path $node);$env:PATH"
     $argsList = @('--import', $preload, ('"' + $server + '"'), '--host','127.0.0.1','--port', $Port, '--no-browser')
     $log = Join-Path $ProfileDir ("worker-" + [guid]::NewGuid())

@@ -16,6 +16,6 @@ Registration retries return the same ID. On recovery run `status`. Stop on a mis
 
 At milestones, run `save ID "done" "next" "checks and file paths"` with the same CLI. Save new progress and a concrete next action. Use plain double-quoted text without `$` or backticks. Avoid secrets, transcripts and raw tool output.
 
-The hook asks for a handoff once when native provider context usage reaches 75%. Only a reading below 75% enables another notice. Missing usage and compaction do not trigger a handoff. Never estimate context usage from tool calls.
+The hook asks for a handoff once when usage reaches 75% of the autocompaction window. Only a reading below 75% enables another notice. Missing usage and compaction do not trigger a handoff. Never estimate context usage from tool calls.
 
 When the parent or the hook requests a handoff, finish the current safe unit, stop all writers, and run `handoff ID "done" "remaining work and constraints" "checks, changed files, uncommitted changes and blockers"`. This freezes your record until the parent acknowledges it. Return its HANDOFF JSON to the parent as your final message. Never spawn a replacement yourself. If the CLI is unavailable, give these fields and your branch, commit and checkout directly. Name both commits in your Shipping verdict. On ordinary completion or cancellation run `finish ID`.

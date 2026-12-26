@@ -53,7 +53,7 @@ by an active Poteto orchestrator. They also check worker write destinations.
 Ordinary chats stay outside Poteto. Hooks cannot isolate arbitrary processes.
 
 Only native provider context usage triggers automatic checkpoint notices.
-At 75% the hook asks the main chat to save or the worker to hand off.
+At 75% of the autocompaction window, the hook asks the main chat to save or the worker to hand off.
 [Checkpoint behavior](continuity/README.md#what-carries-over) covers missing
 usage and manual saves.
 

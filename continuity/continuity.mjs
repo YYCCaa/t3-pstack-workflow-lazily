@@ -162,8 +162,8 @@ export function lifecycle(s, event, input, info) {
   const changed = s.setHighContext(r.id, high, revision(r.cwd))
   if (!changed || !high) return recovery
   const notice = r.kind === 'worker'
-    ? 'Poteto worker context usage reached 75%. At the next safe boundary, stop editing, save progress and return the structured HANDOFF to the parent. Do not start another worker.'
-    : 'Poteto context usage reached 75%. Save a concise checkpoint now with verified progress, pending work and child IDs before continuing.'
+    ? 'Poteto worker usage reached 75% of the autocompaction window. At the next safe boundary, stop editing, save progress and return the structured HANDOFF to the parent. Do not start another worker.'
+    : 'Poteto usage reached 75% of the autocompaction window. Save a concise checkpoint now with verified progress, pending work and child IDs before continuing.'
   return recovery ? recovery + '\n' + notice : notice
 }
 

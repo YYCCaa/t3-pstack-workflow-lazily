@@ -26,13 +26,15 @@ Checkpoints belong to a single T3 thread on this machine. The hooks use the T3 t
 
 The agent saves its goal, progress, next action and checks. It records each child task ID, role and checkout immediately after dispatch and checks for outstanding work on recovery. Registration creates a home for each worker. Hooks record the Git branch and HEAD when context usage crosses the threshold. They do not copy transcripts, stash edits or make commits. Keep the home available for recovery.
 
-At 75% context usage, the hook asks the main chat to save a checkpoint or the worker to hand off. Each task gets one notice until a native reading falls below 75%. Missing or invalid usage leaves the last state unchanged and never blocks a tool. T3 estimates, tool counts and compaction do not trigger notices.
+At 75% of the autocompaction window, the hook asks the main chat to save a checkpoint or the worker to hand off. Each task gets one notice until a native reading falls below 75%. Missing or invalid usage leaves the last state unchanged and never blocks a tool. T3 estimates, tool counts and compaction do not trigger notices.
 
 | Provider | Source and limits |
 | --- | --- |
-| Codex | After a tool call, the rollout's latest `token_count` gives the context window and last request total. A newer matching `token_usage_record` supplies the total if it arrives first. |
-| Claude Code | After a tool call, the hook adds the latest assistant input, cache creation and cache read tokens. It needs `CLAUDE_CODE_MAX_CONTEXT_TOKENS` or a fresh Claude Code catalog entry for that exact model. |
-| Antigravity | Before an invocation, the hook reads the latest `gen_metadata` row in the conversation's SQLite database. It expects the context window metadata format used by `agy` 1.6.1. |
+| Codex | After a tool call, the rollout's latest `token_count` gives the reported window and last request total. The default autocompaction limit is 18/19 of that window. A lower root-level `model_auto_compact_token_limit` in `config.toml` takes precedence. A newer matching `token_usage_record` supplies the total if it arrives first. |
+| Claude Code | After a tool call, the hook adds the latest assistant input, cache creation and cache read tokens. The hook caps the [autocompaction window](https://code.claude.com/docs/en/model-config#set-the-auto-compact-window) at the model size from the hook event. It checks the environment, project settings, user settings, then the model default. With autocompaction off, it uses the full model window. |
+| Antigravity | Before an invocation, the hook reads the latest `gen_metadata` row in the conversation's SQLite database. Field 4 of `context_window_metadata` gives the autocompaction window in `agy` 1.6.1. |
+
+The hook cannot see Claude’s `--autocompact` or Codex’s `-c` launch arguments, or managed Claude settings.
 
 Codex and Claude Code search only the last 1 MiB of the session transcript. A compaction boundary can leave usage unknown until the next report. Enrolled sandbox sessions use manual checkpoints at milestones.
 

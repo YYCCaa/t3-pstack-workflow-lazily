@@ -197,3 +197,16 @@ test('a new worker continues a branch that main has left behind', t => {
   l.commit('use.js', "import { boxWrap } from './lib.js'\nexport const shout = boxWrap('x')\n", 'move to boxWrap')
   l.landNow('second')
 })
+
+test('show keeps the findings for the next worker after main moves', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'bad', 'main'); l.commit('b.js', 'b\n', 'b\n\nContract: none')
+  assert.match(l.tool(['show', 'bad']).stderr, /No ready record/)
+  l.ok(['ready', l.file([])])
+  assert.equal(l.ok(['show', 'bad']).stale, undefined)
+  l.ok(['verdict', l.pass([], 'FAIL')], 'reviewer')
+  l.git('checkout', '-qb', 'other', 'main'); l.commit('a.js', 'a\n', 'a\n\nContract: none'); l.landNow('other')
+  const shown = l.ok(['show', 'bad'])
+  assert.match(shown.stale, /older record/)
+  assert.equal(shown.verdicts[0].findings[0].problem, 'returns nothing')
+})

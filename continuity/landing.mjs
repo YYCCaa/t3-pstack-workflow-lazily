@@ -360,8 +360,17 @@ function filed(repo, commit) {
 }
 
 function show(repo, branch) {
-  const record = filed(repo, 'refs/heads/' + branch)
-  return { ...record, incoming: record.before.length ? 'git log ' + git(repo.cwd, 'merge-base', record.before[0], record.base) + '..' + record.base : null,
+  git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
+  let record, stale
+  try { record = filed(repo, 'refs/heads/' + branch) } catch (error) {
+    // The next worker still needs the findings after main or the branch moved.
+    const dir = join(repo.dir, 'ready')
+    record = readdirSync(dir).filter(n => n.endsWith('.json')).map(n => json(join(dir, n)))
+      .filter(r => r.branch === branch).sort((a, b) => b.at.localeCompare(a.at))[0]
+    if (!record) throw error
+    stale = 'This is an older record. The branch or ' + repo.main + ' moved, so it needs ready and a new verdict'
+  }
+  return { ...(stale && { stale }), ...record, incoming: record.before.length ? 'git log ' + git(repo.cwd, 'merge-base', record.before[0], record.base) + '..' + record.base : null,
     compare: record.before.map(old => `git range-diff ${git(repo.cwd, 'merge-base', old, record.base)}..${old} ${record.base}..${record.head}`),
     verdicts: verdicts(repo, record.base, record.tree) }
 }

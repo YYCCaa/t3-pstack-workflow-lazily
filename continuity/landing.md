@@ -16,6 +16,8 @@ Records live in `<shared git dir>/pstack/`. Only the `landing` commands write th
 
 ## Worker
 
+To continue someone else's branch, first run `git reset --keep OLD_BRANCH` in your fresh home. Your branch then holds their work and inherits its conflict history and decisions. If a reviewer failed it, `landing show OLD_BRANCH` prints the findings.
+
 1. **Finish the change.** Commit it. Put a `Contract:` line in a commit message. Say what existing callers must now do differently, with symbol names in backticks: a changed return value, default, option, error, file format or call order. Include rules that new code must follow, such as "state changed by `parse` must be added to `saveState`". Write `Contract: none` only when no caller could notice.
 2. **Run `landing check`.** It lists what main and your branch did to each other.
 
@@ -63,7 +65,7 @@ Never review work you wrote. Use a detached checkout of the branch, `git worktre
 5. Land one branch at a time. Every other branch then starts again at step 2 of Worker. Only the next one in line should rebase, so nobody reviews files that will change again.
 6. After a FAIL, start a new worker on the branch. `landing show` gives it the findings. Any edit needs `ready` and a new verdict.
 
-A finished worker cannot be woken up, because its assignment ends with its reply. A new worker continues someone's branch by running `git reset --keep OLD_BRANCH` once in its fresh home. It inherits the conflict history and decisions. It files `ready` under its own branch name, and that is the branch to review and land.
+A finished worker cannot be woken up, because its assignment ends with its reply. Give the new worker the old branch name. It continues the work under its own branch name, and that is the branch to review and land.
 
 ## The user
 

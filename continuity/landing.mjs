@@ -156,7 +156,8 @@ const records = file => existsSync(file) ? lines(readFileSync(file, 'utf8')).map
 
 // Runs before a branch moves onto newer main, whether by rebase, merge or reset.
 function capture(repo, ref, old, onto) {
-  if (!run(repo.cwd, ['merge-base', '--is-ancestor', old, onto]).status) return
+  // A branch with no work of its own, such as a new worker's empty branch, has nothing to remember.
+  if (!run(repo.cwd, ['merge-base', '--is-ancestor', old, repo.last() || onto]).status) return
   const branch = ref.slice('refs/heads/'.length)
   const file = branchFile(repo, 'pre', branch)
   const seen = records(file)

@@ -762,7 +762,7 @@ function nativeSession(home, provider, id) {
       ? [
           { type: 'session_meta', payload: { id } },
           { type: 'event_msg', payload: { type: 'token_count', info: {
-            last_token_usage: { total_tokens: used }, model_context_window: 100,
+            last_token_usage: { total_tokens: used === null ? null : used * 18 }, model_context_window: 1900,
           } } },
         ]
       : [{
@@ -772,7 +772,8 @@ function nativeSession(home, provider, id) {
           } },
         }]
     writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
-    return { hook_event_name: 'PostToolUse', session_id: id, transcript_path: file }
+    return { hook_event_name: 'PostToolUse', session_id: id, transcript_path: file,
+      context_window: { context_window_size: 100 } }
   }
 }
 
@@ -786,7 +787,7 @@ for (const provider of providers) {
       const sample = nativeSession(home, provider, id)
       const env = {
         ...process.env, HOME: home, USERPROFILE: home, T3CODE_HOME: home,
-        T3CODE_THREAD_ID: thread, CLAUDE_CODE_MAX_CONTEXT_TOKENS: '100',
+        T3CODE_THREAD_ID: thread,
       }
       function setUsage(used) {
         t3.run(`UPDATE orchestration_v2_projection_provider_threads

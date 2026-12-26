@@ -57,10 +57,11 @@ Never review work you wrote. Use a detached checkout of the branch, `git worktre
 ## Main chat
 
 1. Write the goal and acceptance checks into the task itself. Some models refuse a task that only says to follow a file. Give the reviewer the same brief and the branch name. Never summarise one to the other. They read the records.
-2. When a worker reports a clash, settle it, or ask the user when it changes what they get. Save the answer with `landing decide BRANCH "..."`.
-3. After a PASS, run `landing land BRANCH`. It moves main, reads it back and pushes a backup to origin without force. Report a failed backup. It does not undo the landing.
-4. Land one branch at a time. Every other branch then starts again at step 2 of Worker. Only the next one in line should rebase, so nobody reviews files that will change again.
-5. After a FAIL, send the findings to the worker. Any edit needs `ready` and a new verdict.
+2. When a worker finishes, run `landing show BRANCH`. If it finds no ready record and the worker reported no clash, the work is not done, whatever the reply says. Send the same worker back once: "Your rebase is not finished. Resolve it, then run `landing ready`." If it stops again, give the branch to a stronger model.
+3. When a worker reports a clash, settle it, or ask the user when it changes what they get. Save the answer with `landing decide BRANCH "..."`.
+4. After a PASS, run `landing land BRANCH`. It moves main, reads it back and pushes a backup to origin without force. Report a failed backup. It does not undo the landing.
+5. Land one branch at a time. Every other branch then starts again at step 2 of Worker. Only the next one in line should rebase, so nobody reviews files that will change again.
+6. After a FAIL, send the findings to the worker. Any edit needs `ready` and a new verdict.
 
 ## The user
 

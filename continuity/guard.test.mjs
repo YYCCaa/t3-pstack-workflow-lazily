@@ -132,6 +132,10 @@ test('landing commands remain available while the gate and forwarded hooks are p
     const run = cmd => guard(s, { cwd, tool_name, tool_input: { [key]: cmd } })
     for (const verb of ['show topic', 'land topic', 'decide topic "Keep the original default"'])
       run('node "' + join(dir, 'landing.mjs') + '" ' + verb)
+    const written = 'node "$(git rev-parse --path-format=absolute --git-common-dir)/pstack/landing.mjs" '
+    for (const verb of ['check', 'ready ../ready.json', 'show topic', 'verdict ../verdict.json', 'land topic', 'decide topic "Keep the original default"'])
+      run(written + verb)
+    assert.throws(() => run(written + 'override topic "not mine to do"'), /landing commands/)
     for (const cmd of ['git config --local core.hooksPath other', 'git -c core.hooksPath=off commit',
       'GIT_CONFIG_COUNT=1 git commit', '$env:GIT_CONFIG_KEY_0="core.hooksPath"',
       'echo bad > .git/hooks/reference-transaction', 'echo bad > .husky/_/pre-commit',

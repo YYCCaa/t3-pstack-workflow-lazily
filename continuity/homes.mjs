@@ -75,7 +75,9 @@ function bootstrap(git, main) {
   const root = holder.split('\n')[0].slice('worktree '.length)
   if (git('-C', root, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'))
     return ' Kept local ' + main + ' because its worktree is dirty.'
-  git('-C', root, 'merge', '--ff-only', incoming)
+  try { git('-C', root, 'merge', '--ff-only', '--no-overwrite-ignore', incoming) } catch (error) {
+    return ' Kept local ' + main + ' because Git could not update it: ' + String(error.stderr || error.message).trim().slice(0, 300)
+  }
 }
 
 function localBase(project, common, git, env) {

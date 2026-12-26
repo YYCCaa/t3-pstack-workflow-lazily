@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHome } from './homes.mjs'
@@ -25,4 +25,19 @@ for (const state of ['dirty', 'ahead', 'diverged', 'unchecked']) test('bootstrap
   if (state !== 'unchecked') assert.match(note, new RegExp(state))
   assert.equal(git(repo, 'rev-parse', 'trunk'), expected)
   assert.equal(git(path, 'rev-parse', 'HEAD'), expected)
+})
+
+test('bootstrap never overwrites an ignored file', t => {
+  const root = mkdtempSync(join(tmpdir(), 'homes-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const origin = join(root, 'backup'), repo = join(root, 'repo')
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=a@b', ...args],
+    { cwd, encoding: 'utf8', stdio: 'pipe', windowsHide: true }).trim()
+  git(root, 'init', '-b', 'main', origin)
+  writeFileSync(join(origin, '.gitignore'), '.env\n'); git(origin, 'add', '.'); git(origin, 'commit', '-qm', 'one')
+  git(root, 'clone', '-q', origin, repo)
+  writeFileSync(join(origin, '.env'), 'theirs'); git(origin, 'add', '-f', '.env'); git(origin, 'commit', '-qm', 'two')
+  writeFileSync(join(repo, '.env'), 'secret')
+  assert.match(createHome(repo, { path: join(repo, 'worktrees/worker'), branch: 'topic' }), /could not update/)
+  assert.equal(readFileSync(join(repo, '.env'), 'utf8'), 'secret')
 })

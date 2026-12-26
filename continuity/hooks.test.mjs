@@ -165,6 +165,7 @@ for (const provider of providers) {
         assert.match(await caller.call('Edit', { file_path: join(repo, '.git/hooks/pre-commit') }), /landing commands/)
         assert.match(await caller.check('git -c core.hooksPath=NUL status'), /landing commands/)
         assert.equal(await caller.check('node "' + landing + '" show topic'), null)
+        assert.equal(await caller.check('node "$(git rev-parse --path-format=absolute --git-common-dir)/pstack/landing.mjs" show topic'), null)
       }
       assert.equal(r.models, 'feature: pinned/model')
       assert.equal(store(state, thread).canWrite(r), true)

@@ -2,12 +2,12 @@
 
 **Work lands on local `main` one branch at a time. Every handoff is a saved record, never a retelling in chat.**
 
-`landing` below means `node "<shared git dir>/pstack/landing.mjs"`, run from inside a worktree. Find the shared git dir with `git rev-parse --path-format=absolute --git-common-dir`.
+`landing` below means `node "$(git rev-parse --path-format=absolute --git-common-dir)/pstack/landing.mjs"`, run from inside a worktree. It works in PowerShell and Git Bash. `main` below means the protected branch. If `landing check` prints another name as `mainBranch`, use that name in every command.
 
 | Record | Written by | Read by | Carries |
 |---|---|---|---|
 | Commit message | Worker | Every later worker and reviewer | Why, what changed, and a `Contract:` line |
-| Old branch position | Git hook, automatically | `check`, `ready`, reviewer | What the branch was before it moved onto new main |
+| Branch history | Git hook, automatically | `check`, `ready`, reviewer | What the branch was before each rebase, merge or rewrite |
 | Decision | Main chat, with `decide` | Worker, reviewer | How a clash between two intents was settled |
 | Ready record | Worker, with `ready` | Reviewer, gate | Each conflict and its answer, plus test results |
 | Verdict | Reviewer, with `verdict` | Gate, worker | What was run, findings, PASS or FAIL |
@@ -18,7 +18,7 @@ Records live in `<shared git dir>/pstack/`. Only the `landing` commands write th
 
 To continue someone else's branch, first run `git reset --keep OLD_BRANCH` in your fresh home. Your branch then holds their work and inherits its conflict history and decisions. If a reviewer failed it, `landing show OLD_BRANCH` prints the findings.
 
-1. **Finish the change.** Commit it. Put a `Contract:` line in a commit message. Say what existing callers must now do differently, with symbol names in backticks: a changed return value, default, option, error, file format or call order. Include rules that new code must follow, such as "state changed by `parse` must be added to `saveState`". Write `Contract: none` only when no caller could notice.
+1. **Finish the change.** Write the commit message to a file outside the checkout with your file tool, then run `git commit -F FILE`. Shells damage backticks typed on the command line. Put a `Contract:` line in the message. Say what existing callers must now do differently, with symbol names in backticks: a changed return value, default, option, error, file format or call order. Include rules that new code must follow, such as "state changed by `parse` must be added to `saveState`". Write `Contract: none` only when no caller could notice.
 2. **Run `landing check`.** It lists what main and your branch did to each other. Its `decisions` are settled answers from the main chat. Follow them, even over the brief.
 
    | Item | Meaning |
@@ -44,7 +44,7 @@ To continue someone else's branch, first run `git reset --keep OLD_BRANCH` in yo
 
 Never review work you wrote. Use a detached checkout of the branch, `git worktree add --detach PATH BRANCH`. Change no tracked file.
 
-1. Run `landing show BRANCH`. Read the brief, the items, the worker's answers and the main commits they name.
+1. Run `landing show BRANCH`. Read the items, the worker's answers and the main commits they name, next to the brief you were given.
 2. Read the diff against main, then run the `compare` command it prints to see what the rebase changed.
 3. For each item, check the code yourself. Run a case where the two changes meet. The worker's answer is a claim, not evidence.
 4. Look for conflicts missing from the list, above all new code that ignores a rule main now has.
@@ -71,6 +71,6 @@ A finished worker cannot be woken up, because its assignment ends with its reply
 
 The gate also stops the user's own commits to main. To put a commit on main without a review, the user runs this in their own terminal:
 
-`node .git/pstack/landing.mjs override COMMIT "reason"`
+`node "$(git rev-parse --path-format=absolute --git-common-dir)/pstack/landing.mjs" override COMMIT "reason"`
 
 Agents never run it and never ask for it to get past a FAIL.

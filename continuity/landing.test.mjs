@@ -99,6 +99,9 @@ test('ready refuses failing tests, missing contracts and conflict markers', t =>
   l.git('checkout', '-qb', 'topic', 'main')
   l.commit('a.js', 'a\n', 'no contract')
   assert.match(l.tool(['ready', l.file([])]).stderr, /Contract/)
+  l.commit('b.js', 'b\n', 'x\n\nContract: call \\wrap()\\ first')
+  assert.match(l.tool(['ready', l.file([])]).stderr, /backticks/)
+  l.git('commit', '-q', '--amend', '-m', 'x\n\nContract: call `wrap()` first')
   l.commit('a.js', '<<<<<<< HEAD\n', 'x\n\nContract: none')
   assert.match(l.tool(['ready', l.file([])]).stderr, /markers/)
   l.commit('a.js', 'a\n', 'y')
@@ -210,3 +213,91 @@ test('show keeps the findings for the next worker after main moves', t => {
   assert.match(shown.stale, /older record/)
   assert.equal(shown.verdicts[0].findings[0].problem, 'returns nothing')
 })
+
+test('renaming, deleting or respelling main is refused', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'topic', 'main'); const topic = l.commit('a.js', 'a\n', 'a')
+  const start = l.main()
+  const refused = (...args) => {
+    assert.notEqual(l.tryGit(...args).status, 0, args.join(' '))
+    assert.equal(l.main(), start, args.join(' ')); assert.equal(l.git('rev-parse', 'topic'), topic)
+  }
+  for (const packed of [false, true]) {
+    if (packed) l.git('pack-refs', '--all')
+    refused('branch', '-M', 'topic', 'main'); refused('branch', '-D', 'main'); refused('update-ref', '-d', 'refs/heads/main')
+    if (process.platform === 'win32') refused('update-ref', 'refs/heads/Main', 'topic')
+  }
+  l.git('gc', '-q'); assert.equal(l.main(), start)
+})
+
+test('a worker cannot pass their own ready record, and long reviewer names stay apart', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'topic', 'main'); l.commit('a.js', 'a\n', 'a\n\nContract: none')
+  l.ok(['ready', l.file([])], 'a'); l.ok(['verdict', l.pass([])], 'b'); l.ok(['ready', l.file([])], 'b')
+  assert.match(l.tool(['land', 'topic']).stderr, /no reviewer has passed/)
+  assert.match(l.tool(['verdict', l.pass([])], 'a').stderr, /cannot review/)
+  const end = 'x'.repeat(130)
+  l.ok(['verdict', l.pass([], 'FAIL')], 'first' + end); l.ok(['verdict', l.pass([])], 'second' + end)
+  assert.match(l.tool(['land', 'topic']).stderr, /filed FAIL/)
+})
+
+test('landing never overwrites an ignored file', t => {
+  const l = lab(t)
+  writeFileSync(join(l.dir, '.git/info/exclude'), '.env\n')
+  l.git('checkout', '-qb', 'topic', 'main'); l.put('.env', 'theirs\n'); l.git('add', '-f', '.env'); l.git('commit', '-qm', 'env\n\nContract: none')
+  l.ok(['ready', l.file([])]); l.ok(['verdict', l.pass([])], 'reviewer')
+  l.git('checkout', '-q', 'main'); l.put('.env', 'secret\n')
+  assert.notEqual(l.tool(['land', 'topic']).status, 0)
+  assert.throws(() => override(open(l.dir), 'topic', 'urgent fix'), /\.env/)
+  assert.equal(readFileSync(join(l.dir, '.env'), 'utf8'), 'secret\n')
+  rmSync(join(l.dir, '.env')); l.ok(['land', 'topic'])
+})
+
+test('server hooks of the project keep running', t => {
+  const l = lab(t, '.git/hooks')
+  writeFileSync(join(l.dir, '.git/hooks/pre-receive'), '#!/bin/sh\nexit 1\n'); chmodSync(join(l.dir, '.git/hooks/pre-receive'), 0o755)
+  assert.notEqual(l.tryGit('push', '-q', '.', 'idle:copy').status, 0)
+  assert.equal(existsSync(join(l.dir, '.git/pstack/hooks/push-to-checkout')), false)
+})
+
+test('history survives renames and amended commits', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'first', 'main')
+  l.commit('use.js', "import { wrap } from './lib.js'\nexport const shout = wrap('x')\n", 'use wrap\n\nContract: none')
+  l.ok(['decide', 'first', 'Keep the box around text'])
+  l.git('checkout', '-qb', 'other', 'main')
+  l.commit('lib.js', 'export function boxWrap(text) {\n  return text\n}\n', 'rename\n\nContract: none')
+  l.landNow('other')
+  l.git('checkout', '-q', 'first'); l.git('rebase', '-q', 'main'); l.git('commit', '-q', '--amend', '-m', 'reworded\n\nContract: none')
+  l.git('checkout', '-qb', 'replacement', 'main'); l.git('reset', '-q', '--keep', 'first'); l.git('branch', '-m', 'first', 'renamed')
+  for (const branch of ['replacement', 'renamed']) {
+    l.git('checkout', '-q', branch)
+    const found = l.ok(['check'])
+    assert.deepEqual(ids(found), ['gone:wrap'], branch)
+    assert.equal(found.decisions.length, 1, branch)
+  }
+})
+
+test('accented file names work in every check', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'mine', 'main'); l.commit('café file.js', '<<<<<<< HEAD\n', 'my side\n\nContract: none')
+  assert.match(l.tool(['ready', l.file([])]).stderr, /markers remain in café file\.js/)
+  l.commit('café file.js', 'mine\n', 'mine')
+  l.git('checkout', '-qb', 'theirs', 'main'); l.commit('café file.js', 'theirs\n', 'main side\n\nContract: none'); l.landNow('theirs')
+  l.git('checkout', '-q', 'mine')
+  const { items, read } = l.ok(['check'])
+  assert.equal(items[0].id, 'text:café file.js')
+  assert.match(read[0], /-- "café file\.js"$/)
+})
+
+test('a refused merge prints a command that restores only its own changes', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'topic', 'main'); l.commit('new.js', 'new\n', 'new')
+  l.git('checkout', '-q', 'main'); l.put('lib.js', 'my unsaved edit\n')
+  const refused = l.tryGit('merge', '--ff-only', 'topic')
+  assert.notEqual(refused.status, 0)
+  l.git(.../git (read-tree .+)/.exec(refused.stderr)[1].trim().split(' '))
+  assert.equal(l.git('status', '--porcelain'), 'M lib.js')
+  assert.equal(readFileSync(join(l.dir, 'lib.js'), 'utf8'), 'my unsaved edit\n')
+})
+

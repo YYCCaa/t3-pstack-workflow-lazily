@@ -272,13 +272,31 @@ function position(repo) {
     upToDate: !run(repo.cwd, ['merge-base', '--is-ancestor', main, head]).status }
 }
 
+// A replacement worker continues on its own branch. Its history still names the branches it took over.
+function lineage(repo, branch, head) {
+  const main = git(repo.cwd, 'rev-parse', repo.ref)
+  const inside = (old, tip) => !run(repo.cwd, ['merge-base', '--is-ancestor', old, tip]).status
+  const names = new Set([branch]), tips = [head]
+  const others = new Set(['pre', 'decisions'].flatMap(folder => readdirSync(join(repo.dir, folder))).map(decodeURIComponent))
+  for (let grew = true; grew;) {
+    grew = false
+    for (const name of names) for (const { old } of records(branchFile(repo, 'pre', name))) if (!tips.includes(old)) tips.push(old)
+    for (const name of others) if (!names.has(name)) {
+      const tip = run(repo.cwd, ['rev-parse', '-q', '--verify', 'refs/heads/' + name]).stdout.trim()
+      if (tip && !inside(tip, main) && tips.some(t => inside(tip, t))) grew = !!names.add(name)
+    }
+  }
+  return [...names]
+}
+
 function gather(repo, branch, head) {
   const found = new Map()
   const main = git(repo.cwd, 'rev-parse', repo.ref)
-  const pairs = records(branchFile(repo, 'pre', branch))
+  const names = lineage(repo, branch, head)
+  const pairs = names.flatMap(name => records(branchFile(repo, 'pre', name)))
   if (run(repo.cwd, ['merge-base', '--is-ancestor', main, head]).status) pairs.push({ old: head, onto: main })
   for (const { old, onto } of pairs) for (const item of conflicts(repo.cwd, onto, old)) found.set(item.id, item)
-  return { items: [...found.values()], before: pairs.map(p => p.old), decisions: records(branchFile(repo, 'decisions', branch)) }
+  return { items: [...found.values()], before: pairs.map(p => p.old), decisions: names.flatMap(name => records(branchFile(repo, 'decisions', name))) }
 }
 
 const who = named => named ?? process.env.T3CODE_THREAD_ID

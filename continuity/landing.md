@@ -63,7 +63,7 @@ Never review work you wrote. Use a detached checkout of the branch, `git worktre
 5. Land one branch at a time. Every other branch then starts again at step 2 of Worker. Only the next one in line should rebase, so nobody reviews files that will change again.
 6. After a FAIL, start a new worker on the branch. `landing show` gives it the findings. Any edit needs `ready` and a new verdict.
 
-A finished worker cannot be woken up, because its assignment ends with its reply. A new worker continues someone's branch by running `git reset --hard OLD_BRANCH` once in its fresh home. It inherits the conflict history and decisions. It files `ready` under its own branch name, and that is the branch to review and land.
+A finished worker cannot be woken up, because its assignment ends with its reply. A new worker continues someone's branch by running `git reset --keep OLD_BRANCH` once in its fresh home. It inherits the conflict history and decisions. It files `ready` under its own branch name, and that is the branch to review and land.
 
 ## The user
 

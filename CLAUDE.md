@@ -4,5 +4,6 @@ Every implementation must work across all Gemini, GPT, and Claude models availab
 
 ## Git workflow
 
-`main` exists only on the `origin` remote. Do not create a local `main` or `master` branch. Fetch `origin` and start independent work on a feature branch from `origin/main`. Push the feature branch and merge changes into `main` only through a pull request.
+Local `main` is the source of truth. Start every branch from it. Land work with the Landing playbook in `continuity/landing.md`: the worker runs `landing ready`, a different agent reviews it with `landing verdict`, and `landing land` moves `main`. Never move `main` any other way, and don't open pull requests.
 
+`landing land` also pushes `main` to `origin` as a backup, never with force. Do not base work on `origin/main`.

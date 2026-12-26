@@ -1,9 +1,10 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
 const base = 'skills/poteto-mode/playbooks/'
-export const playbooks = ['shipping', 'autopilot-full', 'worktree-cleanup'].map(
+export const playbooks = ['landing', 'opening-a-pr', 'babysit', 'shipping', 'autopilot-full', 'autopilot-stack', 'worktree-cleanup',
+  'feature', 'visual-parity', 'authoring-a-skill', 'bug-fix', 'refactoring', 'perf-issue', 'hillclimb'].map(
   (name) => base + name + '.md',
 )
 
@@ -17,7 +18,17 @@ export function preparePlaybooks(dir) {
     }
     writeFileSync(path, value)
   }
+  copyFileSync(new URL('landing.md', import.meta.url), join(dir, base, 'landing.md'))
+  for (const book of ['feature', 'visual-parity', 'authoring-a-skill', 'bug-fix', 'refactoring', 'perf-issue', 'hillclimb'])
+    edit('playbooks/' + book + '.md', [[/\*\*Opening a PR\*\*/, '**Landing**']])
+  for (const book of ['opening-a-pr', 'babysit', 'shipping'])
+    edit('playbooks/' + book + '.md', [[/^/, 'For local changes follow [Landing](landing.md) and stop here. The steps below apply only to explicitly requested PR work.\n\n']])
+  edit('playbooks/perf-issue.md', [[/in the PR\./, 'in the commit message.']])
+  edit('playbooks/autopilot-stack.md', [[/^[\s\S]+/, '### Autopilot-stack\n\nFollow [Landing](landing.md) for each branch in dependency order. Stop at the requested review boundary and report each branch and verdict. Recheck after every move of local main.\n']])
   edit('SKILL.md', [
+    [/^.*PR status .*$/m, '- Finishing a change, checking review status or landing a stack calls for [Landing](playbooks/landing.md).'],
+    [/Eval, Babysit, Shipping,/, 'Eval, Landing, Babysit, Shipping,'],
+    [/, the same way Shipping step 1 .*?\./, '.'],
     [
       /Autopilot-full's audit still replaces .*?per that playbook\./,
       'Autopilot-full must also wait for termination before replacement.',
@@ -44,32 +55,21 @@ export function preparePlaybooks(dir) {
     [/merge queue or auto-merge/, 'merge queue'],
   ])
   edit('playbooks/autopilot-full.md', [
-    [
-      /^A verdict covers.*$/m,
-      'Every head or base change requires a fresh independent verdict and green CI. Follow Shipping steps 3 and 4.',
-    ],
-    [
-      /and publishes it with `git push --force-with-lease`\./,
-      'and publishes with an explicit lease pinned to the last owned branch SHA.',
-    ],
-    [
-      /^4\. \*\*Swarm-verify once.*?Fan out/m,
-      '4. **Verify each revision.** Require fresh independent verification after every head or base change. Fan out',
-    ],
-    [
-      /^5\. \*\*The owner merges.*$/m,
-      '5. **The owner merges.** Follow Shipping for the verified head and trunk commit.',
-    ],
-    [
-      /^   Right before merging, fetch trunk.*$/m,
-      '   Fetch trunk before merging. If it changed, rebase, rerun checks and obtain a fresh verdict.',
-    ],
+    [/^\*\*You own[\s\S]*?(?=^1\. )/m, 'Follow [Landing](landing.md) for every branch.\n\n'],
+    [/^2\. [\s\S]*?(?=^6\. )/m, [
+      '2. Give each branch one implementation owner. Require the project checks and a commit with a `Contract:` line.',
+      '3. Run owners in parallel from local main. Have each return decisions, evidence, child IDs and expected runtimes for the main chat.',
+      '4. For the next branch, require `landing check`, reconciliation and `ready`. Have an independent reviewer inspect the detached head and file `verdict`.',
+      '5. The main chat runs `landing land` after a pass. Report backup failures. Repeat from step 4 for the next branch.\n',
+    ].join('\n')],
+    [/covering each PR.*$/m, 'covering each branch, verdict, landing, open gates and follow-ups.'],
     [
       /Replace a stuck agent at once, without waiting for its stop to land\./,
       'Cancel a stuck agent. Wait for termination and no pending descendants before replacing it.',
     ],
   ])
   edit('playbooks/worktree-cleanup.md', [
+    [/Without .*?from origin first\./, 'With the landing gate installed, the audit always checks against local main.'],
     [/From the main checkout/, 'From the project root'],
     [/and from the T3 threads bound .*?and cross-check every candidate\./,
       'and check registered worker homes in continuity status. Check active and pinned T3 threads too. T3 worktreePath does not identify the registered home.'],

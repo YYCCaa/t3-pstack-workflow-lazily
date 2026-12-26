@@ -1,7 +1,7 @@
 // Lands reviewed branches on local main. Git calls `gate` and `capture` from the reference-transaction hook.
 import { spawnSync } from 'node:child_process'
 import {
-  appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
+  appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -60,24 +60,64 @@ while read -r old new ref; do
 done
 `
 
-export function install(cwd, main) {
-  const common = git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-  const custom = run(cwd, ['config', '--get', 'core.hooksPath']).stdout.trim()
-  if (custom) throw Error('core.hooksPath is ' + custom + '. The landing gate needs the default hooks folder')
-  const tip = git(cwd, 'rev-parse', '--verify', 'refs/heads/' + main)
+const clientHooks = ('applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg ' +
+  'commit-msg post-commit pre-rebase post-checkout post-merge pre-auto-gc pre-push post-rewrite sendemail-validate ' +
+  'fsmonitor-watchman p4-changelist p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change').split(' ')
+
+function refresh(file, body, executable = false) {
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== body) writeFileSync(file, body)
+  if (executable && !(statSync(file).mode & 0o111)) chmodSync(file, 0o755)
+}
+
+const configured = (cwd, env) => run(cwd, ['config', '--path', '--get', 'core.hooksPath'], { env }).stdout.trimEnd()
+function verifyHooks(cwd, config, dir, env) {
+  const expected = config.previousHooksPath ? join(dir, 'hooks') : ''
+  const target = join(expected || join(dir, '..', 'hooks'), 'reference-transaction')
+  if (configured(cwd, env) !== expected || !existsSync(target) || !readFileSync(target, 'utf8').endsWith(hook))
+    throw Error('Landing gate is inactive. Register a worker to restore the hooks')
+}
+
+export function install(cwd, main, env = process.env) {
+  const invoke = (...args) => {
+    const result = run(cwd, args, { env })
+    if (result.status) throw Error(result.stderr.trim() || 'Cannot install landing gate')
+    return result.stdout.trimEnd()
+  }
+  const common = invoke('rev-parse', '--path-format=absolute', '--git-common-dir')
+  const tip = invoke('rev-parse', '--verify', 'refs/heads/' + main)
   const dir = join(common, 'pstack')
-  const target = join(common, 'hooks', 'reference-transaction')
-  if (existsSync(target) && !readFileSync(target, 'utf8').includes('pstack landing gate'))
-    throw Error('Another reference-transaction hook exists at ' + target)
+  const file = join(dir, 'config.json')
+  const config = existsSync(file) ? json(file) : { main }
+  if (config.main !== main) throw Error('Landing already protects ' + config.main)
+  const original = join(common, 'hooks')
+  const target = join(original, 'reference-transaction')
+  const custom = configured(cwd, env)
+  const managed = join(dir, 'hooks')
+  if (!config.previousHooksPath && custom && resolve(cwd, custom) !== managed) config.previousHooksPath = custom
+  if (!config.previousHooksPath && existsSync(target) && !readFileSync(target, 'utf8').includes('pstack landing gate'))
+    config.previousHooksPath = original
+  const previous = config.previousHooksPath
+  const folder = previous ? managed : original
   for (const name of ['ready', 'verdicts', 'pre', 'decisions']) mkdirSync(join(dir, name), { recursive: true })
-  mkdirSync(join(common, 'hooks'), { recursive: true })
-  const self = fileURLToPath(import.meta.url)
-  if (resolve(self) !== resolve(join(dir, 'landing.mjs'))) copyFileSync(self, join(dir, 'landing.mjs'))
-  writeFileSync(join(dir, 'branch'), main)
-  writeJson(join(dir, 'config.json'), { main })
+  mkdirSync(folder, { recursive: true })
+  refresh(join(dir, 'landing.mjs'), readFileSync(fileURLToPath(import.meta.url), 'utf8'))
+  refresh(join(dir, 'branch'), main)
   if (!existsSync(join(dir, 'main'))) writeFileSync(join(dir, 'main'), tip)
-  writeFileSync(target, hook)
-  chmodSync(target, 0o755)
+  let body = hook
+  if (previous) {
+    const path = previous.replaceAll("'", "'\\''")
+    for (const name of clientHooks)
+      refresh(join(folder, name), "#!/bin/sh\nold='" + path + "/" + name + "'\n" +
+        '[ -x "$old" ] || exit 0\nexec "$old" "$@"\n', true)
+    // Git sends the transaction on stdin. Replay it to both hooks, including aborts.
+    body = "#!/bin/sh\nold='" + path + "/reference-transaction'\n" +
+      'if [ -x "$old" ]; then\n  rows=$(cat) || exit 1\n  printf "%s\\n" "$rows" | "$old" "$@" || exit 1\n' +
+      '  exec <<EOF\n$rows\nEOF\nfi\n' + hook
+  }
+  refresh(join(folder, 'reference-transaction'), body, true)
+  if (!existsSync(file) || JSON.stringify(json(file)) !== JSON.stringify(config)) writeJson(file, config)
+  if (previous && custom !== managed) invoke('config', '--local', 'core.hooksPath', managed)
+  verifyHooks(cwd, config, dir, env)
   return dir
 }
 
@@ -329,11 +369,16 @@ function decide(repo, branch, text) {
 function land(repo, branch) {
   const head = git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
   const from = git(repo.cwd, 'rev-parse', repo.ref)
-  if (!existsSync(join(repo.common, 'hooks', 'reference-transaction'))) throw Error('The landing gate hook is missing. Reinstall it first')
+  const config = json(join(repo.dir, 'config.json'))
+  verifyHooks(repo.cwd, config, repo.dir)
   const why = refusal(repo, head)
   if (why) throw Error('Cannot land ' + branch + ': ' + why + '.')
   const holder = git(repo.cwd, 'worktree', 'list', '--porcelain').split('\n\n').find(w => w.split('\n').includes('branch ' + repo.ref))
-  if (holder) git(holder.split('\n')[0].slice('worktree '.length), 'merge', '--ff-only', head)
+  if (holder) {
+    const root = holder.split('\n')[0].slice('worktree '.length)
+    verifyHooks(root, config, repo.dir)
+    git(root, 'merge', '--ff-only', head)
+  }
   else git(repo.cwd, 'push', '--quiet', '.', head + ':' + repo.ref)
   if (git(repo.cwd, 'rev-parse', repo.ref) !== head) throw Error('Main did not move to ' + head)
   let backup = 'no origin'

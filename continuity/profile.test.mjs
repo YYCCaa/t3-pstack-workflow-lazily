@@ -16,6 +16,12 @@ function checkMainWorkflow(dir) {
   const root = '.audit/poteto/<active-main-record-id>/'
   const parent = mode('dispatch')
   assert.ok(parent.includes(root))
+  assert.equal(book('landing'), readFileSync(new URL('landing.md', import.meta.url), 'utf8'))
+  assert.deepEqual(readFileSync(join(dir, 'hooks/landing.mjs')), readFileSync(new URL('landing.mjs', import.meta.url)))
+  assert.match(skill('poteto-mode'), /Eval, Landing,/)
+  for (const name of ['feature', 'visual-parity', 'authoring-a-skill', 'bug-fix', 'refactoring', 'perf-issue', 'hillclimb',
+    'opening-a-pr', 'babysit', 'shipping', 'autopilot-full', 'autopilot-stack']) assert.match(book(name), /Landing/, name)
+  for (const doc of [parent, mode('worker'), skill('automate-me'), skill('poteto-help')]) assert.match(doc, /Landing/)
   for (const path of ['plan.md', 'decisions.tsv', 'resume.md', 'evidence/', 'scratch/'])
     assert.ok(parent.includes('`' + path + '`'), path)
   assert.match(parent, /even a one-line review fix/)
@@ -60,7 +66,7 @@ function checkMainWorkflow(dir) {
   assert.match(skill('interrogate'), /delegate reviewer worktree copies/)
   assert.match(skill('show-me-your-work'), /Outside Poteto, commit it only/)
   assert.match(book('autopilot-full'), /owner to return the missing evidence.*main chat appends the trail row/)
-  assert.match(book('autopilot-full'), /neither pushed nor returned evidence for the trail/)
+  assert.match(book('autopilot-full'), /neither committed nor returned evidence for the trail/)
   assert.doesNotMatch(book('autopilot-full'), /owner record it|written a trail row/)
   for (const name of ['fix-ci', 'fix-merge-conflicts', 'deslop'])
     assert.match(skill(name), /Under Poteto, the main chat delegates .*Standalone use is unchanged/)

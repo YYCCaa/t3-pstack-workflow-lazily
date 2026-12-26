@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -25,6 +25,11 @@ function git(cwd, args, input = '') {
 }
 
 function cleanupBase(repo) {
+  const config = resolve(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'pstack/config.json')
+  if (existsSync(config)) {
+    const { main } = JSON.parse(readFileSync(config, 'utf8'))
+    return git(repo, ['rev-parse', '--verify', 'refs/heads/' + main + '^{commit}'])
+  }
   const refs = new Map(
     git(repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin', 'refs/heads'])
       .split('\n')

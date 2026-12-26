@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { mkdtempSync, rmSync, realpathSync, mkdirSync } from 'node:fs'
+import { writeFileSync, mkdtempSync, rmSync, realpathSync, mkdirSync } from 'node:fs'
 import { store } from './store.mjs'
 import { guard, protectSandboxCommand } from './guard.mjs'
 import { fileURLToPath } from 'node:url'
@@ -120,5 +120,22 @@ test('ordinary operations pass through active main hooks on all providers', (t) 
     assert.deepEqual(invoke('apply_patch', { patch: '*** Delete File: file' }), {})
     assert.deepEqual(command('gh pr merge 7'), {})
     assert.deepEqual(invoke('pull_request_merge', {}), {})
+  }
+})
+
+test('landing commands remain available while the gate and forwarded hooks are protected', t => {
+  const { s, cwd } = fixture(t)
+  const dir = join(cwd, '.git/pstack')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ previousHooksPath: '.husky/_' }))
+  for (const [tool_name, key] of [['exec_command', 'cmd'], ['Bash', 'command'], ['run_command', 'CommandLine']]) {
+    const run = cmd => guard(s, { cwd, tool_name, tool_input: { [key]: cmd } })
+    for (const verb of ['show topic', 'land topic', 'decide topic "Keep the original default"'])
+      run('node "' + join(dir, 'landing.mjs') + '" ' + verb)
+    for (const cmd of ['git config --local core.hooksPath other', 'git -c core.hooksPath=off commit',
+      'GIT_CONFIG_COUNT=1 git commit', '$env:GIT_CONFIG_KEY_0="core.hooksPath"',
+      'echo bad > .git/hooks/reference-transaction', 'echo bad > .husky/_/pre-commit',
+      'echo bad > .git/pstack/config.json'])
+      assert.throws(() => run(cmd), /landing commands/, cmd)
   }
 })

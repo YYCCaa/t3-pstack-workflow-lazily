@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdirSync, chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
 const cli = fileURLToPath(new URL('./landing.mjs', import.meta.url))
-function lab(t) {
+function lab(t, hooks) {
   const dir = mkdtempSync(join(tmpdir(), 'landing-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const env = { ...process.env, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@b', T3CODE_THREAD_ID: 'worker' }
@@ -21,6 +21,14 @@ function lab(t) {
   git('init', '-qb', 'main')
   commit('lib.js', 'export function wrap(text) {\n  return text\n}\n', 'start')
   git('checkout', '-qb', 'idle')
+  if (hooks) {
+    if (hooks !== '.git/hooks') git('config', 'core.hooksPath', hooks)
+    mkdirSync(join(dir, hooks), { recursive: true })
+    for (const name of ['pre-commit', 'reference-transaction']) {
+      put(hooks + '/' + name, '#!/bin/sh\necho "' + name + ' $*" >> seen\ncat >> seen\n')
+      chmodSync(join(dir, hooks, name), 0o755)
+    }
+  }
   ok(['install', 'main'])
   const answers = items => Object.fromEntries(items.map(i => [i.id, 'handled this one']))
   const file = (items, tests = ['git --version']) => { put('../' + dir.split(/[\\/]/).pop() + '.json', JSON.stringify({ answers: answers(items), tests })); return join(dir, '../' + dir.split(/[\\/]/).pop() + '.json') }
@@ -102,4 +110,21 @@ test('decisions reach the next check and packing refs keeps the gate', t => {
   assert.equal(l.ok(['check']).decisions[0].decision, 'Keep the new default')
   l.git('gc', '-q'); l.git('pack-refs', '--all')
   assert.notEqual(l.tryGit('update-ref', 'refs/heads/main', 'topic').status, 0)
+})
+
+for (const hooks of ['.husky/_', '.git/hooks']) test('chain hooks in ' + hooks + ' and recover a reset', t => {
+  const l = lab(t, hooks)
+  const managed = l.git('config', 'core.hooksPath')
+  assert.equal(JSON.parse(readFileSync(join(l.dir, '.git/pstack/config.json'))).previousHooksPath,
+    hooks === '.git/hooks' ? join(l.dir, hooks) : hooks)
+  const head = l.commit('a', 'abc', 'change\n\nContract: none')
+  const seen = readFileSync(join(l.dir, 'seen'), 'utf8')
+  assert.match(seen, /pre-commit /)
+  assert.match(seen, new RegExp('reference-transaction prepared\\n.*' + head + ' refs/heads/idle'))
+  assert.notEqual(l.tryGit('update-ref', 'refs/heads/main', head).status, 0)
+  l.git('config', 'core.hooksPath', hooks)
+  assert.match(l.tool(['land', 'idle']).stderr, /inactive/)
+  l.ok(['install', 'main'])
+  assert.equal(l.git('config', 'core.hooksPath'), managed)
+  assert.equal(l.landNow('idle').main, head)
 })

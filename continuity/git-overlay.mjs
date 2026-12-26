@@ -14,6 +14,13 @@ export function prepareGit(dir) {
     'Expected the original pstack 3.1.2 worktree audit',
   )
   const updated = source
+    .replace('#   Without it', '#   With a landing gate, local main always wins. Otherwise, without it')
+    .replace('if [ -z "$base" ]; then', `gate=$(git rev-parse --path-format=absolute --git-common-dir)/pstack
+if [ -f "$gate/config.json" ]; then
+	base=refs/heads/$(cat "$gate/branch") || exit 1
+	fetch=""
+fi
+if [ -z "$base" ]; then`)
     .replace('git rev-parse --show-toplevel 2>/dev/null', 'git rev-parse --show-toplevel 2>/dev/null || pwd')
     .replace(
       /\t# Squash-merged.*\n\t# real signal;.*/,

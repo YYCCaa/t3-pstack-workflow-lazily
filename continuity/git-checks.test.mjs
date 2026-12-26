@@ -1,3 +1,4 @@
+import { install } from './landing.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -81,6 +82,8 @@ test('only clean, merged linked worktrees of the requested repo pass', (t) => {
   git('update-ref', 'refs/remotes/origin/main', base)
   git('merge', '--ff-only', 'topic')
   assert.throws(clean)
+  install(repo, 'main')
+  clean()
   git('update-ref', 'refs/remotes/origin/main', 'HEAD')
   clean()
 })
@@ -251,7 +254,7 @@ test('verification binds both full commit IDs even when the trees match', (t) =>
 })
 
 test('the pinned audit excludes build output and holds closed unmerged PRs', (t) => {
-  const { root, wt, run, git } = fixture(t)
+  const { root, repo, wt, run, git } = fixture(t)
   const plugin =
     process.env.PSTACK_FIXTURE_PLUGIN ??
     join(
@@ -283,6 +286,9 @@ test('the pinned audit excludes build output and holds closed unmerged PRs', (t)
   const row = audit()
   assert.equal(row[5], '#42/closed')
   assert.equal(row[7], 'review')
+  git('branch', 'trunk', 'topic')
+  install(repo, 'trunk')
+  assert.equal(audit()[7], 'safe')
   mkdirSync(join(wt, 'dist'))
   for (const file of ['dist/a', 'dist/b', '.env']) writeFileSync(join(wt, file), 'unique')
   const dirty = audit()

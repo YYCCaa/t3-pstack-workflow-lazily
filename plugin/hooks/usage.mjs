@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, lstatSync, openSync, opendirSync, readSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 
@@ -8,8 +8,7 @@ function fraction(used, capacity) {
   return Number.isSafeInteger(used) &&
     Number.isSafeInteger(capacity) &&
     capacity > 0 &&
-    used >= 0 &&
-    used <= capacity
+    used >= 0
     ? used / capacity
     : null
 }
@@ -40,6 +39,29 @@ function* recordsNewestFirst(file, session) {
   }
 }
 
+function settingsText(path) {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return ''
+  }
+}
+
+function codexWindow(file, size) {
+  if (!Number.isSafeInteger(size) || size <= 0) return null
+  const limit = Math.floor(size * 18 / 19)
+  let dir = dirname(file)
+  while (basename(dir) !== 'sessions') {
+    if (dirname(dir) === dir) return limit
+    dir = dirname(dir)
+  }
+  const root = settingsText(join(dirname(dir), 'config.toml')).split(/^[ \t]*\[/m, 1)[0]
+  const match = /^[ \t]*model_auto_compact_token_limit[ \t]*=[ \t]*(\d(?:_?\d)*)[ \t]*(?:#.*)?$/m.exec(root)
+  const configured = Number(match?.[1].replaceAll('_', ''))
+  return configured > 0 ? Math.min(limit, configured) : limit
+}
+
 function codex({ session_id, transcript_path, model }) {
   let current
   for (const { type, payload } of recordsNewestFirst(transcript_path, session_id)) {
@@ -54,46 +76,51 @@ function codex({ session_id, transcript_path, model }) {
     if (payload.type === 'token_count') {
       const info = payload.info
       const usage = current ? current.usage : info?.last_token_usage
-      return fraction(usage?.total_tokens, info?.model_context_window)
+      return fraction(usage?.total_tokens, codexWindow(transcript_path, info?.model_context_window))
     }
   }
   return null
 }
 
-function claudeCapacity(root, model) {
-  const override = process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS
-  if (override) return /^\d+$/.test(override) ? Number(override) : null
-  if (['1', 'true'].includes(process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT)) return null
-  const dir = opendirSync(join(root, 'cache', 'model-catalog'))
-  let capacity
-  try {
-    for (let i = 0; i < 32; i++) {
-      const entry = dir.readSync()
-      if (!entry) return capacity
-      if (!entry.isFile() || !entry.name.endsWith('-cc.json')) continue
-      const fd = openSync(join(dir.path, entry.name), 'r')
-      try {
-        const size = fstatSync(fd).size
-        if (size > 256 * 1024) return null
-        const { catalog, staleAt } = JSON.parse(read(fd, 0, size))
-        if (catalog.surface !== 'cc' || !Number.isSafeInteger(staleAt) || staleAt <= Date.now())
-          continue
-        const match = catalog.config.models.find((entry) => entry.id === model)
-        if (!match) continue
-        const limit = match.runtime.max_input_tokens
-        if (capacity !== undefined && capacity !== limit) return null
-        capacity = limit
-      } finally {
-        closeSync(fd)
-      }
-    }
-  } finally {
-    dir.closeSync()
+function claudeWindow(root, model, size) {
+  if (!Number.isSafeInteger(size) || size <= 0) return null
+  const env = process.env
+  if ([env.DISABLE_COMPACT, env.DISABLE_AUTO_COMPACT].some((value) => /^(1|true|yes|on)$/i.test(value)))
+    return size
+
+  const project = env.CLAUDE_PROJECT_DIR
+  const files = project
+    ? [join(project, '.claude', 'settings.local.json'), join(project, '.claude', 'settings.json')]
+    : []
+  files.push(join(root, 'settings.json'))
+  const key = model.replace(/\[1m\]$/i, '').replace(/-\d{8}$/, '')
+  const match = /^(\d+)([km]?)$/i.exec(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
+  let window
+  if (match) {
+    const scale = { k: 1000, m: 1000000 }[match[2].toLowerCase()] ?? 1
+    const tokens = Number(match[1]) * scale
+    if (Number.isSafeInteger(tokens)) window = Math.max(100000, tokens)
   }
-  return null
+  let enabled
+  for (const file of files) {
+    const settings = JSON.parse(settingsText(file) || '{}')
+    enabled ??= settings.autoCompactEnabled
+    if (enabled === false) return size
+    window ??= settings.modelSettings?.[key]?.autoCompactWindow ?? settings.autoCompactWindow
+    if (enabled !== undefined && window !== undefined) break
+  }
+
+  const pct = Number(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)
+  const override = pct >= 1 && pct <= 100
+  if (window === undefined || window === 'auto') {
+    const full = override || key === 'claude-opus-4-6' || key === 'claude-sonnet-4-6'
+    window = size === 1000000 && !full ? 400000 : size
+  }
+  if (!Number.isSafeInteger(window) || window <= 0) return null
+  return Math.floor(Math.min(size, window) * (override ? pct : 100) / 100)
 }
 
-function claude({ session_id, transcript_path }) {
+function claude({ session_id, transcript_path, context_window }) {
   const projects = dirname(dirname(transcript_path))
   if (basename(projects) !== 'projects' || basename(transcript_path) !== session_id + '.jsonl')
     return null
@@ -117,7 +144,7 @@ function claude({ session_id, transcript_path }) {
     if (!inputs.every((n) => Number.isSafeInteger(n) && n >= 0)) return null
     return fraction(
       inputs.reduce((a, b) => a + b),
-      claudeCapacity(dirname(projects), model),
+      claudeWindow(dirname(projects), model, context_window?.context_window_size),
     )
   }
   return null

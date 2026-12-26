@@ -1,0 +1,61 @@
+### Landing
+
+**Work lands on local `main` one branch at a time. Every handoff is a saved record, never a retelling in chat.**
+
+`landing` below means `node "<shared git dir>/pstack/landing.mjs"`, run from inside a worktree. Find the shared git dir with `git rev-parse --path-format=absolute --git-common-dir`.
+
+| Record | Written by | Read by | Carries |
+|---|---|---|---|
+| Commit message | Worker | Every later worker and reviewer | Why, what changed, and a `Contract:` line |
+| Old branch position | Git hook, automatically | `check`, `ready`, reviewer | What the branch was before it moved onto new main |
+| Decision | Main chat, with `decide` | Worker, reviewer | How a clash between two intents was settled |
+| Ready record | Worker, with `ready` | Reviewer, gate | Each conflict and its answer, plus test results |
+| Verdict | Reviewer, with `verdict` | Gate, worker | What was run, findings, PASS or FAIL |
+
+Records live in `<shared git dir>/pstack/`. Only the `landing` commands write there. Never edit that folder or the hooks, and never bypass the gate.
+
+## Worker
+
+1. **Finish the change.** Commit it. Put a `Contract:` line in a commit message. Say what existing callers must now do differently, with symbol names in backticks: a changed return value, default, option, error, file format or call order. Include rules that new code must follow, such as "state changed by `parse` must be added to `saveState`". Write `Contract: none` only when no caller could notice.
+2. **Run `landing check`.** It lists what main and your branch did to each other.
+
+   | Item | Meaning |
+   |---|---|
+   | `text:` | Both sides changed the same lines |
+   | `both:` | Git merged a file both sides changed, without looking at meaning |
+   | `gone:` | One side removed a name the other side still uses |
+   | `new:` | Both sides introduced the same name |
+   | `meaning:` | A landed `Contract:` line. Your code must respect it even if it never mentions the names |
+
+3. **Read before you rebase.** For each item, read the main commit behind it with `git log -p <old base>..main -- <file>`. Write down in one line what each side was trying to do.
+4. **Run `git rebase main`.** Keep both intents. Build your change on main's new structure instead of bringing back the old one. Regenerate lockfiles and generated files with their tools. If both intents cannot hold at once, run `git rebase --abort` and report both commits and the question to the main chat. Do not pick a side.
+5. **Look for what Git cannot see.** Go through your own diff, `git diff main...HEAD`, against each `meaning:` item. Ask whether your new code and new state follow the rule, not only whether it compiles. Then check for changed defaults, duplicated helpers, and docs, types and tests that describe the old behaviour. Add a test for each place where the two changes meet.
+6. **Run `landing ready FILE`.** The file holds an answer for every item and the commands that check the whole project, such as tests, lint and types. The command runs them itself.
+
+   ```json
+   {"answers": {"gone:wrap": "Moved 2 calls to boxWrap"}, "tests": ["npm test", "npm run lint"]}
+   ```
+
+## Reviewer
+
+Never review work you wrote. Use a detached checkout of the branch, `git worktree add --detach PATH BRANCH`. Change no tracked file.
+
+1. Run `landing show BRANCH`. Read the brief, the items, the worker's answers and the main commits they name.
+2. Read the diff against main, then run the `compare` command it prints to see what the rebase changed.
+3. For each item, check the code yourself. Run a case where the two changes meet. The worker's answer is a claim, not evidence.
+4. Look for conflicts missing from the list, above all new code that ignores a rule main now has.
+5. Run `landing verdict FILE`. FAIL needs a blocking finding: a failed check or a bug a user would hit. A problem main already has is a note.
+
+   ```json
+   {"verdict": "FAIL", "checks": [{"did": "parsed twice", "saw": "second run kept the first run's warnings"}],
+    "findings": [{"where": "lib/command.js:120", "problem": "warnings are not reset", "blocking": true}],
+    "answers": {"gone:wrap": "No calls left. Rendered help at 40 columns"}}
+   ```
+
+## Main chat
+
+1. Give the worker the goal and acceptance checks. Give the reviewer the same brief and the branch name. Never summarise one to the other. They read the records.
+2. When a worker reports a clash, settle it, or ask the user when it changes what they get. Save the answer with `landing decide BRANCH "..."`.
+3. After a PASS, run `landing land BRANCH`. It moves main, reads it back and pushes a backup to origin without force. Report a failed backup. It does not undo the landing.
+4. Land one branch at a time. Every other branch then starts again at step 2 of Worker. Only the next one in line should rebase, so nobody reviews files that will change again.
+5. After a FAIL, send the findings to the worker. Any edit needs `ready` and a new verdict.

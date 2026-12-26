@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+
+const cli = fileURLToPath(new URL('./landing.mjs', import.meta.url))
+function lab(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'landing-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@b', T3CODE_THREAD_ID: 'worker' }
+  const run = (exe, args, extra) => spawnSync(exe, args, { cwd: dir, env: { ...env, ...extra }, encoding: 'utf8' })
+  const git = (...args) => { const r = run('git', args); assert.equal(r.status, 0, args.join(' ') + '\n' + r.stderr); return r.stdout.trim() }
+  const tryGit = (...args) => run('git', args)
+  const tool = (args, as = 'worker') => run(process.execPath, [cli, ...args], { T3CODE_THREAD_ID: as })
+  const ok = (args, as) => { const r = tool(args, as); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout) }
+  const put = (file, text) => writeFileSync(join(dir, file), text)
+  const commit = (file, text, message) => { put(file, text); git('add', file); git('commit', '-qm', message); return git('rev-parse', 'HEAD') }
+  git('init', '-qb', 'main')
+  commit('lib.js', 'export function wrap(text) {\n  return text\n}\n', 'start')
+  git('checkout', '-qb', 'idle')
+  ok(['install', 'main'])
+  const answers = items => Object.fromEntries(items.map(i => [i.id, 'handled this one']))
+  const file = (items, tests = ['git --version']) => { put('../' + dir.split(/[\\/]/).pop() + '.json', JSON.stringify({ answers: answers(items), tests })); return join(dir, '../' + dir.split(/[\\/]/).pop() + '.json') }
+  t.after(() => rmSync(dir + '.json', { force: true }))
+  const pass = (items, verdict = 'PASS') => { writeFileSync(dir + '.json', JSON.stringify({ verdict, checks: [{ did: 'ran the change', saw: 'it works' }],
+    findings: verdict === 'FAIL' ? [{ where: 'lib.js', problem: 'returns nothing', blocking: true }] : [], answers: answers(items) })); return dir + '.json' }
+  const landNow = branch => { git('checkout', '-q', branch); const { items } = ok(['check']); ok(['ready', file(items)]); ok(['verdict', pass(items)], 'reviewer'); return ok(['land', branch]) }
+  return { dir, git, tryGit, tool, ok, put, commit, file, pass, landNow, main: () => git('rev-parse', 'main') }
+}
+const ids = result => result.items.map(i => i.id)
+
+test('main accepts only files a different agent passed against current main', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'topic', 'main')
+  const start = l.main()
+  l.commit('a.js', 'a\n', 'add a\n\nContract: none')
+  for (const args of [['push', '-q', '.', 'topic:main'], ['push', '--no-verify', '-q', '.', 'topic:main'], ['branch', '-f', 'main', 'topic'], ['update-ref', 'refs/heads/main', 'topic']])
+    assert.notEqual(l.tryGit(...args).status, 0, args.join(' '))
+  l.ok(['ready', l.file([])])
+  assert.match(l.tool(['land', 'topic']).stderr, /no reviewer has passed/)
+  assert.match(l.tool(['verdict', l.pass([])], 'worker').stderr, /cannot review/)
+  l.ok(['verdict', l.pass([], 'FAIL')], 'one')
+  l.ok(['verdict', l.pass([])], 'two')
+  assert.match(l.tool(['land', 'topic']).stderr, /one filed FAIL/)
+  l.ok(['verdict', l.pass([])], 'one')
+  assert.equal(l.main(), start)
+  assert.equal(l.ok(['land', 'topic']).main, l.git('rev-parse', 'topic'))
+})
+
+test('a pass does not survive an edit or a move of main', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'one', 'main'); l.commit('a.js', 'a\n', 'a\n\nContract: none')
+  l.git('checkout', '-qb', 'two', 'main'); l.commit('b.js', 'b\n', 'b\n\nContract: none')
+  l.ok(['ready', l.file([])]); l.ok(['verdict', l.pass([])], 'reviewer')
+  l.landNow('one')
+  assert.match(l.tool(['land', 'two']).stderr, /not built on current main/)
+  l.git('checkout', '-q', 'two'); l.git('rebase', '-q', 'main')
+  assert.match(l.tool(['land', 'two']).stderr, /never filed/)
+  l.landNow('two')
+  l.git('checkout', '-qb', 'three', 'main'); l.commit('c.js', 'c\n', 'c\n\nContract: none')
+  l.ok(['ready', l.file([])]); l.ok(['verdict', l.pass([])], 'reviewer')
+  l.commit('c.js', 'changed\n', 'late edit')
+  assert.match(l.tool(['land', 'three']).stderr, /never filed/)
+})
+
+test('conflicts stay on record after a rebase hides them', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'topic', 'main')
+  l.commit('use.js', "import { wrap } from './lib.js'\nexport const shout = wrap('x')\nfunction formatItem() {}\n", 'use wrap\n\nContract: none')
+  l.git('checkout', '-qb', 'other', 'main')
+  const landed = l.commit('lib.js', 'export function boxWrap(text) {\n  return text\n}\nfunction formatItem(a) {}\n', 'rename\n\nContract: `shout` callers get text in a box, and `wrap` is now\n  `boxWrap`.')
+  l.landNow('other')
+  l.git('checkout', '-q', 'topic'); l.git('rebase', '-q', 'main')
+  const found = l.ok(['check'])
+  assert.deepEqual(ids(found).sort(), ['gone:wrap', 'meaning:' + landed.slice(0, 8), 'new:formatItem'])
+  assert.match(found.items.find(i => i.id.startsWith('meaning')).ask, /in a box, and `wrap` is now `boxWrap`/)
+  const partial = l.file(found.items.slice(1))
+  assert.match(l.tool(['ready', partial]).stderr, /Missing: gone:wrap/)
+  l.ok(['ready', l.file(found.items)])
+  assert.equal(l.ok(['show', 'topic']).before.length, 1)
+  assert.match(l.tool(['verdict', l.pass([])], 'reviewer').stderr, /Answer every item/)
+})
+
+test('ready refuses failing tests, missing contracts and conflict markers', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'topic', 'main')
+  l.commit('a.js', 'a\n', 'no contract')
+  assert.match(l.tool(['ready', l.file([])]).stderr, /Contract/)
+  l.commit('a.js', '<<<<<<< HEAD\n', 'x\n\nContract: none')
+  assert.match(l.tool(['ready', l.file([])]).stderr, /markers/)
+  l.commit('a.js', 'a\n', 'y')
+  assert.match(l.tool(['ready', l.file([], ['node -e "process.exit(3)"'])]).stderr, /exit 3/)
+})
+
+test('decisions reach the next check and packing refs keeps the gate', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'topic', 'main'); l.commit('a.js', 'a\n', 'a\n\nContract: none')
+  l.ok(['decide', 'topic', 'Keep the new default']) 
+  assert.equal(l.ok(['check']).decisions[0].decision, 'Keep the new default')
+  l.git('gc', '-q'); l.git('pack-refs', '--all')
+  assert.notEqual(l.tryGit('update-ref', 'refs/heads/main', 'topic').status, 0)
+})

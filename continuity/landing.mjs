@@ -296,7 +296,12 @@ function gather(repo, branch, head) {
   const pairs = names.flatMap(name => records(branchFile(repo, 'pre', name)))
   if (run(repo.cwd, ['merge-base', '--is-ancestor', main, head]).status) pairs.push({ old: head, onto: main })
   for (const { old, onto } of pairs) for (const item of conflicts(repo.cwd, onto, old)) found.set(item.id, item)
-  return { items: [...found.values()], before: pairs.map(p => p.old), decisions: names.flatMap(name => records(branchFile(repo, 'decisions', name))) }
+  // The exact commands, because a worker that guesses the starting commit reads an empty log.
+  const from = pairs.length && git(repo.cwd, 'merge-base', '--octopus', main, ...pairs.map(p => p.old))
+  const files = [...new Set([...found.keys()].map(id => /^(?:text|both):(.+)$/.exec(id)?.[1]).filter(Boolean))]
+  const read = found.size ? [`git log -p --reverse ${from}..${main}${files.length ? ' -- ' + files.map(f => JSON.stringify(f)).join(' ') : ''}`,
+    `git log -p --reverse ${from}..${pairs.at(-1).old}`] : []
+  return { items: [...found.values()], read, before: pairs.map(p => p.old), decisions: names.flatMap(name => records(branchFile(repo, 'decisions', name))) }
 }
 
 const who = named => named ?? process.env.T3CODE_THREAD_ID
@@ -308,10 +313,12 @@ function answered(items, answers) {
 
 function check(repo) {
   const at = position(repo)
-  if (!at.branch) throw Error('Check out the branch first')
-  const { items, decisions } = gather(repo, at.branch, at.head)
-  return { branch: at.branch, main: at.main, upToDate: at.upToDate, items, decisions,
-    next: at.upToDate ? 'Answer every item, then run ready.' : 'Read the main commits behind each item, then run git rebase ' + repo.main + '.' }
+  if (!at.branch) throw Error(existsSync(git(repo.cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'rebase-merge'))
+    ? 'A rebase is still open. Fix the conflict markers yourself, git add the files, then run git rebase --continue. Run git rebase --abort only to report intents that cannot both hold'
+    : 'Check out the branch first')
+  const { items, read, decisions } = gather(repo, at.branch, at.head)
+  return { branch: at.branch, main: at.main, upToDate: at.upToDate, items, read, decisions,
+    next: at.upToDate ? 'Answer every item, then run ready.' : 'Run the read commands to see what main and your branch each did. Then run git rebase ' + repo.main + ' and fix the conflict markers yourself.' }
 }
 
 function ready(repo, file) {
@@ -384,6 +391,23 @@ function decide(repo, branch, text) {
   return { decided: branch }
 }
 
+function holder(repo) {
+  return git(repo.cwd, 'worktree', 'list', '--porcelain').split('\n\n').find(w => w.split('\n').includes('branch ' + repo.ref))
+    ?.split('\n')[0].slice('worktree '.length)
+}
+
+// The user's way past the gate. The remembered commit moves too, so later landings keep working.
+export function override(repo, commit, reason) {
+  if (!says(reason)) throw Error('Write the reason: override COMMIT "reason"')
+  const from = git(repo.cwd, 'rev-parse', repo.ref), to = git(repo.cwd, 'rev-parse', '--verify', commit + '^{commit}')
+  const root = holder(repo), open = ['-c', 'core.hooksPath=/dev/null']
+  if (root) git(root, ...open, 'reset', '--quiet', '--keep', to)
+  else git(repo.cwd, ...open, 'update-ref', repo.ref, to, from)
+  writeFileSync(join(repo.dir, 'main'), to)
+  appendFileSync(join(repo.dir, 'overrides'), JSON.stringify({ from, to, reason, at: new Date().toISOString() }) + '\n')
+  return { main: to, from, next: 'This commit had no review. Every branch must run check again.' }
+}
+
 function land(repo, branch) {
   const head = git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
   const from = git(repo.cwd, 'rev-parse', repo.ref)
@@ -391,9 +415,8 @@ function land(repo, branch) {
   verifyHooks(repo.cwd, config, repo.dir)
   const why = refusal(repo, head)
   if (why) throw Error('Cannot land ' + branch + ': ' + why + '.')
-  const holder = git(repo.cwd, 'worktree', 'list', '--porcelain').split('\n\n').find(w => w.split('\n').includes('branch ' + repo.ref))
-  if (holder) {
-    const root = holder.split('\n')[0].slice('worktree '.length)
+  const root = holder(repo)
+  if (root) {
     verifyHooks(root, config, repo.dir)
     git(root, 'merge', '--ff-only', head)
   }
@@ -407,7 +430,7 @@ function land(repo, branch) {
   return { landed: branch, from, main: head, backup, next: 'Every other branch must run check again.' }
 }
 
-const usage = 'Expected install MAIN, check, ready FILE, show BRANCH, verdict FILE, decide BRANCH "text" or land BRANCH'
+const usage = 'Expected install MAIN, check, ready FILE, show BRANCH, verdict FILE, decide BRANCH "text", land BRANCH or, for the user only, override COMMIT "reason"'
 export function landing(args, cwd = process.cwd()) {
   const at = args.indexOf('--as')
   const name = at < 0 ? undefined : args.splice(at, 2)[1]
@@ -422,6 +445,10 @@ export function landing(args, cwd = process.cwd()) {
   if (verb === 'verdict' && rest[0]) return verdict(repo, resolve(cwd, rest[0]), name)
   if (verb === 'decide' && rest.length === 2) return decide(repo, ...rest)
   if (verb === 'land' && rest[0]) return land(repo, rest[0])
+  if (verb === 'override' && rest[0]) {
+    if (!process.stdin.isTTY) throw Error('Only the user may override the gate, from their own terminal')
+    return override(repo, ...rest)
+  }
   throw Error(usage)
 }
 

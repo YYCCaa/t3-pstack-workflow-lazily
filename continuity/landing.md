@@ -27,8 +27,10 @@ Records live in `<shared git dir>/pstack/`. Only the `landing` commands write th
    | `new:` | Both sides introduced the same name |
    | `meaning:` | A landed `Contract:` line. Your code must respect it even if it never mentions the names |
 
-3. **Read before you rebase.** For each item, read the main commit behind it with `git log -p <old base>..main -- <file>`. Write down in one line what each side was trying to do.
-4. **Run `git rebase main`.** Keep both intents. Build your change on main's new structure instead of bringing back the old one. Regenerate lockfiles and generated files with their tools. If both intents cannot hold at once, run `git rebase --abort` and report both commits and the question to the main chat. Do not pick a side.
+3. **Read before you rebase.** For each item, run the `read` commands that `check` prints. The first shows main's commits, the second shows yours. Write down in one line what each side was trying to do.
+4. **Run `git rebase main` and resolve it yourself.** Conflict markers are normal work, not a reason to stop. Keep both intents. Build your change on main's new structure instead of bringing back the old one. Regenerate lockfiles and generated files with their tools. `git add` the files, run `git rebase --continue`, and never leave a rebase open.
+
+   Stop only for a clash: what main wants and what your branch wants cannot both be true for a user, such as "extra arguments are an error" and "extra arguments only warn". Then run `git rebase --abort` and report both commits and the question to the main chat. Do not pick a side.
 5. **Look for what Git cannot see.** Go through your own diff, `git diff main...HEAD`, against each `meaning:` item. Ask whether your new code and new state follow the rule, not only whether it compiles. Then check for changed defaults, duplicated helpers, and docs, types and tests that describe the old behaviour. Add a test for each place where the two changes meet.
 6. **Run `landing ready FILE`.** The file holds an answer for every item and the commands that check the whole project, such as tests, lint and types. The command runs them itself.
 
@@ -54,8 +56,16 @@ Never review work you wrote. Use a detached checkout of the branch, `git worktre
 
 ## Main chat
 
-1. Give the worker the goal and acceptance checks. Give the reviewer the same brief and the branch name. Never summarise one to the other. They read the records.
+1. Write the goal and acceptance checks into the task itself. Some models refuse a task that only says to follow a file. Give the reviewer the same brief and the branch name. Never summarise one to the other. They read the records.
 2. When a worker reports a clash, settle it, or ask the user when it changes what they get. Save the answer with `landing decide BRANCH "..."`.
 3. After a PASS, run `landing land BRANCH`. It moves main, reads it back and pushes a backup to origin without force. Report a failed backup. It does not undo the landing.
 4. Land one branch at a time. Every other branch then starts again at step 2 of Worker. Only the next one in line should rebase, so nobody reviews files that will change again.
 5. After a FAIL, send the findings to the worker. Any edit needs `ready` and a new verdict.
+
+## The user
+
+The gate also stops the user's own commits to main. To put a commit on main without a review, the user runs this in their own terminal:
+
+`node .git/pstack/landing.mjs override COMMIT "reason"`
+
+Agents never run it and never ask for it to get past a FAIL.

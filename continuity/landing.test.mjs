@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { open, override } from './landing.mjs'
 
 const cli = fileURLToPath(new URL('./landing.mjs', import.meta.url))
 function lab(t, hooks) {
@@ -146,4 +147,35 @@ test('a replacement worker on a new branch inherits conflicts and decisions', t 
   assert.equal(found.decisions[0].decision, 'Keep the box around text')
   l.git('checkout', '-qb', 'unrelated', 'main'); l.commit('z.js', 'z\n', 'z\n\nContract: none')
   assert.deepEqual(ids(l.ok(['check'])), [])
+})
+
+test('check prints commands that show both sides, and guides an open rebase', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'mine', 'main'); l.commit('lib.js', 'export const mine = 1\n', 'my side\n\nContract: none')
+  l.git('checkout', '-qb', 'theirs', 'main'); l.commit('lib.js', 'export const theirs = 1\n', 'main side\n\nContract: none')
+  l.landNow('theirs')
+  l.git('checkout', '-q', 'mine')
+  const shows = read => read.map(command => l.git(...command.slice(4).replaceAll('"', '').split(' ')))
+  const [main, branch] = shows(l.ok(['check']).read)
+  assert.match(main, /main side/); assert.match(branch, /my side/)
+  assert.notEqual(l.tryGit('rebase', 'main').status, 0)
+  assert.match(l.tool(['check']).stderr, /rebase is still open/)
+  l.put('lib.js', 'export const theirs = 1\nexport const mine = 1\n'); l.git('add', 'lib.js')
+  l.git('-c', 'core.editor=true', 'rebase', '--continue')
+  const [after, before] = shows(l.ok(['check']).read)
+  assert.match(after, /main side/); assert.match(before, /my side/)
+})
+
+test('only the user can override, and landing works afterwards', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'quick', 'main'); const quick = l.commit('q.js', 'q\n', 'quick fix')
+  assert.match(l.tool(['override', 'quick', 'urgent fix']).stderr, /Only the user/)
+  l.git('checkout', '-q', 'main')
+  assert.throws(() => override(open(l.dir), 'quick', ''), /reason/)
+  assert.equal(override(open(l.dir), 'quick', 'urgent fix').main, quick)
+  assert.equal(l.main(), quick)
+  assert.equal(l.git('status', '--porcelain'), '')
+  l.git('checkout', '-qb', 'next', 'main'); l.commit('n.js', 'n\n', 'n\n\nContract: none')
+  assert.notEqual(l.tryGit('push', '-q', '.', 'next:main').status, 0)
+  l.landNow('next')
 })

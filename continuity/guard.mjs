@@ -192,7 +192,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   }
   const project = assigned?.project ?? assigned?.task?.cwd ?? task.cwd
   const cwd = resolve(input.cwd ?? assigned?.task?.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
-  if (/\bGIT_CONFIG_\w+|core\.hooksPath\b|landing\.mjs["']?\s+(?:gate|capture|install)\b/i.test(cmd) &&
+  if (/\bGIT_CONFIG_\w+|core\.hooksPath\b|landing\.mjs["']?\s+(?:gate|capture|install|override)\b/i.test(cmd) &&
       !/^git config (?:--get |get )?core\.hooksPath$/i.test(cmd.trim())) throw Error(gateMessage)
   const targets = writes(tool, args, cmd, cwd, task.kind === 'worker').map(realTarget)
   if (targets.length) {

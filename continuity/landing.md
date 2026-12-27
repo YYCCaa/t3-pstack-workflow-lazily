@@ -18,7 +18,7 @@ Records live in `<shared git dir>/pstack/`. Only the `landing` commands write th
 
 To continue someone else's branch, first run `git reset --keep OLD_BRANCH` in your fresh home. Your branch then holds their work and inherits its conflict history and decisions. If a reviewer failed it, `landing show OLD_BRANCH` prints the findings.
 
-1. **Finish the change.** Write the commit message to a file outside the checkout with your file tool, then run `git commit -F FILE`. Shells damage backticks typed on the command line. Put a `Contract:` line in the message. Say what existing callers must now do differently, with symbol names in backticks: a changed return value, default, option, error, file format or call order. Include rules that new code must follow, such as "state changed by `parse` must be added to `saveState`". Write `Contract: none` only when no caller could notice.
+1. **Finish the change.** Write the commit message to `.audit/message` in your checkout with your file tool, then run `git commit -F .audit/message`. Git ignores `.audit/`. Shells damage backticks typed on the command line. Put a `Contract:` line in the message. Say what existing callers must now do differently, with symbol names in backticks: a changed return value, default, option, error, file format or call order. Include rules that new code must follow, such as "state changed by `parse` must be added to `saveState`". Write `Contract: none` only when no caller could notice.
 2. **Run `landing check`.** It lists what main and your branch did to each other. Its `decisions` are settled answers from the main chat. Follow them, even over the brief.
 
    | Item | Meaning |
@@ -34,7 +34,7 @@ To continue someone else's branch, first run `git reset --keep OLD_BRANCH` in yo
 
    Stop only for a clash: what main wants and what your branch wants cannot both be true for a user, such as "extra arguments are an error" and "extra arguments only warn". It is not a clash when main added something your brief did not foresee and your design can hold it. Fit it in and say so in the answers. For a clash, run `git rebase --abort` and report both commits and the question to the main chat. Do not pick a side.
 5. **Look for what Git cannot see.** Go through your own diff, `git diff main...HEAD`, against each `meaning:` item. Ask whether your new code and new state follow the rule, not only whether it compiles. Then check for changed defaults, duplicated helpers, and docs, types and tests that describe the old behaviour. Add a test for each place where the two changes meet.
-6. **Run `landing ready FILE`.** The file holds an answer for every item and the commands that check the whole project, such as tests, lint and types. The command runs them itself.
+6. **Run `landing ready .audit/ready`.** The file holds an answer for every item and the commands that check the whole project, such as tests, lint and types. The command runs them itself.
 
    ```json
    {"answers": {"gone:wrap": "Moved 2 calls to boxWrap"}, "tests": ["npm test", "npm run lint"]}
@@ -48,7 +48,7 @@ Never review work you wrote. Use a detached checkout of the branch, `git worktre
 2. Read the diff against main, then run the `compare` command it prints to see what the rebase changed.
 3. For each item, check the code yourself. Run a case where the two changes meet. The worker's answer is a claim, not evidence.
 4. Look for conflicts missing from the list, above all new code that ignores a rule main now has.
-5. Run `landing verdict FILE`. FAIL needs a blocking finding: a failed check or a bug a user would hit. A problem main already has is a note.
+5. Write `.audit/verdict` and run `landing verdict .audit/verdict`. FAIL needs a blocking finding: a failed check or a bug a user would hit. A problem main already has is a note.
 
    ```json
    {"verdict": "FAIL", "checks": [{"did": "parsed twice", "saw": "second run kept the first run's warnings"}],

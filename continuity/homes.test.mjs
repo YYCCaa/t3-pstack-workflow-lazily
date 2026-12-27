@@ -41,3 +41,14 @@ test('bootstrap never overwrites an ignored file', t => {
   assert.match(createHome(repo, { path: join(repo, 'worktrees/worker'), branch: 'topic' }), /could not update/)
   assert.equal(readFileSync(join(repo, '.env'), 'utf8'), 'secret')
 })
+
+test('without origin, registration never guesses between branches', t => {
+  const repo = mkdtempSync(join(tmpdir(), 'homes-'))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=a@b', ...args], { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim()
+  git('init', '-qb', 'trunk'); git('commit', '-q', '--allow-empty', '-m', 'one'); git('switch', '-qc', 'feature'); git('commit', '-q', '--allow-empty', '-m', 'two')
+  const home = { path: join(repo, 'worktrees/worker'), branch: 'topic' }
+  assert.throws(() => createHome(repo, home), /pstack\.main BRANCH/)
+  git('config', 'pstack.main', 'trunk'); createHome(repo, home)
+  assert.equal(git('rev-parse', 'topic'), git('rev-parse', 'trunk'))
+})

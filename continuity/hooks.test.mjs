@@ -176,6 +176,7 @@ for (const provider of providers) {
       assert.equal(await worker.check('git status'), null)
       assert.equal(await worker.check('npm test'), null)
       assert.equal(await worker.call('Edit', { file_path: join(r.cwd, 'file') }), null)
+      assert.equal(await worker.call('Edit', { file_path: join(r.cwd, '.audit/message') }), null)
       assert.equal(await worker.call('exec_command', { cmd: 'touch file', workdir: r.cwd }), null)
       assert.equal(await worker.check('Set-Location "' + r.cwd + '"; Set-Content x hello'), null)
       assert.equal(await worker.check('cd "' + r.cwd + '" && touch file'), null)

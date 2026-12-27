@@ -1,4 +1,4 @@
-import { install } from './landing.mjs'
+import { drift, install } from './landing.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -93,14 +93,18 @@ function localBase(project, common, git, env) {
     }
     if (!main) {
       const heads = git('for-each-ref', '--format=%(refname:strip=2)', 'refs/heads').split('\n')
-      main = ['main', 'master'].find(name => heads.includes(name))
-      if (!main && heads.some(Boolean)) {
-        main = 'main'
-        git('branch', '--no-track', main, 'HEAD')
-      }
+      const chosen = git('config', '--default', '', '--get', 'pstack.main')
+      if (chosen && !heads.includes(chosen)) throw Error('pstack.main names ' + chosen + ', which is not a local branch')
+      main = chosen || ['main', 'master'].find(name => heads.includes(name))
+      if (!main && heads.length === 1) main = heads[0]
+      if (!main) throw Error('Cannot tell which branch is the main one. Ask the user, then run: git config pstack.main BRANCH')
     }
   }
-  if (main) install(project, main, env)
+  if (main) {
+    install(project, main, env)
+    const moved = drift(project)
+    if (moved) note = (note ?? '') + ' ' + moved + '.'
+  }
   return { base: main ? 'refs/heads/' + main : 'HEAD', note }
 }
 

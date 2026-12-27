@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdirSync, chmodSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -118,20 +118,71 @@ test('decisions reach the next check and packing refs keeps the gate', t => {
 })
 
 for (const hooks of ['.husky/_', '.git/hooks']) test('chain hooks in ' + hooks + ' and recover a reset', t => {
-  const l = lab(t, hooks)
-  const managed = l.git('config', 'core.hooksPath')
-  assert.equal(JSON.parse(readFileSync(join(l.dir, '.git/pstack/config.json'))).previousHooksPath,
-    hooks === '.git/hooks' ? join(l.dir, hooks) : hooks)
+  const l = lab(t, hooks), own = hooks === '.git/hooks'
+  const setting = () => l.tryGit('config', 'core.hooksPath').stdout.trim()
+  const managed = setting()
+  assert.equal(managed === '', own)
+  const seen = () => readFileSync(join(l.dir, 'seen'), 'utf8')
   const head = l.commit('a', 'abc', 'change\n\nContract: none')
-  const seen = readFileSync(join(l.dir, 'seen'), 'utf8')
-  assert.match(seen, /pre-commit /)
-  assert.match(seen, new RegExp('reference-transaction prepared\\n.*' + head + ' refs/heads/idle'))
+  assert.match(seen(), /pre-commit /)
+  assert.match(seen(), new RegExp('reference-transaction prepared\\n.*' + head + ' refs/heads/idle'))
   assert.notEqual(l.tryGit('update-ref', 'refs/heads/main', head).status, 0)
-  l.git('config', 'core.hooksPath', hooks)
-  assert.match(l.tool(['land', 'idle']).stderr, /inactive/)
-  l.ok(['install', 'main'])
-  assert.equal(l.git('config', 'core.hooksPath'), managed)
+  if (own) writeFileSync(join(l.dir, hooks, 'reference-transaction'), '#!/bin/sh\necho newer >> seen\n')
+  else l.git('config', 'core.hooksPath', hooks)
   assert.equal(l.landNow('idle').main, head)
+  assert.equal(setting(), managed)
+  if (own) assert.match(seen(), /newer/)
+})
+
+test('moving the project keeps the gate and an absolute hooks folder', t => {
+  for (const custom of [false, true]) {
+    const l = lab(t, '.git/hooks')
+    if (custom) {
+      mkdirSync(join(l.dir, 'tools')); writeFileSync(join(l.dir, 'tools/pre-commit'), '#!/bin/sh\necho tools >> seen\n'); chmodSync(join(l.dir, 'tools/pre-commit'), 0o755)
+      l.git('config', 'core.hooksPath', join(l.dir, 'tools')); l.ok(['install', 'main'])
+    }
+    const moved = l.dir + '-moved'
+    t.after(() => rmSync(moved, { recursive: true, force: true }))
+    renameSync(l.dir, moved)
+    const git = (...args) => spawnSync('git', ['-C', moved, '-c', 'user.name=a', '-c', 'user.email=a@b', ...args], { encoding: 'utf8' })
+    if (custom) spawnSync(process.execPath, [join(moved, '.git/pstack/landing.mjs'), 'check'], { cwd: moved })
+    writeFileSync(join(moved, 'seen'), '')
+    assert.equal(git('commit', '-q', '--allow-empty', '-m', 'x').status, 0)
+    assert.match(readFileSync(join(moved, 'seen'), 'utf8'), custom ? /tools/ : /pre-commit[^]*reference-transaction/)
+    assert.match(git('update-ref', 'refs/heads/main', 'idle').stderr, /gate refused/)
+  }
+})
+
+test('landing stops when main moved while the gate was off', t => {
+  const l = lab(t)
+  l.git('checkout', '-q', 'main')
+  l.git('-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'direct')
+  l.git('checkout', '-qb', 'topic'); l.commit('a.js', 'a\n', 'a\n\nContract: none')
+  assert.match(l.tool(['ready', l.file([])]).stderr, /moved from .* without a review/)
+  override(open(l.dir), 'main', 'I made this commit')
+  l.landNow('topic')
+})
+
+test('amending many times stays fast and landing clears old history', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'busy', 'main'); l.commit('a.js', 'a\n', 'a\n\nContract: none')
+  for (let i = 0; i < 12; i++) l.git('commit', '-q', '--amend', '--allow-empty', '-m', i + '\n\nContract: none')
+  const history = () => readFileSync(join(l.dir, '.git/pstack/history'), 'utf8').split('\n').filter(Boolean).length
+  const runs = [1, 2, 3].map(() => new Promise(done => spawn(process.execPath, [cli, 'check'], { cwd: l.dir }).on('close', done)))
+  return Promise.all(runs).then(codes => {
+    assert.deepEqual(codes, [0, 0, 0]); assert.equal(history(), 12)
+    l.landNow('busy')
+    assert.equal(history(), 0); assert.equal(l.git('for-each-ref', 'refs/pstack'), '')
+  })
+})
+
+test('a new branch with an old name starts clean', t => {
+  const l = lab(t)
+  l.git('checkout', '-qb', 'fix', 'main')
+  assert.match(l.tool(['decide', 'fix', 'Keep the old default']).stderr, /no work of its own/)
+  l.commit('a.js', 'a\n', 'a\n\nContract: none'); l.ok(['decide', 'fix', 'Keep the old default'])
+  l.git('checkout', '-q', 'idle'); l.git('branch', '-D', 'fix'); l.git('checkout', '-qb', 'fix', 'main'); l.commit('b.js', 'b\n', 'b\n\nContract: none')
+  assert.deepEqual(l.ok(['check']).decisions, [])
 })
 
 test('a replacement worker on a new branch inherits conflicts and decisions', t => {
@@ -160,7 +211,7 @@ test('check prints commands that show both sides, and guides an open rebase', t 
   l.git('checkout', '-qb', 'theirs', 'main'); l.commit('lib.js', 'export const theirs = 1\n', 'main side\n\nContract: none')
   l.landNow('theirs')
   l.git('checkout', '-q', 'mine')
-  const shows = read => read.map(command => l.git(...command.slice(4).replaceAll('"', '').split(' ')))
+  const shows = read => read.map(command => l.git(...command.slice(4).replaceAll("'", '').split(' ')))
   const [main, branch] = shows(l.ok(['check']).read)
   assert.match(main, /main side/); assert.match(branch, /my side/)
   assert.notEqual(l.tryGit('rebase', 'main').status, 0)
@@ -287,7 +338,7 @@ test('accented file names work in every check', t => {
   l.git('checkout', '-q', 'mine')
   const { items, read } = l.ok(['check'])
   assert.equal(items[0].id, 'text:café file.js')
-  assert.match(read[0], /-- "café file\.js"$/)
+  assert.match(read[0], /-- 'café file\.js'$/)
 })
 
 test('a refused merge prints a command that restores only its own changes', t => {

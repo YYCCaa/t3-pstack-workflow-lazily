@@ -134,6 +134,8 @@ export function install(cwd, main, env = process.env) {
     config.hooksFromMain = isAbsolute(custom) && basename(common) === '.git' && !inner.startsWith('..') && !isAbsolute(inner)
     config.previousHooksPath = config.hooksFromMain ? inner.replaceAll('\\', '/') : custom
   }
+  // The project went back to Git's default folder.
+  if (!custom) { delete config.previousHooksPath; delete config.hooksFromMain }
   const previous = config.previousHooksPath
   const folder = previous ? managed : original
   for (const name of ['ready', 'verdicts']) mkdirSync(join(dir, name), { recursive: true })
@@ -428,7 +430,7 @@ function gather(repo, head) {
   const files = [...new Set([...found.keys()].map(id => /^(?:text|both):(.+)$/.exec(id)?.[1]).filter(Boolean))]
   // Single quotes mean the same in Bash and PowerShell. Without paths the log is longer but complete.
   const named = files.length && files.length <= 20 && !files.some(f => f.includes("'"))
-  const read = found.size ? [`git log -p --reverse ${from}..${main}${named ? ' -- ' + files.map(f => `'${f}'`).join(' ') : ''}`,
+  const read = found.size ? [`git log -p --reverse ${from}..${main}${named ? ' -- ' + files.map(f => `':(top)${f}'`).join(' ') : ''}`,
     `git log -p --reverse ${from}..${pairs.at(-1).old}`] : []
   return { items: [...found.values()], read, before: pairs.map(p => p.old), decisions }
 }

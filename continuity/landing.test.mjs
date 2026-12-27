@@ -215,6 +215,9 @@ test('check prints commands that show both sides, and guides an open rebase', t 
   l.git('checkout', '-q', 'mine')
   const shows = read => read.map(command => l.git(...command.slice(4).replaceAll("'", '').split(' ')))
   const [main, branch] = shows(l.ok(['check']).read)
+  mkdirSync(join(l.dir, 'src'))
+  for (const shell of process.platform === 'win32' ? ['pwsh', 'bash'] : ['bash'])
+    assert.match(spawnSync(shell, ['-c', l.ok(['check']).read[0]], { cwd: join(l.dir, 'src'), encoding: 'utf8' }).stdout, /main side/, shell)
   assert.match(main, /main side/); assert.match(branch, /my side/)
   assert.notEqual(l.tryGit('rebase', 'main').status, 0)
   assert.match(l.tool(['check']).stderr, /rebase is still open/)
@@ -340,7 +343,7 @@ test('accented file names work in every check', t => {
   l.git('checkout', '-q', 'mine')
   const { items, read } = l.ok(['check'])
   assert.equal(items[0].id, 'text:café file.js')
-  assert.match(read[0], /-- 'café file\.js'$/)
+  assert.match(read[0], /-- ':\(top\)café file\.js'$/)
 })
 
 test('a refused merge prints a command that restores only its own changes', t => {
@@ -402,3 +405,13 @@ test('workers can check and rewrite branches while others land', async t => {
   assert.ok(ids(found).includes('gone:wrap')); assert.equal(found.decisions.length, 1)
 })
 
+test('clearing a custom hooks folder brings back the default hooks', t => {
+  const l = lab(t, 'custom')
+  l.git('config', '--unset', 'core.hooksPath')
+  writeFileSync(join(l.dir, '.git/hooks/pre-commit'), '#!/bin/sh\nexit 1\n'); chmodSync(join(l.dir, '.git/hooks/pre-commit'), 0o755)
+  l.ok(['check'])
+  assert.equal(l.tryGit('config', 'core.hooksPath').stdout, '')
+  assert.notEqual(l.tryGit('commit', '-q', '--allow-empty', '-m', 'x').status, 0)
+  l.git('commit', '-q', '--no-verify', '--allow-empty', '-m', 'x')
+  assert.match(l.tryGit('update-ref', 'refs/heads/main', 'idle').stderr, /gate refused/)
+})

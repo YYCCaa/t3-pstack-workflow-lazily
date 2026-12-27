@@ -60,6 +60,7 @@ test('empty repositories and bare projects register', t => {
   const empty = join(root, 'empty'), origin = join(root, 'origin'), bare = join(root, 'bare')
   git(root, 'init', '-qb', 'main', empty)
   createHome(empty, { path: join(empty, '.audit/auditor/one') })
+  assert.throws(() => createHome(empty, { path: join(empty, 'worktrees/one'), branch: 'topic' }), /no commits yet/)
   git(root, 'init', '-qb', 'main', origin); git(origin, 'commit', '-q', '--allow-empty', '-m', 'one')
   git(root, 'clone', '-q', '--bare', origin, join(bare, '.git'))
   const path = join(bare, 'worktrees/one')

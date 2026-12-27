@@ -123,6 +123,8 @@ export function createHome(project, { path, branch }) {
   const common = realpathSync.native(commonPath)
   return locked(join(common, 'pstack-homes.lock'), () => {
     exclude(common)
+    if (branch && !git('rev-list', '--all', '-n', '1'))
+      throw Error('This repository has no commits yet. Make the first commit, then register again')
     const { base, note } = localBase(project, common, git, options.env)
     if (!branch) {
       mkdirSync(path, { recursive: true })

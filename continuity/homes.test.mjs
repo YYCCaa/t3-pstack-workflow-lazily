@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHome } from './homes.mjs'
@@ -51,4 +51,19 @@ test('without origin, registration never guesses between branches', t => {
   assert.throws(() => createHome(repo, home), /pstack\.main BRANCH/)
   git('config', 'pstack.main', 'trunk'); createHome(repo, home)
   assert.equal(git('rev-parse', 'topic'), git('rev-parse', 'trunk'))
+})
+
+test('empty repositories and bare projects register', t => {
+  const root = mkdtempSync(join(tmpdir(), 'homes-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=a@b', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
+  const empty = join(root, 'empty'), origin = join(root, 'origin'), bare = join(root, 'bare')
+  git(root, 'init', '-qb', 'main', empty)
+  createHome(empty, { path: join(empty, '.audit/auditor/one') })
+  git(root, 'init', '-qb', 'main', origin); git(origin, 'commit', '-q', '--allow-empty', '-m', 'one')
+  git(root, 'clone', '-q', '--bare', origin, join(bare, '.git'))
+  const path = join(bare, 'worktrees/one')
+  createHome(bare, { path, branch: 'topic' })
+  mkdirSync(join(path, '.audit')); writeFileSync(join(path, '.audit/message'), 'text')
+  assert.equal(git(path, 'status', '--porcelain'), '')
 })

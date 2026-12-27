@@ -92,12 +92,12 @@ function localBase(project, common, git, env) {
       if (main) note = bootstrap(git, main)
     }
     if (!main) {
-      const heads = git('for-each-ref', '--format=%(refname:strip=2)', 'refs/heads').split('\n')
+      const heads = git('for-each-ref', '--format=%(refname:strip=2)', 'refs/heads').split('\n').filter(Boolean)
       const chosen = git('config', '--default', '', '--get', 'pstack.main')
       if (chosen && !heads.includes(chosen)) throw Error('pstack.main names ' + chosen + ', which is not a local branch')
       main = chosen || ['main', 'master'].find(name => heads.includes(name))
       if (!main && heads.length === 1) main = heads[0]
-      if (!main) throw Error('Cannot tell which branch is the main one. Ask the user, then run: git config pstack.main BRANCH')
+      if (!main && heads.length) throw Error('Cannot tell which branch is the main one. Ask the user, then run: git config pstack.main BRANCH')
     }
   }
   if (main) {
@@ -119,11 +119,10 @@ export function createHome(project, { path, branch }) {
     mkdirSync(path, { recursive: true })
     return
   }
-  const [checkout, commonPath] = git('rev-parse', '--is-inside-work-tree', '--path-format=absolute',
-    '--git-common-dir').split(/\r?\n/)
+  const commonPath = git('rev-parse', '--path-format=absolute', '--git-common-dir')
   const common = realpathSync.native(commonPath)
   return locked(join(common, 'pstack-homes.lock'), () => {
-    if (checkout === 'true') exclude(common)
+    exclude(common)
     const { base, note } = localBase(project, common, git, options.env)
     if (!branch) {
       mkdirSync(path, { recursive: true })

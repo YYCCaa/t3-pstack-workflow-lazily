@@ -28,16 +28,27 @@ const says = (text, min = 8) => typeof text === 'string' && text.trim().length >
 function writeJson(file, value) {
   const next = file + '.' + process.pid
   writeFileSync(next, JSON.stringify(value, null, 2) + '\n')
-  renameSync(next, file)
+  place(next, file)
 }
 
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const busy = error => ['EPERM', 'EBUSY', 'EACCES'].includes(error.code)
+function place(from, to) {
+  for (let tries = 0; ; tries++) try { return renameSync(from, to) } catch (error) { if (!busy(error) || tries > 40) throw error; pause(50) }
+}
+// Git lists some paths from the current folder and some from the top, so every command runs from the top.
+const top = cwd => run(cwd, ['rev-parse', '--show-toplevel']).stdout.trim() || cwd
+
 export function open(cwd) {
+  cwd = top(cwd)
   const common = git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir')
   const dir = join(common, 'pstack')
   if (!existsSync(join(dir, 'config.json'))) throw Error('This repository has no landing gate. Register a worker or run install')
   const { main } = json(join(dir, 'config.json'))
-  return { cwd, common, dir, main, ref: 'refs/heads/' + main,
-    last: () => existsSync(join(dir, 'main')) ? readFileSync(join(dir, 'main'), 'utf8').trim() : '' }
+  const ref = 'refs/heads/' + main, file = join(dir, 'main')
+  return { cwd, common, dir, main, ref,
+    last: () => existsSync(file) && readFileSync(file, 'utf8').trim() || git(cwd, 'rev-parse', ref),
+    remember: commit => { writeFileSync(file + '.' + process.pid, commit); place(file + '.' + process.pid, file) } }
 }
 
 // Windows treats refs/heads/Main and refs/heads/main as one file, so the pattern matches any case.
@@ -72,7 +83,7 @@ function refresh(file, body, executable = false) {
   if (executable && !(statSync(file).mode & 0o111)) chmodSync(file, 0o755)
 }
 
-const configured = (cwd, env) => run(cwd, ['config', '--path', '--get', 'core.hooksPath'], { env }).stdout.trimEnd()
+const configured = (cwd, env) => run(cwd, ['config', '--path', '--get', 'core.hooksPath'], { env }).stdout.trimEnd().replace(/(?<=.)[\\/]+$/, '')
 function verifyHooks(cwd, config, dir, env) {
   const expected = config.previousHooksPath ? join(dir, 'hooks') : ''
   const target = join(expected || join(dir, '..', 'hooks'), 'reference-transaction')
@@ -82,9 +93,15 @@ function verifyHooks(cwd, config, dir, env) {
 
 // Says so when main moved while the gate was off, for example after another tool reset core.hooksPath.
 export function drift(cwd) {
-  const repo = open(cwd), now = git(cwd, 'rev-parse', repo.ref), last = repo.last()
-  return last && last !== now ? `${repo.main} moved from ${last.slice(0, 10)} to ${now.slice(0, 10)} without a review, while the gate was off. ` +
-    `Show the user git log ${last.slice(0, 10)}..${now.slice(0, 10)}. To accept it, they run landing override ${repo.main} "reason" in their own terminal` : ''
+  const repo = open(cwd)
+  for (let tries = 0; ; tries++) {
+    const now = git(cwd, 'rev-parse', repo.ref), last = repo.last()
+    // During a landing, main moves a moment before the hook remembers it. A reviewed move is never drift.
+    if (last === now || !refusal(repo, now)) return ''
+    if (tries > 5) return `${repo.main} moved from ${last.slice(0, 10)} to ${now.slice(0, 10)} without a review, while the gate was off. ` +
+      `Show the user git log ${last.slice(0, 10)}..${now.slice(0, 10)}. To accept it, they run landing override ${repo.main} "reason" in their own terminal`
+    pause(100)
+  }
 }
 
 function attend(repo) {
@@ -95,6 +112,7 @@ function attend(repo) {
 }
 
 export function install(cwd, main, env = process.env) {
+  cwd = top(cwd)
   const invoke = (...args) => {
     const result = run(cwd, args, { env })
     if (result.status) throw Error(result.stderr.trim() || 'Cannot install landing gate')
@@ -130,7 +148,9 @@ export function install(cwd, main, env = process.env) {
   if (previous) {
     const from = resolve(config.hooksFromMain ? dirname(common) : cwd, previous)
     const extra = existsSync(from) ? readdirSync(from).filter(name => sameName.test(name) && statSync(join(from, name)).isFile()) : []
-    for (const name of new Set([...clientHooks, ...extra]))
+    const names = new Set([...clientHooks, ...extra])
+    for (const name of readdirSync(folder)) if (sameName.test(name) && !names.has(name)) rmSync(join(folder, name))
+    for (const name of names)
       refresh(join(folder, name), '#!/bin/sh\nold=' + old(name) + '\n[ -x "$old" ] || exit 0\nexec "$old" "$@"\n', true)
   } else if (existsSync(target) && !readFileSync(target, 'utf8').includes('pstack landing gate')) {
     copyFileSync(target, target + '.user')
@@ -158,7 +178,7 @@ function verdicts(repo, base, tree) {
 // Returns why `next` may not become main, or nothing when it may.
 export function refusal(repo, next) {
   const base = repo.last()
-  if (!base || base === next) return
+  if (base === next) return
   if (run(repo.cwd, ['merge-base', '--is-ancestor', base, next]).status)
     return 'it is not built on current ' + repo.main + '. Rebase the branch, then run ready and get a new verdict'
   const tree = git(repo.cwd, 'rev-parse', next + '^{tree}')
@@ -185,7 +205,7 @@ function gate(repo, state, next) {
     const back = ref && run(repo.cwd, ['rev-parse', '-q', '--verify', ref]).status && !run(repo.cwd, ['update-ref', ref, old]).status
     throw Error('pstack gate refused to delete or replace ' + repo.main + '.' + (back ? ' Kept ' + ref.slice(11) + '.' : ''))
   }
-  if (state === 'committed') return writeFileSync(join(repo.dir, 'main'), next)
+  if (state === 'committed') return repo.remember(next)
   const why = refusal(repo, next)
   if (why) throw Error('pstack gate refused ' + repo.main + ': ' + why + '.\n' +
     'If a merge or reset already changed your files, undo only that with: git read-tree -m -u ' + next + ' HEAD')
@@ -218,7 +238,7 @@ function trace(moves, graph, tips) {
   return { seen, mine }
 }
 
-function alive(pid) { try { return process.kill(pid, 0) } catch (error) { return error.code === 'EPERM' } }
+function alive(pid) { if (!(pid > 0)) return false; try { return process.kill(pid, 0) } catch (error) { return error.code === 'EPERM' } }
 function locked(repo, work) {
   const lock = join(repo.dir, 'lock')
   for (let tries = 0; ; tries++) {
@@ -227,60 +247,60 @@ function locked(repo, work) {
       let holder = 0
       try { holder = Number(readFileSync(lock, 'utf8')); if (!holder && Date.now() - statSync(lock).mtimeMs < 5000) holder = process.pid } catch { holder = process.pid }
       if (!alive(holder)) rmSync(lock, { force: true })
-      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+      else pause(50)
     }
   }
   try { return work() } finally { rmSync(lock, { force: true }) }
 }
 
 // Turns the moves the hook noted into history. Keeps rewrites and moves onto newer main, and drops ordinary commits.
-function settle(repo) {
-  locked(repo, () => {
-    const moves = join(repo.dir, 'moves')
-    for (let tries = 0; existsSync(moves); tries++) try { renameSync(moves, moves + '.' + process.pid + '.' + Date.now()); break } catch (error) {
-      if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || tries > 40) throw error
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+const settle = repo => locked(repo, () => sort(repo))
+function sort(repo) {
+  const moves = join(repo.dir, 'moves')
+  if (existsSync(moves)) place(moves, moves + '.' + process.pid + '.' + Date.now())
+  // Includes files a stopped command left behind.
+  const taken = readdirSync(repo.dir).filter(name => /^moves\.[\d.]+$/.test(name)).map(name => join(repo.dir, name))
+  if (!taken.length) return
+  const pairs = [...new Set(taken.flatMap(file => lines(readFileSync(file, 'utf8'))).map(l => l.trim()))].map(l => l.split(' '))
+    .filter(p => p.length === 2 && p.every(c => /^[0-9a-f]{40,}$/.test(c)))
+  const graph = unlanded(repo, pairs.flat()), kept = []
+  for (const [old, next] of pairs) {
+    const before = graph.get(old)?.join(' '), after = graph.get(next)?.join(' ')
+    if (before === undefined || after === undefined || after === old) continue
+    let onto = null
+    if (before !== after) {
+      const base = run(repo.cwd, ['merge-base', next, repo.ref]).stdout.trim()
+      if (base && !inside(repo, base, old)) onto = base
+      const past = new Set()
+      reach(graph, past, next)
+      if (!onto && past.has(old)) continue
     }
-    // Includes files a stopped command left behind.
-    const taken = readdirSync(repo.dir).filter(name => /^moves\.[\d.]+$/.test(name)).map(name => join(repo.dir, name))
-    if (!taken.length) return
-    const pairs = [...new Set(taken.flatMap(file => lines(readFileSync(file, 'utf8'))).map(l => l.trim()))].map(l => l.split(' '))
-      .filter(p => p.length === 2 && p.every(c => /^[0-9a-f]{40,}$/.test(c)))
-    const graph = unlanded(repo, pairs.flat()), kept = []
-    for (const [old, next] of pairs) {
-      const before = graph.get(old)?.join(' '), after = graph.get(next)?.join(' ')
-      if (before === undefined || after === undefined || after === old) continue
-      let onto = null
-      if (before !== after) {
-        const base = run(repo.cwd, ['merge-base', next, repo.ref]).stdout.trim()
-        if (base && !inside(repo, base, old)) onto = base
-        const past = new Set()
-        reach(graph, past, next)
-        if (!onto && past.has(old)) continue
-      }
-      kept.push({ old, next, onto })
-    }
-    if (kept.length) {
-      const named = run(repo.cwd, ['update-ref', '--stdin'], { input: [...new Set(kept.map(m => m.old))].map(c => `update refs/pstack/pre/${c} ${c}\n`).join('') })
-      if (named.status) throw Error(named.stderr.trim())
-      appendFileSync(join(repo.dir, 'history'), kept.map(m => JSON.stringify(m) + '\n').join(''))
-    }
-    for (const file of taken) rmSync(file, { force: true })
-  })
+    kept.push({ old, next, onto, at: new Date().toISOString() })
+  }
+  if (kept.length) {
+    const named = run(repo.cwd, ['update-ref', '--stdin'], { input: [...new Set(kept.map(m => m.old))].map(c => `update refs/pstack/pre/${c} ${c}\n`).join('') })
+    if (named.status) throw Error(named.stderr.trim())
+    appendFileSync(join(repo.dir, 'history'), kept.map(m => JSON.stringify(m) + '\n').join(''))
+  }
+  for (const file of taken) rmSync(file, { force: true })
 }
 
-// Drops history that no unlanded branch needs, so checks stay fast.
+// Drops history that no unlanded branch needs. Reads the branches before sorting their moves, and keeps a day's worth,
+// so a branch that is rewritten at this moment loses nothing.
 function prune(repo) {
   locked(repo, () => {
+    const tips = lines(git(repo.cwd, 'for-each-ref', '--format=%(objectname)', 'refs/heads'))
+    sort(repo)
     const files = ['history', 'decisions'].map(name => join(repo.dir, name))
     const [moves, notes] = files.map(records)
-    const tips = lines(git(repo.cwd, 'for-each-ref', '--format=%(objectname)', 'refs/heads'))
     const { seen, mine } = trace(moves, unlanded(repo, [...tips, ...moves.flatMap(m => [m.old, m.next]), ...notes.map(n => n.head)]), tips)
-    const keep = new Set([...mine].map(m => m.old))
-    for (const [file, rows] of [[files[0], [...mine]], [files[1], notes.filter(n => seen.has(n.head))]]) if (existsSync(file)) {
-      writeFileSync(file + '.new', rows.map(row => JSON.stringify(row) + '\n').join(''))
-      renameSync(file + '.new', file)
+    const fresh = row => Date.now() - Date.parse(row.at) < 24 * 3600_000
+    const rows = [moves.filter(m => mine.has(m) || fresh(m)), notes.filter(n => seen.has(n.head) || fresh(n))]
+    for (const [i, file] of files.entries()) if (existsSync(file)) {
+      writeFileSync(file + '.new', rows[i].map(row => JSON.stringify(row) + '\n').join(''))
+      place(file + '.new', file)
     }
+    const keep = new Set(rows[0].map(m => m.old))
     const gone = lines(git(repo.cwd, 'for-each-ref', '--format=%(refname)', 'refs/pstack/pre')).filter(ref => !keep.has(ref.split('/').pop()))
     if (gone.length) run(repo.cwd, ['update-ref', '--stdin'], { input: gone.map(ref => 'delete ' + ref + '\n').join('') })
   })
@@ -398,7 +418,7 @@ function gather(repo, head) {
   const main = git(repo.cwd, 'rev-parse', repo.ref)
   const moves = records(join(repo.dir, 'history')), notes = records(join(repo.dir, 'decisions'))
   const { seen, mine } = trace(moves, unlanded(repo, [head, ...moves.flatMap(m => [m.old, m.next]), ...notes.map(n => n.head)]), [head])
-  const pairs = [...mine].filter(m => m.onto)
+  const pairs = moves.filter(m => mine.has(m) && m.onto)
   const decisions = notes.filter(n => seen.has(n.head))
   if (!inside(repo, main, head)) pairs.push({ old: head, onto: main })
   const found = new Map()
@@ -513,7 +533,8 @@ function decide(repo, branch, text) {
   const head = git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
   if (!says(text)) throw Error('Write the decision')
   if (inside(repo, head, repo.ref)) throw Error(branch + ' has no work of its own yet. Put the answer in the brief')
-  appendFileSync(join(repo.dir, 'decisions'), JSON.stringify({ branch, head, main: git(repo.cwd, 'rev-parse', repo.ref), decision: text, at: new Date().toISOString() }) + '\n')
+  const row = JSON.stringify({ branch, head, main: git(repo.cwd, 'rev-parse', repo.ref), decision: text, at: new Date().toISOString() }) + '\n'
+  locked(repo, () => appendFileSync(join(repo.dir, 'decisions'), row))
   return { decided: branch }
 }
 
@@ -534,25 +555,30 @@ export function override(repo, commit, reason) {
     git(root, ...open, 'reset', '--quiet', '--keep', to)
   }
   else git(repo.cwd, ...open, 'update-ref', repo.ref, to, from)
-  writeFileSync(join(repo.dir, 'main'), to)
+  repo.remember(to)
   appendFileSync(join(repo.dir, 'overrides'), JSON.stringify({ from, to, reason, at: new Date().toISOString() }) + '\n')
   return { main: to, from, next: 'This commit had no review. Every branch must run check again.' }
 }
 
 function land(repo, branch) {
   const head = git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
-  const from = git(repo.cwd, 'rev-parse', repo.ref)
   const config = json(join(repo.dir, 'config.json'))
-  settle(repo)
-  const why = refusal(repo, head)
-  if (why) throw Error('Cannot land ' + branch + ': ' + why + '.')
-  const root = holder(repo)
-  if (root) {
-    verifyHooks(root, config, repo.dir)
-    git(root, 'merge', '--ff-only', '--no-overwrite-ignore', head)
-  }
-  else git(repo.cwd, 'push', '--quiet', '.', head + ':' + repo.ref)
-  if (git(repo.cwd, 'rev-parse', repo.ref) !== head) throw Error('Main did not move to ' + head)
+  // One landing at a time, so a second one never starts between main moving and the hook remembering it.
+  const from = locked(repo, () => {
+    sort(repo)
+    const now = git(repo.cwd, 'rev-parse', repo.ref)
+    if (repo.last() !== now && !refusal(repo, now)) repo.remember(now)
+    const why = refusal(repo, head)
+    if (why) throw Error('Cannot land ' + branch + ': ' + why + '.')
+    const root = holder(repo)
+    if (root) {
+      verifyHooks(root, config, repo.dir)
+      git(root, 'merge', '--ff-only', '--no-overwrite-ignore', head)
+    }
+    else git(repo.cwd, 'push', '--quiet', '.', head + ':' + repo.ref)
+    if (git(repo.cwd, 'rev-parse', repo.ref) !== head) throw Error('Main did not move to ' + head)
+    return now
+  })
   prune(repo)
   let backup = 'no origin'
   if (lines(git(repo.cwd, 'remote')).includes('origin')) {

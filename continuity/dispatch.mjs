@@ -20,7 +20,6 @@ const callers = [
   ].map((name) => `skills/${name}/SKILL.md`),
   ...[
     'autonomous-run',
-    'autopilot-full',
     'bug-fix',
     'eval',
     'feature',
@@ -50,6 +49,8 @@ function updateLinks(file, source) {
     .replaceAll("poteto-mode's Dispatch on T3", `[Dispatch on T3](${path}#dispatch-on-t3)`)
   assert.notEqual(result, source, 'Missing dispatch reference in ' + file)
   return result
+    .replace(/Commit and open a PR\..*/, 'Commit and follow [Landing](../poteto-mode/playbooks/landing.md).')
+    .replace(/^- "babysit this pr".*\n- "land the stack".*$/m, '- For local review status and landing a stack, follow [Landing](../poteto-mode/playbooks/landing.md).')
 }
 
 export function prepareDispatch(dir) {
@@ -72,7 +73,7 @@ export function prepareDispatch(dir) {
     .replace(kickoff, '')
     .replace(
       'Open each subagent brief, PR `## Why`, and final report',
-      'Open each PR `## Why` and final report',
+      'Open each final report',
     )
   write(shared, common.trimEnd() + '\n')
 
@@ -89,7 +90,7 @@ export function prepareDispatch(dir) {
     /^- If you start an agent,.*$/m,
     '- Skip `dispatch.md` unless your kickoff names agents you may start. Read it before starting any of them.',
   )
-  write(worker, leaf + '\n' + template('worker.md') + '\n')
+  write(worker, leaf.replace(/^- Open every PR[\s\S]*$/m, '') + '\n' + template('worker.md') + '\n')
   const agent = read(persona)
     .replace(/ Spawn a fresh `poteto-agent`.*? section names\./, '')
     .replace(

@@ -162,22 +162,12 @@ const edits = {
     ],
   ],
   [book('autopilot-full')]: [
-    [
-      /Soon after starting, push and start a decision trail .*?if the parent dies\./,
-      'Return decisions and evidence to the main chat for `' +
-        audit +
-        'decisions.tsv`. Report each child ID, state and expected runtime for the host checkpoint. Request controlled publication at startup and after each finished unit.',
-    ],
-    [/Force-push only your own branch/, 'Request a controlled force-push only for your own branch'],
+    [/for the main chat\./, 'for the main chat to record in `' + audit + 'decisions.tsv`.'],
     [
       /by having its owner record it, because drift is a gap in the record, not a stall\./,
       'by asking the owner to return the missing evidence. The main chat appends the trail row. A gap in the record alone does not mean the owner stalled.',
     ],
-    [/neither pushed nor written a trail row/, 'neither pushed nor returned evidence for the trail'],
-    [
-      /Fetch trunk before merging\. If it changed, rebase/,
-      'Have the owner refresh trunk through controlled Git before merging. If it changed, have the owner rebase',
-    ],
+    [/neither pushed nor written a trail row/, 'neither committed nor returned evidence for the trail'],
   ],
   [book('shipping')]: [
     [

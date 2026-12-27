@@ -158,7 +158,15 @@ for (const provider of providers) {
       assert.equal(r.role, expected)
       const folder = expected === 'implementation' ? 'worktrees' : '.audit/' + expected
       assert.equal(r.cwd, join(repo, folder, 'fixture-' + role))
-      if (expected === 'implementation') assert.match(message, /No origin.*HEAD/)
+      if (expected === 'implementation') assert.equal(git('-C', r.cwd, 'rev-parse', 'HEAD').toString(), git('rev-parse', 'main').toString())
+      const landing = join(repo, '.git/pstack/landing.mjs')
+      for (const caller of [main, worker]) {
+        assert.match(await caller.check('echo bad > "' + landing + '"'), /landing commands/)
+        assert.match(await caller.call('Edit', { file_path: join(repo, '.git/hooks/pre-commit') }), /landing commands/)
+        assert.match(await caller.check('git -c core.hooksPath=NUL status'), /landing commands/)
+        assert.equal(await caller.check('node "' + landing + '" show topic'), null)
+        assert.equal(await caller.check('node "$(git rev-parse --path-format=absolute --git-common-dir)/pstack/landing.mjs" show topic'), null)
+      }
       assert.equal(r.models, 'feature: pinned/model')
       assert.equal(store(state, thread).canWrite(r), true)
       assert.equal((await worker.run('status')).revoked, false)
@@ -168,6 +176,7 @@ for (const provider of providers) {
       assert.equal(await worker.check('git status'), null)
       assert.equal(await worker.check('npm test'), null)
       assert.equal(await worker.call('Edit', { file_path: join(r.cwd, 'file') }), null)
+      assert.equal(await worker.call('Edit', { file_path: join(r.cwd, '.audit/message') }), null)
       assert.equal(await worker.call('exec_command', { cmd: 'touch file', workdir: r.cwd }), null)
       assert.equal(await worker.check('Set-Location "' + r.cwd + '"; Set-Content x hello'), null)
       assert.equal(await worker.check('cd "' + r.cwd + '" && touch file'), null)
@@ -230,9 +239,8 @@ for (const provider of providers) {
 test('desktop workers register once from the T3 project, even after a crash or competing fetch', async t => {
   const { t3, home, repo, tree, parent, agent, state } = fixture(t)
   const remote = init(tree)
-  const git = init(repo)
-  git('remote', 'add', 'origin', tree)
-  git('fetch', 'origin')
+  execFileSync('git', ['clone', '-q', tree, repo])
+  const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
   remote('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'new')
   const head = remote('rev-parse', 'HEAD').toString().trim()
   await parent()
@@ -254,8 +262,16 @@ test('desktop workers register once from the T3 project, even after a crash or c
   assert.equal((await register(ids[0])).active.cwd, first.active.cwd)
   assert.equal(readFileSync(mark, 'utf8'), 'uncommitted')
   assert.equal(git('status', '--porcelain').length, 0)
+  const gate = join(repo, '.git/pstack')
+  writeFileSync(join(gate, 'landing.mjs'), 'old')
+  writeFileSync(join(repo, '.git/hooks/reference-transaction'), '# pstack landing gate')
+  writeFileSync(join(gate, 'ready/keep'), 'saved')
   git('remote', 'set-url', 'origin', join(home, 'missing'))
-  await assert.rejects(register(t3.desktop('p', 'fail', 'implementation')), /ls-remote|fetch/)
+  const offline = await register(t3.desktop('p', 'offline', 'implementation'))
+  assert.equal(readFileSync(join(gate, 'ready/keep'), 'utf8'), 'saved')
+  assert.deepEqual(readFileSync(join(gate, 'landing.mjs')), readFileSync(join(here, 'landing.mjs')))
+  assert.match(readFileSync(join(repo, '.git/hooks/reference-transaction'), 'utf8'), /prepared/)
+  assert.equal(git('-C', offline.active.cwd, 'rev-parse', 'HEAD').toString().trim(), head)
 })
 
 test('an agent-created parent needs an active main record to dispatch desktop workers', async t => {
@@ -332,7 +348,7 @@ test('bare projects use remote main and give non-implementers plain folders', as
   assert.doesNotMatch(message, /No origin/)
   assert.equal(git('-C', active.cwd, 'branch', '--show-current'), 't3/fixture-implementation')
   assert.equal(git('-C', active.cwd, 'rev-parse', 'HEAD'), remote('rev-parse', 'HEAD').toString().trim())
-  assert.equal(git('branch', '--list', 'main'), '')
+  assert.equal(git('rev-parse', 'main'), remote('rev-parse', 'HEAD').toString().trim())
   for (const role of ['design', 'research', 'verifier', 'tester', 'auditor']) {
     const { active } = await register(role)
     assert.equal(active.cwd, join(repo, '.audit', role, 'fixture-' + role))

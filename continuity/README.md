@@ -16,7 +16,7 @@ Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. O
 
 ## Main chat writes
 
-During Poteto the main chat uses the session task tool for todos. Its only project writes go under `.audit/poteto/<active-main-record-id>/`. Keep `plan.md`, `decisions.tsv`, `resume.md`, `evidence/` and `scratch/` there. Ignore `/.audit/poteto/` before use and keep it out of the index. The host stores continuity records separately. Workers handle production edits, reviewer copies, builds that write elsewhere and deliverables outside the audit directory. Use controlled Git operations and follow Shipping for verification.
+During Poteto the main chat uses the session task tool for todos. Its only project writes go under `.audit/poteto/<active-main-record-id>/`. Keep `plan.md`, `decisions.tsv`, `resume.md`, `evidence/` and `scratch/` there. Ignore `/.audit/poteto/` before use and keep it out of the index. The host stores continuity records separately. Workers handle production edits, reviewer copies, builds that write elsewhere and deliverables outside the audit directory. Use controlled Git operations and follow [Landing](landing.md) for verification.
 
 Provider hooks refuse common orchestrator writes in Git worktrees. They cannot contain arbitrary scripts. The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.
 
@@ -65,7 +65,7 @@ Omit `isolation` on local `delegate_task` calls. Registration creates the same h
 
 Use the [project layout and setup commands](main.md#project-layout). Registration uses the T3 project root. It names homes after thread IDs and returns the absolute path in `active.cwd`.
 
-- Implementers get `worktrees/<name>` on `t3/<name>` from the freshly fetched default branch of origin. A failed fetch stops registration. Projects without origin use their own HEAD.
+- Implementers get `worktrees/<name>` on `t3/<name>` from local main. Origin is a backup after initial registration.
 - Other roles get `.audit/<role>/<name>`. Review maps to auditor and test to tester. Use native reads and commands. Make edits in your home. For verification, add a detached worktree there with `git -C PROJECT worktree add --detach HOME REVISION`.
 
 The hook matches the parent request to the assignment, provider and run. It rejects stale or conflicting assignments. A Poteto parent can list workers with `status`. Registration leaves ordinary parents outside Poteto mode.
@@ -98,7 +98,7 @@ node "<absolute plugin root>/hooks/continuity.mjs" read "src/file.mjs"
 For these optional MXC checks, add a detached worktree at the root of your home first. Use the same executable and plugin path as registration.
 
 ```text
-node "<absolute plugin root>/hooks/continuity.mjs" verify git diff origin/main HEAD
+node "<absolute plugin root>/hooks/continuity.mjs" verify git diff main HEAD
 node "<absolute plugin root>/hooks/continuity.mjs" verify git show HEAD
 node "<absolute plugin root>/hooks/continuity.mjs" verify node --test
 ```
@@ -160,12 +160,17 @@ Desktop workers can read anywhere and edit only within their homes. T3 supplies 
 
 A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the parent thread, run `status` to retrieve pending handoffs. Save the remaining work in the parent checkpoint, confirm the previous writer stopped, then run `ack PARENT_RECORD_ID CHILD_THREAD CHILD_RECORD_ID`. Pass the saved progress to the replacement. `status` also lists unfinished workers. If one died without a handoff, the same `ack` closes its record once T3 shows that it stopped.
 
-### Git and PR checks
+### Local landing
 
-- The clean check skips ignored files. It checks the linked checkout, tracked changes, untracked files, local merge ancestry and reflog. The hook also checks for active tasks before `git worktree remove "ABSOLUTE_TARGET"`. Refresh the intended base first. Check T3 for pinned chats separately.
-- For a force push, use `git push --force-with-lease=refs/heads/BRANCH:LAST_OWNED_SHA origin HEAD:refs/heads/BRANCH`. The expected SHA must come from the last confirmed push or takeover.
-- Before merging, get an independent verdict for the exact repository, PR, head, base and destination branch. The verifier names both commits. Any change requires a fresh verdict. Follow Shipping and keep required checks enabled on the forge.
-- The GitHub watcher uses Bun and authenticated GitHub CLI. Pass `--expected-base TRUNK` with `--queued-stack`. A queue can complete only when each PR reports a merge commit and timestamp on that branch. A missing CLI, unsupported forge or unavailable check is a reason to stop.
+On first registration, Git's default branch on origin names the local landing branch. Without origin, registration selects `main` or `master`. If neither exists, it uses the only local branch. With several, it stops until `git config pstack.main BRANCH` names one. Registration creates a missing branch from origin or fast-forwards a strictly behind branch once. A checked-out branch must have a clean worktree. Registration reports dirty, ahead or diverged local branches and keeps their commits. Empty projects can still host non-writing workers.
+
+The gate and records live under `<shared git dir>/pstack/`. Registration refreshes the shipped tool and hooks without changing review records or consulting origin again. Existing hooks continue to run. For custom hooks, `config.json` remembers the previous path and the managed hooks forward arguments and stdin from each worktree. If another tool resets `core.hooksPath`, the next registration or landing command restores it. If main moved meanwhile, landing stops until the user accepts that move with `override`. With a custom hooks folder, moving the project turns off both the gate and the project's hooks until then, because Git only accepts an absolute path there.
+
+Git starts a shell for every ref change once a `reference-transaction` hook exists. On Windows that adds a fraction of a second to a commit or checkout, and about a minute to a fetch that brings in a thousand new branches. Provider guards reject direct writes to those folders and commands overriding the hooks path.
+
+Follow [Landing](landing.md). The worker commits with a `Contract:` line, runs `check`, reconciles with local main and files `ready` with test commands and answers. An independent reviewer runs `show` and files `verdict` in a detached checkout. The gate requires a pass for the exact tree against current local main. The main chat records decisions with `decide` and runs `land` one branch at a time. Report failed origin backups. Local main remains authoritative.
+
+Both the audit and clean check use local main once registered. The clean check skips ignored files and checks the linked checkout, tracked changes, untracked files, merge ancestry and reflog. Check T3 for pinned chats separately before removing a worktree. The existing PR tools remain available for explicit PR work.
 
 ## Check or restore the installation
 

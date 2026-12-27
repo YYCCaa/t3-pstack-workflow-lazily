@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, chmodSync, existsSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { open, override } from './landing.mjs'
@@ -414,4 +414,27 @@ test('clearing a custom hooks folder brings back the default hooks', t => {
   assert.notEqual(l.tryGit('commit', '-q', '--allow-empty', '-m', 'x').status, 0)
   l.git('commit', '-q', '--no-verify', '--allow-empty', '-m', 'x')
   assert.match(l.tryGit('update-ref', 'refs/heads/main', 'idle').stderr, /gate refused/)
+})
+
+for (const [name, value, custom] of [['an empty', '', 'custom'], ['a first empty', ''], ['a /dev/null', '/dev/null']])
+  test('the gate survives ' + name + ' hooks path, and project hooks stay off', t => {
+    const l = lab(t, custom)
+    for (const hook of ['custom/pre-commit', '.git/hooks/pre-commit']) {
+      mkdirSync(dirname(join(l.dir, hook)), { recursive: true })
+      writeFileSync(join(l.dir, hook), '#!/bin/sh\nexit 1\n'); chmodSync(join(l.dir, hook), 0o755)
+    }
+    l.git('config', '--local', 'core.hooksPath', value)
+    l.ok(['check'])
+    l.git('commit', '-q', '--allow-empty', '-m', 'x')
+    assert.match(l.tryGit('update-ref', 'refs/heads/main', 'idle').stderr, /gate refused/)
+  })
+
+test('show and decide restore the gate too', t => {
+  for (const args of [['show', 'idle'], ['decide', 'idle', 'Keep the default']]) {
+    const l = lab(t, 'custom')
+    l.git('config', '--unset', 'core.hooksPath')
+    l.git('commit', '-q', '--allow-empty', '-m', 'x')
+    l.tool(args)
+    assert.match(l.tryGit('update-ref', 'refs/heads/main', 'idle').stderr, /gate refused/, args[0])
+  }
 })

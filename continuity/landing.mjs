@@ -83,7 +83,11 @@ function refresh(file, body, executable = false) {
   if (executable && !(statSync(file).mode & 0o111)) chmodSync(file, 0o755)
 }
 
-const configured = (cwd, env) => run(cwd, ['config', '--path', '--get', 'core.hooksPath'], { env }).stdout.trimEnd().replace(/(?<=.)[\\/]+$/, '')
+// Empty when unset. Set to nothing means no project hooks at all, which Git itself writes as /dev/null.
+const configured = (cwd, env) => {
+  const found = run(cwd, ['config', '--path', '--get', 'core.hooksPath'], { env })
+  return found.status ? '' : found.stdout.trimEnd().replace(/(?<=.)[\\/]+$/, '') || '/dev/null'
+}
 function verifyHooks(cwd, config, dir, env) {
   const expected = config.previousHooksPath ? join(dir, 'hooks') : ''
   const target = join(expected || join(dir, '..', 'hooks'), 'reference-transaction')
@@ -104,10 +108,10 @@ export function drift(cwd) {
   }
 }
 
-function attend(repo) {
+function attend(repo, strict) {
   const config = json(join(repo.dir, 'config.json'))
   try { verifyHooks(repo.cwd, config, repo.dir) } catch { install(repo.cwd, repo.main) }
-  const moved = drift(repo.cwd)
+  const moved = strict && drift(repo.cwd)
   if (moved) throw Error(moved)
 }
 
@@ -149,7 +153,7 @@ export function install(cwd, main, env = process.env) {
   const old = name => previous ? (config.hooksFromMain ? '"${0%/*}/../../.."/' : '') + quote(previous + '/' + name) : '"${0%/*}/' + name + '.user"'
   if (previous) {
     const from = resolve(config.hooksFromMain ? dirname(common) : cwd, previous)
-    const extra = existsSync(from) ? readdirSync(from).filter(name => sameName.test(name) && statSync(join(from, name)).isFile()) : []
+    const extra = existsSync(from) && statSync(from).isDirectory() ? readdirSync(from).filter(name => sameName.test(name) && statSync(join(from, name)).isFile()) : []
     const names = new Set([...clientHooks, ...extra])
     for (const name of readdirSync(folder)) if (sameName.test(name) && !names.has(name)) rmSync(join(folder, name))
     for (const name of names)
@@ -598,7 +602,8 @@ export function landing(args, cwd = process.cwd()) {
   if (verb === 'install') return { installed: install(cwd, rest[0]) }
   const repo = open(cwd)
   if (verb === 'gate') return gate(repo, ...rest)
-  if (['check', 'ready', 'verdict', 'land'].includes(verb)) attend(repo)
+  const strict = ['check', 'ready', 'verdict', 'land'].includes(verb)
+  if (strict || ['show', 'decide'].includes(verb)) attend(repo, strict)
   if (verb === 'check') return check(repo)
   if (verb === 'ready' && rest[0]) return ready(repo, resolve(cwd, rest[0]))
   if (verb === 'show' && rest[0]) return show(repo, rest[0])

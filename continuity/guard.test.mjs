@@ -72,6 +72,9 @@ test('worker edits stay in the assigned checkout and stop on parent interruption
   for (const tool_name of ['send_message', 'deploy']) check({ tool_name, cwd })
   assert.throws(() => check(shell('gh repo delete team/demo', cwd)), /Ask the user/)
   assert.throws(() => check({ tool_name: 'mcp__github__delete_branch', cwd }), /Ask the user/)
+  for (const verb of ['land topic', 'layout', '"land" topic', "'layout'"])
+    assert.throws(() => check(shell('node ".git/pstack/landing.mjs" ' + verb, cwd)), /Only the main chat/)
+  check(shell('node ".git/pstack/landing.mjs" check', cwd))
   check(shell('git status', dir))
   check(shell('touch x', dir))
   assert.throws(() => check({ ...edit, tool_input: { file_path: join(dir, 'x') } }), /outside.*checkout/)
@@ -135,6 +138,7 @@ test('landing commands remain available while the gate and forwarded hooks are p
     const written = 'node "$(git rev-parse --path-format=absolute --git-common-dir)/pstack/landing.mjs" '
     for (const verb of ['check', 'ready .audit/ready', 'show topic', 'verdict .audit/verdict', 'land topic', 'decide topic "Keep the original default"'])
       run(written + verb)
+    run(written + 'layout')
     assert.throws(() => run(written + 'override topic "not mine to do"'), /landing commands/)
     for (const cmd of ['git config --local core.hooksPath other', 'git -c core.hooksPath=off commit',
       'GIT_CONFIG_COUNT=1 git commit', '$env:GIT_CONFIG_KEY_0="core.hooksPath"',

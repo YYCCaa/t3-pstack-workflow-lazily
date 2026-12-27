@@ -27,6 +27,8 @@ if [ -z "$base" ]; then`)
       '\t# Only ancestry proves this exact head merged.',
     )
     .replace(' || [ "$pr" != "-" ]', '')
+    // Local main has its own folder. It is never a candidate.
+    .replace('[ "$wt" = "$main_wt" ] && continue', '$&\n\t[ "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null)" = "$base" ] && continue')
   assert.doesNotMatch(updated, /\[ "\$pr" != "-" \]|real signal/)
   assert.match(updated, /elif \[ "\$merged" = YES \]; then bucket=safe/)
   writeFileSync(file, updated)

@@ -82,7 +82,9 @@ export function prepareDispatch(dir) {
     .slice(subagents, reply)
     .replace('**Dispatch on T3.** ', () => '### Dispatch on T3\n\n' + brief + '\n\n')
     .replace('the worker.md pointer still comes first', 'registration comes first, then the worker.md pointer')
+    .replace(/Send a follow-up to an existing child .*?a process it still runs\./, 'Send a message to a child only while it is still running. Once its turn ends, its registration ends too, and every tool call it makes fails. Its checkout and branch stay for the replacement.')
     .replaceAll("this file's absolute path", 'the absolute path to `skills/poteto-mode/SKILL.md`')
+  assert.match(rules, /only while it is still running/)
   write(dispatch, template('main.md') + '\n\n' + rules + original.slice(models))
 
   const leaf = read(worker).replace(

@@ -36,7 +36,7 @@ function checkMainWorkflow(dir) {
   assert.match(parent, /Save your own progress directly with `checkpoint`.*Never delegate this save/)
   assert.ok(parent.includes(root + 'checkpoint.json'))
   assert.ok(mode('worker').includes('.audit/poteto/<worker-record-id>/checkpoint.json'))
-  assert.match(parent, /should not be a Git checkout/)
+  assert.match(parent, /not a Git checkout/)
   assert.match(parent, /registration.*info\/exclude/i)
   assert.doesNotMatch(parent, /Keep the directory ignored/)
   assert.doesNotMatch(skill('arena'), /T3 makes an isolated worktree/)

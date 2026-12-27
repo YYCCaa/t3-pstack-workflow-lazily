@@ -132,6 +132,7 @@ export function preparePlaybooks(dir) {
     ],
   ])
   edit('playbooks/worktree-cleanup.md', [
+    [/Per Autonomy, clean and merged and not-in-use proceeds\./, 'Clean and merged and not-in-use proceeds only when the user asked for this cleanup. A finished task or landing never asks for it.'],
     [/Without .*?from origin first\./, 'With the landing gate installed, the audit always checks against local main.'],
     [/From the main checkout/, 'From the project root'],
     [/and from the T3 threads bound .*?and cross-check every candidate\./,

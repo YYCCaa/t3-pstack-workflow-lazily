@@ -68,6 +68,8 @@ test('empty repositories and bare projects register', t => {
   git(root, 'clone', '-q', '--bare', origin, join(bare, '.git'))
   const path = join(bare, 'worktrees/one')
   createHome(bare, { path, branch: 'topic' })
+  assert.equal(git(join(bare, 'main'), 'branch', '--show-current'), 'main')
+  assert.match(git(bare, 'worktree', 'list', '--porcelain'), /locked Local main lives here/)
   mkdirSync(join(path, '.audit')); writeFileSync(join(path, '.audit/message'), 'text')
   assert.equal(git(path, 'status', '--porcelain'), '')
 })

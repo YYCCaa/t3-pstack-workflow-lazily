@@ -1,4 +1,4 @@
-import { drift, install } from './landing.mjs'
+import { drift, install, mainFolder, open } from './landing.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -102,8 +102,7 @@ function localBase(project, common, git, env) {
   }
   if (main) {
     install(project, main, env)
-    const moved = drift(project)
-    if (moved) note = (note ?? '') + ' ' + moved + '.'
+    for (const found of [drift(project), mainFolder(open(project))]) if (found) note = (note ?? '') + ' ' + found + '.'
   }
   return { base: main ? 'refs/heads/' + main : 'HEAD', note }
 }

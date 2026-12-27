@@ -192,8 +192,11 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   }
   const project = assigned?.project ?? assigned?.task?.cwd ?? task.cwd
   const cwd = resolve(input.cwd ?? assigned?.task?.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
-  if (/\bGIT_CONFIG_\w+|core\.hooksPath\b|landing\.mjs["']?\s+(?:gate|install|override)\b/i.test(cmd) &&
+  // Quotes around a word change nothing for the shell.
+  const plain = cmd.replace(/["'`]/g, '')
+  if (/\bGIT_CONFIG_\w+|core\.hooksPath\b|landing\.mjs\s+(?:gate|install|override)\b/i.test(plain) &&
       !/^git config (?:--get |get )?core\.hooksPath$/i.test(cmd.trim())) throw Error(gateMessage)
+  if (task.kind === 'worker' && /landing\.mjs\s+(?:layout|land)\b/i.test(plain)) throw Error('Only the main chat lands branches or changes the project layout. Report to it instead')
   const targets = writes(tool, args, cmd, cwd, task.kind === 'worker').map(realTarget)
   if (targets.length) {
     const folders = protectedFolders(project, task.cwd)

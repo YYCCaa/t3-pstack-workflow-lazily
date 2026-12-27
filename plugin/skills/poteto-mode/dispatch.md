@@ -4,7 +4,18 @@ The main chat owns task continuity. A worker whose brief names agents it may sta
 
 ## Project layout
 
-A T3 project folder should not be a Git checkout. Keep only the bare `.git` repository, `worktrees/` created directly from local main and `.audit/` for orchestration. Existing checkout projects still work.
+A T3 project folder is a place to run workers from, not a Git checkout. It holds only these:
+
+| Folder | Holds |
+|---|---|
+| `.git` | The bare repository |
+| `main/` | Local main. Registration creates it and landing updates it. Git locks it against removal. Nobody edits it by hand |
+| `worktrees/` | One checkout for each implementer, started from local main |
+| `.audit/` | Orchestration notes and the homes of reviewers and other roles |
+
+Read current code and the project's own `AGENTS.md` or `CLAUDE.md` in `main/`. Before the first worker registers, read them with `git show`. Builds, tests and other commands that write files run in a worker's own checkout, never in `main/`.
+
+An older project folder may still be a checkout itself. Then tools that scan every folder, such as a linter, also read the worker checkouts inside it. After the first worker has registered, offer the user once to rearrange it with the `layout` command of [Landing](playbooks/landing.md). Run that yourself only after a yes and while no worker is running. It moves every file of the project folder into `main/`, deletes none, and can be run again after a crash.
 
 In an empty project folder, replace REMOTE with the repository URL.
 
@@ -15,11 +26,11 @@ git fetch origin
 git remote set-head origin --auto
 ```
 
-Registration initializes local main once from the default branch of origin when available. New worktrees start from local main. For desktop work follow [Landing](playbooks/landing.md). The main chat uses `show`, `decide` and `land` from the project root. Origin receives a backup after landing.
+Registration initializes local main once from the default branch of origin when available. New worktrees start from local main. For desktop work follow [Landing](playbooks/landing.md). The main chat uses `show`, `decide`, `land` and `layout` from the project root. Origin receives a backup after landing.
 
 ## Main write boundary
 
-While Poteto is active, the main chat plans, delegates, reads and reviews. This rule overrides every routed skill, playbook, example and fallback. Write only for orchestration under `.audit/poteto/<active-main-record-id>/` relative to the project root. Use the active main record's ID, never a thread ID, worker ID or slug. In checkout projects, worker registration adds `/.audit/` and `/worktrees/` to Git’s `info/exclude`. Never follow links out, commit it or let a worker write it. If unavailable, report the gap in chat. Never redirect to another directory.
+While Poteto is active, the main chat plans, delegates, reads and reviews. This rule overrides every routed skill, playbook, example and fallback. Write only for orchestration under `.audit/poteto/<active-main-record-id>/` relative to the project root. Use the active main record's ID, never a thread ID, worker ID or slug. Worker registration adds `/.audit/` and `/worktrees/` to Git’s `info/exclude`. Never follow links out, commit it or let a worker write it. If unavailable, report the gap in chat. Never redirect to another directory.
 
 - Use `plan.md` for phases and the progress tracker. Keep todos in the session task tool when available. Otherwise use `plan.md`.
 - Append decisions and evidence returned by workers to the append-only trail in `decisions.tsv`. Only the main chat writes the trail.
@@ -69,7 +80,7 @@ Only use these hooks while manually active. Do not bypass denials. Keep inspecti
 
 You own every subagent's work. Review the diff and write your own summary. A second opinion is the same prompt on another vendor's model.
 
-**Fresh subagents by default.** Give a fix round, a follow-up, a retry, or the next queue item to a fresh subagent with the original brief, every later directive, and the prior agent's report and branch. Send a follow-up to an existing child (`t3_thread_send` to its `childThreadId`) only when the work needs state that lives in it and is costly to move: its checkout, its uncommitted changes, or a process it still runs. **Stop the abandoned agent first, and confirm it stopped,** when its writes could overlap its replacement's, in the same worktree or the same files. Autopilot-full must also wait for termination before replacement. A child whose turn completed can still have live work, and it can keep editing after a fresh agent takes its role. `task_cancel` it, which also stops the tasks it delegated, and read `task_status` until the task is terminal with no `hasPendingChildRuns`. A claim about the working tree that `git status` contradicts means it is still running.
+**Fresh subagents by default.** Give a fix round, a follow-up, a retry, or the next queue item to a fresh subagent with the original brief, every later directive, and the prior agent's report and branch. Send a message to a child only while it is still running. Once its turn ends, its registration ends too, and every tool call it makes fails. Its checkout and branch stay for the replacement. **Stop the abandoned agent first, and confirm it stopped,** when its writes could overlap its replacement's, in the same worktree or the same files. Autopilot-full must also wait for termination before replacement. A child whose turn completed can still have live work, and it can keep editing after a fresh agent takes its role. `task_cancel` it, which also stops the tasks it delegated, and read `task_status` until the task is terminal with no `hasPendingChildRuns`. A claim about the working tree that `git status` contradicts means it is still running.
 
 ### Dispatch on T3
 

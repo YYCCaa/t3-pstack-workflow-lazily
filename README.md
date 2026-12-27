@@ -8,7 +8,8 @@ and uses your existing GPT, Claude, and Gemini sign-ins in T3 Code.
 
 This repository tracks the t3-pstack 3.1.2 files. The separate
 [`continuity/`](continuity/) installer builds its overlay from the manual
-installation. It does not deploy this snapshot.
+installation. It does not deploy this snapshot. After changing the overlay, run
+`node continuity/snapshot.mjs` to rebuild `plugin/` and `profiles/`.
 
 - `plugin/` contains the full Codex cache entry, including hidden files and binaries.
 - Claude and Antigravity apply `profiles/shared/`, then their own directory under

@@ -9,7 +9,7 @@
 # Usage: worktree-audit.sh [-b|--base <ref>] [--fetch] [repo-path]
 #   repo-path defaults to the current repo.
 #   -b sets the ref the MERGED column checks against (e.g. origin/integration).
-#   Without it the base is origin/HEAD, then origin/main, then origin/master.
+#   With a landing gate, local main always wins. Otherwise, without it the base is origin/HEAD, then origin/main, then origin/master.
 #   origin/HEAD is the remote's default branch, not necessarily the branch PRs
 #   merge into; pass -b when they differ.
 #   --fetch refreshes an origin/* base from origin before the merge check.
@@ -38,6 +38,11 @@ git rev-parse --git-dir >/dev/null 2>&1 || { echo "error: not a git repo: $repo"
 # Main worktree is the first entry; everything else is a candidate.
 main_wt=$(git worktree list --porcelain | awk '/^worktree /{print substr($0, 10); exit}')
 
+gate=$(git rev-parse --path-format=absolute --git-common-dir)/pstack
+if [ -f "$gate/config.json" ]; then
+	base=refs/heads/$(cat "$gate/branch") || exit 1
+	fetch=""
+fi
 if [ -z "$base" ]; then
 	origin_head=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)
 	for cand in "${origin_head#refs/remotes/}" origin/main origin/master; do

@@ -28,7 +28,6 @@ const callers = [
     'refactoring',
     'runtime-forensics',
     'session-pickup',
-    'shipping',
     'trace-forensics',
     'worktree-cleanup',
   ].map((name) => mode + 'playbooks/' + name + '.md'),

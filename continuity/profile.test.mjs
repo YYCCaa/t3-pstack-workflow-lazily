@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import test from 'node:test'
-import { files, manifests, prepare } from './prepare.mjs'
+import { files, manifests, prepare, publishFiles } from './prepare.mjs'
+import { removed } from './playbooks.mjs'
+import { snapshot, tracked } from './snapshot.mjs'
 import { verifyProfile } from './verify-profile.mjs'
 
 const config = join(homedir(), '.config/t3-pstack/continuity-install.json')
@@ -20,7 +22,7 @@ function checkMainWorkflow(dir) {
   assert.deepEqual(readFileSync(join(dir, 'hooks/landing.mjs')), readFileSync(new URL('landing.mjs', import.meta.url)))
   assert.match(skill('poteto-mode'), /Eval, Landing,/)
   for (const name of ['feature', 'visual-parity', 'authoring-a-skill', 'bug-fix', 'refactoring', 'perf-issue', 'hillclimb',
-    'opening-a-pr', 'babysit', 'shipping', 'autopilot-full', 'autopilot-stack']) assert.match(book(name), /Landing/, name)
+    'autopilot-full', 'autopilot-stack']) assert.match(book(name), /Landing/, name)
   for (const doc of [parent, mode('worker'), skill('automate-me'), skill('poteto-help')]) assert.match(doc, /Landing/)
   for (const path of ['plan.md', 'decisions.tsv', 'resume.md', 'evidence/', 'scratch/'])
     assert.ok(parent.includes('`' + path + '`'), path)
@@ -68,16 +70,9 @@ function checkMainWorkflow(dir) {
   assert.match(book('autopilot-full'), /owner to return the missing evidence.*main chat appends the trail row/)
   assert.match(book('autopilot-full'), /neither committed nor returned evidence for the trail/)
   assert.doesNotMatch(book('autopilot-full'), /owner record it|written a trail row/)
-  for (const name of ['fix-ci', 'fix-merge-conflicts', 'deslop'])
+  for (const name of ['fix-merge-conflicts', 'deslop'])
     assert.match(skill(name), /Under Poteto, the main chat delegates .*Standalone use is unchanged/)
   assert.match(book('authoring-a-skill'), /Delegate skill authoring/)
-  assert.match(book('babysit'), /delegate real fixes/)
-  assert.match(book('babysit'), /Never rebase, retarget, or force-push/)
-  assert.match(
-    book('shipping'),
-    /destination is trunk.*--match-head-commit.*--force-with-lease/,
-  )
-  assert.match(book('shipping'), /Any change invalidates it.*both commits/)
   assert.match(book('worktree-cleanup'), /clean REPO ABSOLUTE_TARGET.*git worktree remove/)
 }
 
@@ -91,6 +86,21 @@ for (const [host, manifest] of Object.entries(manifests)) {
       cpSync(join(originals, host), dir, { recursive: true })
       prepare(host, dir)
       checkMainWorkflow(dir)
+      for (const entry of readdirSync(join(originals, host), { recursive: true, withFileTypes: true })) {
+        const name = relative(join(originals, host), join(entry.parentPath, entry.name)).replaceAll('\\', '/')
+        if (entry.isFile()) assert.equal(existsSync(join(dir, name)), !removed.includes(name), name)
+      }
+      for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+        const path = join(entry.parentPath, entry.name)
+        if (entry.isDirectory()) assert.ok(readdirSync(path).length, 'Empty folder ' + path)
+        else if (entry.name.endsWith('.md')) {
+          const text = readFileSync(path, 'utf8')
+          if (!path.includes('licenses'))
+            assert.doesNotMatch(text, /fix-ci|get-pr-comments|make-pr-easy|watch-pr|bugbot-triage|opening-a-pr|babysit|shipping\.md/i, path)
+          for (const [, link] of text.matchAll(/\]\((?!https?:|#)([^)#\s]+\.md)/g))
+            assert.ok(existsSync(join(entry.parentPath, link)), path + ' links to missing ' + link)
+        }
+      }
       for (const entry of readdirSync(dir, { recursive: true })) {
         const name = entry.replaceAll('\\', '/')
         if (!name.endsWith('.md')) continue
@@ -102,3 +112,27 @@ for (const [host, manifest] of Object.entries(manifests)) {
     },
   )
 }
+
+test('installing and restoring only changes the published files', { skip: !originals }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'poteto-publish-'))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+  const [staged, live] = ['staged', 'live'].map((name) => join(root, name))
+  for (const dir of [staged, live]) cpSync(join(originals, 'codex'), dir, { recursive: true })
+  prepare('codex', staged)
+  const list = (dir) => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => {
+    const path = join(entry.parentPath, entry.name)
+    return [relative(dir, path), entry.isFile() ? readFileSync(path, 'base64') : 'folder']
+  }).sort())
+  const names = [...files, manifests.codex]
+  for (const from of [staged, staged, join(originals, 'codex')]) {
+    publishFiles(from, live, names, rmSync)
+    assert.deepEqual(list(live), list(from))
+  }
+})
+
+test('the tracked plugin and profiles are the current build', { skip: !originals }, () => {
+  const wanted = snapshot(originals), found = tracked()
+  const text = (body) => body?.toString('latin1').replaceAll('\r\n', '\n')
+  const stale = [...new Set([...wanted.keys(), ...found.keys()])].filter((name) => text(wanted.get(name)) !== text(found.get(name)))
+  assert.deepEqual(stale, [], 'Run node continuity/snapshot.mjs')
+})

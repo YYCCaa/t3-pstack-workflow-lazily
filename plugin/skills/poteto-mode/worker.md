@@ -6,10 +6,6 @@ You are working for the operator. The operator is the person this whole run work
 - With no bar stated, the change must be no worse than its base and pass its own tests.
 - Hold or block only for a failing run at this head or a bug a user would hit. Report a problem the base already has in one line.
 - Never call a tool that shows a person a question. Make any choice you can undo, then say what you chose and why. Stop only for a deploy, deleted data, a force-push to a shared branch, or a message to someone outside the run.
-- Open every PR ready for review, never as a draft.
-- PR title: `type(scope): subject`.
-- PR body: 40 lines at most, with these `##` headings in this order, empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.
-- Put evidence logs, run histories and long tables in a file or a PR comment, and link to them from the body.
 
 ## Delegated task continuity
 
@@ -31,4 +27,4 @@ At milestones, run `save ID "done" "next" "checks and file paths"` with the same
 
 The hook asks for a handoff once when usage reaches 75% of the autocompaction window. Only a reading below 75% enables another notice. Missing usage and compaction do not trigger a handoff. Never estimate context usage from tool calls.
 
-When the parent or the hook requests a handoff, finish the current safe unit, stop all writers, and run `handoff ID "done" "remaining work and constraints" "checks, changed files, uncommitted changes and blockers"`. This freezes your record until the parent acknowledges it. Return its HANDOFF JSON to the parent as your final message. Never spawn a replacement yourself. If the CLI is unavailable, give these fields and your branch, commit and checkout directly. Name both commits in your Shipping verdict. On ordinary completion or cancellation run `finish ID`.
+When the parent or the hook requests a handoff, finish the current safe unit, stop all writers, and run `handoff ID "done" "remaining work and constraints" "checks, changed files, uncommitted changes and blockers"`. This freezes your record until the parent acknowledges it. Return its HANDOFF JSON to the parent as your final message. Never spawn a replacement yourself. If the CLI is unavailable, give these fields and your branch, commit and checkout directly. For desktop changes follow [Landing](playbooks/landing.md). Implementers commit with a `Contract:` line and file `ready`. Independent reviewers check a detached checkout and file `verdict`. Report the branch and commit to the parent. On ordinary completion or cancellation run `finish ID`.

@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +24,7 @@ export const modules = [
   'writes.mjs',
   'shell-commands.mjs',
   'homes.mjs',
+  'landing.mjs',
   'git-checks.mjs',
 ]
 const hooks = dirname(fileURLToPath(import.meta.url))
@@ -126,6 +127,25 @@ export function checkDelegation(delegation) {
     throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
 }
 
+const gateMessage = 'Use the landing commands. Do not edit landing records, hooks or core.hooksPath.'
+
+function protectedFolders(project, home) {
+  const pointer = join(project, '.git')
+  let common = pointer
+  if (statSync(pointer, { throwIfNoEntry: false })?.isFile()) {
+    const admin = resolve(project, readFileSync(pointer, 'utf8').trim().replace(/^gitdir: /, ''))
+    const file = join(admin, 'commondir')
+    common = existsSync(file) ? resolve(admin, readFileSync(file, 'utf8').trim()) : admin
+  }
+  const folders = [join(common, 'hooks'), join(common, 'pstack')]
+  const config = join(common, 'pstack/config.json')
+  if (existsSync(config)) {
+    const { previousHooksPath } = JSON.parse(readFileSync(config, 'utf8'))
+    if (previousHooksPath) for (const root of [project, home]) folders.push(resolve(root, previousHooksPath))
+  }
+  return folders.map(realTarget)
+}
+
 export function guard(s, input, { assigned = null, nested: isNested = false } = {}) {
   const task = s.read()
   if (task?.sandbox) throw Error('Sandbox admission pending')
@@ -170,6 +190,15 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (replyTool.test(tool)) return
     throw Error('Worker revoked or awaiting acknowledgement')
   }
+  const project = assigned?.project ?? assigned?.task?.cwd ?? task.cwd
+  const cwd = resolve(input.cwd ?? assigned?.task?.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
+  if (/\bGIT_CONFIG_\w+|core\.hooksPath\b|landing\.mjs["']?\s+(?:gate|install|override)\b/i.test(cmd) &&
+      !/^git config (?:--get |get )?core\.hooksPath$/i.test(cmd.trim())) throw Error(gateMessage)
+  const targets = writes(tool, args, cmd, cwd, task.kind === 'worker').map(realTarget)
+  if (targets.length) {
+    const folders = protectedFolders(project, task.cwd)
+    if (targets.some(path => folders.some(folder => within(folder, path)))) throw Error(gateMessage)
+  }
   if (!assigned?.desktop && (task.readOnly || (task.kind === 'worker' && verificationRole(task.role))) &&
       !readTool.test(tool) && !replyTool.test(tool))
     throw Error('This worker is read-only. Use native reads and reporting.')
@@ -180,11 +209,8 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
     checkDelegation(delegation)
   }
-  const cwd = resolve(input.cwd ?? assigned?.task?.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
-  for (const file of writes(tool, args, cmd, cwd, task.kind === 'worker')) {
-    const path = realTarget(file)
+  for (const path of targets) {
     if (task.kind === 'worker') {
-      const project = assigned.project ?? assigned.task.cwd
       if (!within(task.cwd, path) && (!shell || within(project, path) || production(path))) {
         const folder = assigned.desktop ? 'home and working folder' : 'assigned checkout'
         throw Error('Worker target is outside your ' + folder + '. Write in ' + task.cwd)

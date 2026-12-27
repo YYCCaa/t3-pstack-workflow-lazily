@@ -15,7 +15,7 @@ Branch has unresolved merge conflicts and needs a reliable path to a buildable s
 
 1. Detect all conflicting files from git status and conflict markers.
 2. Resolve each conflict with minimal, correctness-first edits.
-3. Prefer preserving both sides when safe. Otherwise, choose the variant that compiles and keeps public behavior stable.
+3. Keep what both sides were trying to do. If both cannot be true for a user, do not pick a side: abort and report the clash, per step 4 of [Landing](../poteto-mode/playbooks/landing.md).
 4. Regenerate lockfiles with package manager tools instead of hand-editing.
 5. Run compile, lint, and relevant tests.
 6. Stage resolved files and summarize key decisions.

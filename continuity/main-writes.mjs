@@ -85,7 +85,6 @@ const edits = {
     ],
   ],
   [skill('deslop')]: [worker('all Deslop edits')],
-  [skill('fix-ci')]: [worker('CI fixes and builds that write files')],
   [skill('fix-merge-conflicts')]: [worker('conflict resolution, regeneration and validation')],
   [skill('control-ui')]: [
     [
@@ -142,19 +141,6 @@ const edits = {
       '1. Delegate skill authoring and file changes to a worker. Have it use the harness',
     ],
   ],
-  [book('babysit')]: [
-    [
-      /fix real findings/,
-      'delegate real fixes, including tiny review edits and CI repairs, to a worker',
-    ],
-    [/Push that wave/, 'Request controlled publication of that wave'],
-  ],
-  [book('opening-a-pr')]: [
-    [
-      /Work from a git worktree/,
-      'Delegate all edits, rebases and controlled commits to the owning worker. Work from a git worktree',
-    ],
-  ],
   [book('session-pickup')]: [
     [
       /Locate the prior trail\./,
@@ -168,12 +154,6 @@ const edits = {
       'by asking the owner to return the missing evidence. The main chat appends the trail row. A gap in the record alone does not mean the owner stalled.',
     ],
     [/neither pushed nor written a trail row/, 'neither committed nor returned evidence for the trail'],
-  ],
-  [book('shipping')]: [
-    [
-      /Retarget the next PR to trunk, rebase, push only with/,
-      'Request authorized retargeting to trunk, delegate the rebase and request controlled publication only with',
-    ],
   ],
   [book('worktree-cleanup')]: [
     [

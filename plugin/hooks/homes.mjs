@@ -1,3 +1,4 @@
+import { drift, install } from './landing.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -53,6 +54,60 @@ function resumeInitialization(path, common, branch, git, options) {
   git('worktree', 'unlock', path)
 }
 
+function bootstrap(git, main) {
+  const backup = 'refs/remotes/origin/' + main
+  const ref = 'refs/heads/' + main
+  git('fetch', '--no-write-fetch-head', '--no-tags', 'origin', '+' + ref + ':' + backup)
+  const local = git('branch', '--list', '--format=%(objectname)', main)
+  if (!local) {
+    git('branch', '--no-track', main, backup)
+    return
+  }
+  const incoming = git('rev-parse', backup)
+  if (local === incoming) return
+  const [ahead, behind] = git('rev-list', '--left-right', '--count', local + '...' + incoming).split(/\s+/).map(Number)
+  if (ahead) return ' Kept local ' + main + (behind ? ' (diverged from origin).' : ' (ahead of origin).')
+  const holder = git('worktree', 'list', '--porcelain').split('\n\n').find(w => w.split('\n').includes('branch ' + ref))
+  if (!holder) {
+    git('update-ref', ref, incoming, local)
+    return
+  }
+  const root = holder.split('\n')[0].slice('worktree '.length)
+  if (git('-C', root, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'))
+    return ' Kept local ' + main + ' because its worktree is dirty.'
+  try { git('-C', root, 'merge', '--ff-only', '--no-overwrite-ignore', incoming) } catch (error) {
+    return ' Kept local ' + main + ' because Git could not update it: ' + String(error.stderr || error.message).trim().slice(0, 300)
+  }
+}
+
+function localBase(project, common, git, env) {
+  const file = join(common, 'pstack', 'config.json')
+  let main, note
+  if (existsSync(file)) main = JSON.parse(readFileSync(file, 'utf8')).main
+  else {
+    if (git('remote').split('\n').includes('origin')) {
+      const remote = git('ls-remote', '--symref', 'origin', 'HEAD')
+      main = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(remote)?.[1]
+      if (!main && remote) throw Error('Cannot determine the default branch of origin')
+      if (main) note = bootstrap(git, main)
+    }
+    if (!main) {
+      const heads = git('for-each-ref', '--format=%(refname:strip=2)', 'refs/heads').split('\n').filter(Boolean)
+      const chosen = git('config', '--default', '', '--get', 'pstack.main')
+      if (chosen && !heads.includes(chosen)) throw Error('pstack.main names ' + chosen + ', which is not a local branch')
+      main = chosen || ['main', 'master'].find(name => heads.includes(name))
+      if (!main && heads.length === 1) main = heads[0]
+      if (!main && heads.length) throw Error('Cannot tell which branch is the main one. Ask the user, then run: git config pstack.main BRANCH')
+    }
+  }
+  if (main) {
+    install(project, main, env)
+    const moved = drift(project)
+    if (moved) note = (note ?? '') + ' ' + moved + '.'
+  }
+  return { base: main ? 'refs/heads/' + main : 'HEAD', note }
+}
+
 export function createHome(project, { path, branch }) {
   const options = {
     cwd: project, windowsHide: true, stdio: 'pipe', encoding: 'utf8', timeout: gitTimeout,
@@ -64,16 +119,15 @@ export function createHome(project, { path, branch }) {
     mkdirSync(path, { recursive: true })
     return
   }
-  const [checkout, commonPath] = git('rev-parse', '--is-inside-work-tree', '--path-format=absolute',
-    '--git-common-dir').split(/\r?\n/)
+  const commonPath = git('rev-parse', '--path-format=absolute', '--git-common-dir')
   const common = realpathSync.native(commonPath)
   return locked(join(common, 'pstack-homes.lock'), () => {
-    if (checkout === 'true') exclude(common)
+    exclude(common)
+    const { base, note } = localBase(project, common, git, options.env)
     if (!branch) {
       mkdirSync(path, { recursive: true })
-      return
+      return note
     }
-    const origin = git('remote').split(/\r?\n/).includes('origin')
     if (existsSync(join(path, '.git'))) {
       resumeInitialization(path, common, branch, git, options)
       const [root, repo] = git('-C', path, 'rev-parse', '--path-format=absolute', '--show-toplevel',
@@ -83,15 +137,12 @@ export function createHome(project, { path, branch }) {
     } else if (git('branch', '--list', '--format=%(refname)', branch)) {
       git('worktree', 'add', path, branch)
     } else {
-      let base = 'HEAD'
-      if (origin) {
-        const ref = /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(git('ls-remote', '--symref', 'origin', 'HEAD'))?.[1]
-        if (!ref) throw Error('Cannot determine the default branch of origin')
-        base = 'refs/remotes/origin/' + ref
-        git('fetch', '--no-write-fetch-head', '--no-tags', 'origin', '+refs/heads/' + ref + ':' + base)
+      // Checked last, because localBase may have just fetched the first branch.
+      try { git('rev-parse', '--quiet', '--verify', base) } catch {
+        throw Error('This repository has no commits yet. Make the first commit, then register again')
       }
       git('worktree', 'add', '--no-track', '-b', branch, path, base)
     }
-    return origin ? undefined : ' No origin remote. This worktree uses the project HEAD.'
+    return note
   }, 3 * gitTimeout)
 }

@@ -16,9 +16,9 @@ Records live in `<shared git dir>/pstack/`. Only the `landing` commands write th
 
 ## Worker
 
-To continue someone else's branch, first run `git reset --keep OLD_BRANCH` in your fresh home. Your branch then holds their work and inherits its conflict history and decisions. If a reviewer failed it, `landing show OLD_BRANCH` prints the findings.
+To continue someone else's branch, first run `git reset --keep OLD_BRANCH` in your fresh home. Your branch then holds their work and inherits its conflict history and decisions. If a reviewer failed it, `landing show OLD_BRANCH` prints the findings. Check each one against the code. Fix the real ones. If one is wrong, add a test that proves it, so the next reviewer sees it. Report a finding about security, user data or money to the main chat when you are not sure.
 
-1. **Finish the change.** Write the commit message to `.audit/message` in your checkout with your file tool, then run `git commit -F .audit/message`. Git ignores `.audit/`. Shells damage backticks typed on the command line. Put a `Contract:` line in the message. Say what existing callers must now do differently, with symbol names in backticks: a changed return value, default, option, error, file format or call order. Include rules that new code must follow, such as "state changed by `parse` must be added to `saveState`". Write `Contract: none` only when no caller could notice.
+1. **Finish the change.** Run `/deslop` over your diff. Keep unrelated work out, and put mechanical edits in their own commit. Write the commit message to `.audit/message` in your checkout with your file tool, then run `git commit -F .audit/message`. Git ignores `.audit/`. Shells damage backticks typed on the command line. Say why, what changed, what is risky and how you checked it. Then add a `Contract:` line. Say there what existing callers must now do differently, with symbol names in backticks: a changed return value, default, option, error, file format or call order. Include rules that new code must follow, such as "state changed by `parse` must be added to `saveState`". Write `Contract: none` only when no caller could notice.
 2. **Run `landing check`.** It lists what main and your branch did to each other. Its `decisions` are settled answers from the main chat. Follow them, even over the brief.
 
    | Item | Meaning |
@@ -34,7 +34,7 @@ To continue someone else's branch, first run `git reset --keep OLD_BRANCH` in yo
 
    Stop only for a clash: what main wants and what your branch wants cannot both be true for a user, such as "extra arguments are an error" and "extra arguments only warn". It is not a clash when main added something your brief did not foresee and your design can hold it. Fit it in and say so in the answers. For a clash, run `git rebase --abort` and report both commits and the question to the main chat. Do not pick a side.
 5. **Look for what Git cannot see.** Go through your own diff, `git diff main...HEAD`, against each `meaning:` item. Ask whether your new code and new state follow the rule, not only whether it compiles. Then check for changed defaults, duplicated helpers, and docs, types and tests that describe the old behaviour. Add a test for each place where the two changes meet.
-6. **Run `landing ready .audit/ready`.** The file holds an answer for every item and the commands that check the whole project, such as tests, lint and types. The command runs them itself.
+6. **Run `landing ready .audit/ready`.** The file holds an answer for every item and the commands that check the whole project, such as tests, lint and types. The command runs them itself. When one fails, fix the first real error and run it again. Never skip or loosen a check to get past it.
 
    ```json
    {"answers": {"gone:wrap": "Moved 2 calls to boxWrap"}, "tests": ["npm test", "npm run lint"]}

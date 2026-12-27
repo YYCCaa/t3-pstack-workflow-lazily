@@ -7,7 +7,6 @@ import {
   writeFileSync,
   existsSync,
   readdirSync,
-  copyFileSync,
   renameSync,
   realpathSync,
   rmSync,
@@ -18,7 +17,7 @@ import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 
 import { verifyProfile } from './verify-profile.mjs'
-import { files, manifests, prepare } from './prepare.mjs'
+import { files, manifests, prepare, publishFiles } from './prepare.mjs'
 
 const home = homedir()
 const version = '3.1.2'
@@ -120,17 +119,8 @@ if (mode === 'check') {
   function publish(from) {
     for (const host of hosts) {
       const dest = targets[host]
-      for (const name of [...files, manifests[host]]) {
-        const input = join(from, host, name),
-          output = join(dest, name)
-        if (!existsSync(input)) {
-          if (existsSync(output)) renameSync(output, join(stage, host + '-' + randomUUID() + '.old'))
-          continue
-        }
-        const tmp = output + '.' + randomUUID()
-        copyFileSync(input, tmp)
-        renameSync(tmp, output)
-      }
+      publishFiles(join(from, host), dest, [...files, manifests[host]], (path) =>
+        renameSync(path, join(stage, host + '-' + randomUUID() + '.old')))
       assert.equal(treeDigest(dest), treeDigest(join(from, host)))
     }
   }

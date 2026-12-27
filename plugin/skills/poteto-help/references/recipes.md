@@ -29,8 +29,8 @@ Swap in the real paths, skills, and done checks. Informal wording works.
 - `/poteto-mode we need <feature>. /architect it first, and answer open questions with prototypes. let me review before proceeding.`
 - `/poteto-mode write a tutorial for how i would use <new package> first. then /teach me why it beats the current one.`
 - `ask /arena for a second opinion on this thread and our approach.`
-- `/poteto-mode turn this design into a plan. small verifiable PRs, each with its own verification steps.`
-- `/poteto-mode plan the migration of <library> to <target>. small verifiable PRs. the result must match the original exactly, bugs included.`
+- `/poteto-mode turn this design into a plan. small verifiable branches, each with its own verification steps.`
+- `/poteto-mode plan the migration of <library> to <target>. small verifiable branches. the result must match the original exactly, bugs included.`
 
 ## Review and ship
 
@@ -38,8 +38,7 @@ Swap in the real paths, skills, and done checks. Informal wording works.
 - `/no-prose <dir or repo>` audits agent-facing markdown, encodes enforceable rules in code and lints, and prunes the rest by blinded ablation.
 - `/create-formal-verification-skill prove <property> holds in <module>, even when <steps> interleave or retry.` After merges or refactors in that code: `/maintain-formal-verification-skill`.
 - `/swarm check every package under <dir> against its check script. one worker per package. one report.`
-- `/poteto-mode open the pr. small ordered commits, evidence in the description.`
-- `/poteto-mode babysit this pr. get it green.` For status only: `/poteto-mode check on pr <number>. anything outstanding?`
+- `/poteto-mode land this branch. small ordered commits, evidence in the commit message.` For status only: `/poteto-mode check on <branch>. anything outstanding?`
 - `/poteto-mode land the stack.`
 
 ## Away and back

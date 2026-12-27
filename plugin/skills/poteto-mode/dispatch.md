@@ -4,7 +4,7 @@ The main chat owns task continuity. A worker whose brief names agents it may sta
 
 ## Project layout
 
-A T3 project folder should not be a Git checkout. Keep only the bare `.git` repository, `worktrees/` created directly from remote main and `.audit/` for orchestration. Existing checkout projects still work.
+A T3 project folder should not be a Git checkout. Keep only the bare `.git` repository, `worktrees/` created directly from local main and `.audit/` for orchestration. Existing checkout projects still work.
 
 In an empty project folder, replace REMOTE with the repository URL.
 
@@ -15,7 +15,7 @@ git fetch origin
 git remote set-head origin --auto
 ```
 
-Registration creates implementation worktrees from the freshly fetched default branch. Without origin it uses the project HEAD and reports that choice.
+Registration initializes local main once from the default branch of origin when available. New worktrees start from local main. For desktop work follow [Landing](playbooks/landing.md). The main chat uses `show`, `decide` and `land` from the project root. Origin receives a backup after landing.
 
 ## Main write boundary
 
@@ -27,7 +27,7 @@ While Poteto is active, the main chat plans, delegates, reads and reviews. This 
 - Save captures, traces and verification results in `evidence/`.
 - Keep disposable probes and drafts in `scratch/`.
 
-Delegate every production edit, even a one-line review fix, and every deliverable outside this directory to a separate worker. This includes docs, skills, generated files, reviewer worktree copies, integration, cleanup and builds or tests that write elsewhere, including caches and temporary files. This covers indirect writes through scripts, shell, tools and child processes. Use read-only inspection such as `git --no-optional-locks status`. Never mutate Git directly. Have the assigned worker use controlled Git operations for its own changes. For parent-only publication, merges or worktree administration, request the authorized host operation with all protected checks below. If unavailable, report the blocked operation. Never substitute a shell write or relax a safety check.
+Delegate every production edit, even a one-line review fix, and every deliverable outside this directory to a separate worker. This includes docs, skills, generated files, reviewer worktree copies, integration, cleanup and builds or tests that write elsewhere, including caches and temporary files. This covers indirect writes through scripts, shell, tools and child processes. Use read-only inspection such as `git --no-optional-locks status`. Never mutate Git directly. Have the assigned worker use controlled Git operations for its own changes. For enrolled sessions or worktree administration, request the authorized host operation with all protected checks below. If unavailable, report the blocked operation. Never substitute a shell write or relax a safety check.
 
 ## Enrolled sandbox sessions
 
@@ -51,7 +51,7 @@ Outside enrolled sessions, use `node "<plugin root>/hooks/continuity.mjs"` for t
 
 ## Protected operations
 
-Only use these hooks while manually active. Do not bypass denials. Keep inspection writes inside the worker home. Follow Shipping for independent verification. Never carry a verdict across a head or base change. The hook refuses to delete a remote repository, release or branch. It also refuses `gh repo` edits, renames, archiving, unarchiving and deploy key changes, plus `gh api` writes to the repository itself, rulesets, branch protection, transfers, collaborators, deploy keys and Actions permissions. Ask the user to do these themselves.
+Only use these hooks while manually active. Do not bypass denials. Keep inspection writes inside the worker home. Follow Landing for independent verification. Never carry a verdict across a head or base change. The hook refuses to delete a remote repository, release or branch. It also refuses `gh repo` edits, renames, archiving, unarchiving and deploy key changes, plus `gh api` writes to the repository itself, rulesets, branch protection, transfers, collaborators, deploy keys and Actions permissions. Ask the user to do these themselves.
 
 ## Subagents
 

@@ -1,8 +1,8 @@
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { gitFiles, prepareGit } from './git-overlay.mjs'
-import { watcherFiles, prepareWatcher } from './watcher.mjs'
-import { playbooks, preparePlaybooks } from './playbooks.mjs'
+import { dropEmptyFolders, playbooks, preparePlaybooks, removed } from './playbooks.mjs'
 import { dispatchFiles, prepareDispatch } from './dispatch.mjs'
 import { modules } from './guard.mjs'
 import { mainWriteFiles, prepareMainWrites } from './main-writes.mjs'
@@ -18,12 +18,27 @@ export const files = new Set([
   ...modules.map((name) => 'hooks/' + name),
   ...playbooks,
   ...gitFiles,
-  ...watcherFiles,
 ])
+
+// Makes `dest` hold the named files exactly as `from` does, in either direction.
+export function publishFiles(from, dest, names, discard) {
+  for (const name of names) {
+    const input = join(from, name), output = join(dest, name)
+    if (!existsSync(input)) {
+      if (existsSync(output)) discard(output)
+      continue
+    }
+    mkdirSync(dirname(output), { recursive: true })
+    const tmp = output + '.' + randomUUID()
+    copyFileSync(input, tmp)
+    renameSync(tmp, output)
+  }
+  // The Codex check reads a skill from every folder under skills, so an empty one breaks it.
+  dropEmptyFolders(dest, removed)
+}
 
 export function prepare(host, dir) {
   prepareGit(dir)
-  prepareWatcher(dir)
   preparePlaybooks(dir)
   prepareDispatch(dir)
   prepareMainWrites(dir)

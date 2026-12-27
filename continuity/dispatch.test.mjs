@@ -21,7 +21,7 @@ for (const source of originals()) {
   test(`separate worker and parent instructions in ${source}`, (t) => {
     const root = mkdtempSync(join(tmpdir(), 'poteto-dispatch-'))
     t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
-    for (const folder of ['skills', 'agents'])
+    for (const folder of ['skills', 'agents', 'README.md'])
       cpSync(join(source, folder), join(root, folder), { recursive: true })
     preparePlaybooks(root)
     const file = (path) => read(join(root, path))

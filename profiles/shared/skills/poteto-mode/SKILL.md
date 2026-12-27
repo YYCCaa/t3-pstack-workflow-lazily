@@ -25,15 +25,15 @@ The Principles section below grounds every trigger. In your reply, name each pri
 
 The remaining triggers live only here:
 
-- First message → restate the user's goal and the smallest change that meets it, then proceed. Open each PR `## Why` and final report with the goal.
+- First message → restate the user's goal and the smallest change that meets it, then proceed. Open each final report with the goal.
 - A fork you could settle by running something → prototype it per `playbooks/prototype.md` instead of asking.
 - Code → name the data shape first. Across a function boundary → **architect**. Fan-out → **swarm**. Bakeoff → **arena**. Contested design → **interrogate**.
 - Prose, your reply included → **unslop**. Docs, PR descriptions, commit messages → **technical-writing**.
 - Before commit → `/deslop`. Before review → **no-comments**.
 - Shipping UI / IDE / CLI → the matching control skill. That is the project's verify skill when it has one (`/create-verification-skill` makes one). Otherwise use `/control-ui` for web and Electron UIs, T3's `device_*` tools for simulators, and the project's own commands for CLIs and TUIs. The evidence is the artifact, such as a `preview_snapshot` saved with `save: true`, a recording, or the real output.
 - A number you measured → **benchmark-checklist**.
-- PR status → the **Babysit** playbook. Landing a green stack → the **Shipping** playbook.
-- Deploying to a managed platform (Cloudflare, Vercel, Fly, Netlify, and the like) → load that platform's skill, project-local or installed, before running its CLI, the same way Shipping step 1 resolves the forge before the first PR operation.
+- Finishing a change, checking review status or landing a stack calls for [Landing](playbooks/landing.md). Open a pull request only when the user asks for one, with T3's pull request tools.
+- Deploying to a managed platform (Cloudflare, Vercel, Fly, Netlify, and the like) → load that platform's skill, project-local or installed, before running its CLI.
 - Bot review comments → judge each on its merits.
 - Long or unattended work → **show-me-your-work**.
 
@@ -98,4 +98,4 @@ Write short declarative sentences with no long dash and no colon as a connector.
 
 Match the task to a playbook and open its steps at `playbooks/<title>.md` from this file (`skills/poteto-mode/playbooks/<title>.md`), with the title in kebab case. Copy its steps into the session's task tool first, such as `update_plan` on Codex. Without one, the main chat uses `.audit/poteto/<active-main-record-id>/plan.md`. Workers keep their own checklist in session. Large, cross-cutting, or unattended work, or a task no playbook fits, routes to the **figure-it-out** skill.
 
-Investigation, Bug fix, Perf issue, Hillclimb, Runtime forensics, Trace forensics, Feature, Refactoring, Prototype, Visual parity, Authoring a skill, Eval, Babysit, Shipping, Autonomous run, Autopilot-full, Autopilot-stack, Session pickup, Pause safely, Multi-phase plan, Worktree cleanup, Opening a PR.
+Investigation, Bug fix, Perf issue, Hillclimb, Runtime forensics, Trace forensics, Feature, Refactoring, Prototype, Visual parity, Authoring a skill, Eval, Landing, Autonomous run, Autopilot-full, Autopilot-stack, Session pickup, Pause safely, Multi-phase plan, Worktree cleanup.

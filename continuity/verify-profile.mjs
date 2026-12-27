@@ -126,29 +126,7 @@ export async function verifyProfile(host, dir, manifest) {
     })
     assert.equal(session.read().done, 'probed')
     assert.deepEqual(run('git status'), {})
-    const scripts = join(dir, 'skills/poteto-mode/scripts/watch-pr')
-    const { readSnapshot, createQueueState, applyQueueSnapshot, evaluateQueue } = await import(
-      pathToFileURL(join(scripts, 'policy.ts'))
-    )
-    const { fakeReader } = await import(pathToFileURL(join(scripts, 'fakes.test-helper.ts')))
-    const context = { owner: 'fixture', repo: 'test', number: 1 }
-    const read = (reader) =>
-      readSnapshot({ reader, context, allowDraft: false, pendingHistory: 'include' })
-    await assert.rejects(read(fakeReader({ commitRollups: [{ oid: 'other', state: 'SUCCESS' }] })))
-    const merged = await read(
-      fakeReader({
-        facts: {
-          state: 'MERGED',
-          baseRefName: 'parent',
-          mergedAt: '2026-01-01T00:00:00Z',
-          mergeCommitOid: 'a'.repeat(40),
-        },
-      }),
-    )
-    const opts = { expectedBase: 'main', sweepInterval: 300 }
-    const { state } = applyQueueSnapshot(createQueueState([context], 0), merged, 0, opts)
-    assert.equal(evaluateQueue(state, 0, opts).kind, 'blocker')
-    console.log(host, 'passed isolated registration, checkpoint, guard and watcher probes')
+    console.log(host, 'passed isolated registration, checkpoint and guard probes')
   } finally {
     rmSync(home, { recursive: true, force: true, maxRetries: 3 })
   }

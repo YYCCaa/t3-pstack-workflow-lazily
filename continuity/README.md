@@ -170,7 +170,7 @@ Git starts a shell for every ref change once a `reference-transaction` hook exis
 
 Follow [Landing](landing.md). The worker commits with a `Contract:` line, runs `check`, reconciles with local main and files `ready` with test commands and answers. An independent reviewer runs `show` and files `verdict` in a detached checkout. The gate requires a pass for the exact tree against current local main. The main chat records decisions with `decide` and runs `land` one branch at a time. Report failed origin backups. Local main remains authoritative.
 
-Both the audit and clean check use local main once registered. The clean check skips ignored files and checks the linked checkout, tracked changes, untracked files, merge ancestry and reflog. Check T3 for pinned chats separately before removing a worktree. The existing PR tools remain available for explicit PR work.
+Both the audit and clean check use local main once registered. The clean check skips ignored files and checks the linked checkout, tracked changes, untracked files, merge ancestry and reflog. Check T3 for pinned chats separately before removing a worktree. The overlay removes the pull request playbooks, skills and watcher. When the user asks for a pull request, use T3's own pull request tools.
 
 ## Check or restore the installation
 

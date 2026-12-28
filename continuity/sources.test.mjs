@@ -187,6 +187,30 @@ function team(t) {
   return l
 }
 
+for (const setting of ['remote.pushDefault', 'branch.main.pushRemote']) test('fork pulls from team and backs up to origin with ' + setting, t => {
+  const l = team(t)
+  l.git('init', '--bare', '-q', '.git/fork')
+  l.git('remote', 'add', 'origin', join(l.dir, '.git/fork'))
+  l.git('branch', '--set-upstream-to=team/main', 'main')
+  l.git('config', setting, 'origin')
+  if (setting === 'remote.pushDefault') {
+    l.git('config', 'push.default', 'current')
+    l.git('push', '-q', 'origin', 'refs/heads/main:refs/heads/main')
+    assert.equal(l.git('rev-parse', '--symbolic-full-name', 'main@{push}'), 'refs/remotes/origin/main')
+  } else {
+    l.git('config', 'remote.pushDefault', 'team')
+    l.git('config', 'push.default', 'simple')
+    assert.notEqual(l.tryGit('rev-parse', '--verify', 'refs/remotes/origin/main').status, 0)
+  }
+  const incoming = l.commit('published', 'one', 'external')
+  l.git('push', '-q', 'team', 'HEAD:refs/heads/main')
+  assert.equal(pick(l, 'main').tip, incoming)
+  const head = l.commit('new', 'content', 'work\n\nContract: none')
+  assert.equal(l.landNow('idle').backup, 'pushed')
+  assert.equal(l.git('--git-dir=.git/team', 'rev-parse', 'refs/heads/main'), incoming)
+  assert.equal(l.git('--git-dir=.git/fork', 'rev-parse', 'refs/heads/main'), head)
+})
+
 test('a remote-tracking worker belongs to the only source', t => {
   const l = team(t)
   l.git('branch', '--set-upstream-to=team/main', 'idle')

@@ -23,6 +23,7 @@ import {
 import { store } from './store.mjs'
 import { assignment } from './t3.mjs'
 import { t3Fixture } from './t3-fixture.mjs'
+import { aim, open, release } from './landing.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const cli = join(here, 'continuity.mjs')
@@ -165,6 +166,50 @@ test('Antigravity source waits for the user after the assistant offers the branc
   await assert.rejects(main.run('source', 'main'), /No confirmed choice/)
 })
 
+test('release requires a fresh question before picking again', async t => {
+  const { repo, parent } = fixture(t)
+  init(repo)
+  const { main } = await parent()
+  await main.confirm()
+  release(aim(open(repo), 'main'))
+  assert.equal((await main.run('source')).source, undefined)
+  await assert.rejects(main.run('source', 'main'), /No confirmed choice/)
+  assert.equal((await main.confirm()).source, 'main')
+})
+
+test('Antigravity accepts the whole assistant turn before a reply', async t => {
+  const { repo, parent, t3 } = fixture(t)
+  init(repo)
+  const { main } = await parent('antigravity')
+  t3.question('p', 'antigravity', null, ['topic'])
+  t3.assistant('p', 'Start from main?')
+  t3.turn('p', 'user', 'yes')
+  assert.equal((await main.run('source', 'topic', '--from', 'main')).source, 'topic')
+})
+
+test('Antigravity ignores replies before mode activation', async t => {
+  const { repo, agent, t3 } = fixture(t)
+  init(repo)
+  t3.open('p')
+  t3.project('p', repo)
+  t3.question('p', 'antigravity', 'yes')
+  const main = agent('antigravity', 'p', repo)
+  await main.run('begin', 'start')
+  await assert.rejects(main.run('source', 'main'), /No confirmed choice/)
+})
+
+test('Antigravity mode commands do not confirm a branch', async t => {
+  const { repo, parent, t3 } = fixture(t)
+  init(repo)
+  const { main } = await parent('antigravity')
+  for (const command of ['/poteto-mode work', '$t3-pstack:poteto-mode off p']) {
+    t3.question('p', 'antigravity', command)
+    await assert.rejects(main.run('source', 'main'), /No confirmed choice/)
+  }
+  t3.turn('p', 'user', 'yes')
+  await assert.rejects(main.run('source', 'main'), /No confirmed choice/)
+})
+
 test('Codex functions.exec refuses release and override in ordinary and active chats', async t => {
   const { repo, agent, t3 } = fixture(t)
   init(repo)
@@ -180,6 +225,18 @@ test('Codex functions.exec refuses release and override in ordinary and active c
 })
 
 for (const provider of providers) {
+  test(provider + ' blocks native delegation before a pick and inside a worker', async t => {
+    const { repo, parent, t3, agent } = fixture(t)
+    init(repo)
+    const { main } = await parent(provider)
+    const tools = { claude: ['Agent', 'Task'], codex: ['spawn_agent'], antigravity: ['invoke_subagent', 'run_workflow', 'swarm'] }
+    for (const tool of tools[provider]) assert.match(await main.call(tool), /question tool.*source BRANCH/, tool)
+    await main.confirm()
+    const worker = agent(provider, t3.desktop('p', 'native', 'implementation', 'build', provider), repo)
+    await worker.run('worker')
+    for (const tool of tools[provider]) assert.match(await worker.call(tool), /delegation/, tool)
+  })
+
   test(provider + ' keeps the main guard and status across turns until the user exits', async t => {
     const { parent, t3, repo, record } = fixture(t)
     const { main, id, child, event } = await parent(provider)

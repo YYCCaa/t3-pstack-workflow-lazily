@@ -4,7 +4,8 @@ import { spawnSync } from 'node:child_process'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
-import { desktopRoleAllowed, verificationRole } from './t3.mjs'
+import { desktopProject, desktopRoleAllowed, verificationRole } from './t3.mjs'
+import { needsPick, unpicked } from './homes.mjs'
 import { artifactInput, guides, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
 import { production, realTarget, shellTool, writes } from './writes.mjs'
 import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks.mjs'
@@ -93,6 +94,7 @@ function continuityVerb(cmd, args, thread, task, assigned) {
     if (verb === 'guide' && values.length === 1 && guides.has(values[0])) return verb
   }
   if (verb === 'status' && !values.length) return verb
+  if (verb === 'source' && task?.kind === 'main') return verb
   if (!task || values[0] !== task.id) return
   if (verb === 'finish' && values.length === 1) return verb
   if (verb === 'ack' && task.kind === 'main' && values.length === 3) return verb
@@ -123,10 +125,12 @@ function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
   )
 }
 
-export function checkDelegation(delegation) {
+// `thread` is the main chat that delegates.
+export function checkDelegation(delegation, thread) {
   if (delegation.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
   if (!desktopRoleAllowed(delegation.role) || !delegation.clientRequestId?.trim())
     throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
+  if (needsPick(desktopProject(thread, undefined, true), delegation.role, thread)) throw Error(unpicked + '. The CLI is ' + cliCommand)
 }
 
 const gateMessage = 'Use the landing commands. Do not edit landing records, hooks or core.hooksPath.'
@@ -168,6 +172,12 @@ function protectedFolders(project, home) {
   return folders.map(realTarget)
 }
 
+export function userOnly(input) {
+  const args = input.tool_input ?? input.toolCall?.args ?? {}
+  const cmd = args.command ?? args.CommandLine ?? args.cmd
+  if (typeof cmd === 'string' && /landing\.mjs\s+(?:override|release)\b/i.test(cmd.replace(/["'`]/g, ''))) throw Error(gateMessage)
+}
+
 export function guard(s, input, { assigned = null, nested: isNested = false } = {}) {
   const task = s.read()
   if (task?.sandbox) throw Error('Sandbox admission pending')
@@ -181,6 +191,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   const shell = shellTool.test(tool)
   const cmd = shell ? (args.command ?? args.CommandLine ?? args.cmd) : ''
   if (shell && typeof cmd !== 'string') throw Error('Missing shell command')
+  if (shell) userOnly(input)
   const verb = shell ? continuityVerb(cmd, args, s.thread, task, assigned) : undefined
   if (!assigned?.desktop && task?.kind === 'worker' && verb) {
     for (const path of [input.cwd, args.workdir, args.Cwd, args.cwd]) {
@@ -204,7 +215,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     task.reason === 'handoff' ||
     (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
   if (['status', 'finish'].includes(verb) ||
-      (!revoked && ['save', 'park', 'handoff', 'worker', 'guide', 'read', 'artifact', 'verify'].includes(verb))) {
+      (!revoked && ['save', 'park', 'handoff', 'worker', 'source', 'guide', 'read', 'artifact', 'verify'].includes(verb))) {
     if (!revoked && !isNested) s.admit(task.id)
     return
   }
@@ -216,7 +227,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   const cwd = resolve(input.cwd ?? assigned?.task?.cwd ?? task.cwd, args.workdir ?? args.Cwd ?? args.cwd ?? '.')
   // Quotes around a word change nothing for the shell.
   const plain = cmd.replace(/["'`]/g, '')
-  if (/\bGIT_CONFIG_\w+|core\.hooksPath\b|landing\.mjs\s+(?:gate|install|override)\b/i.test(plain) &&
+  if (/\bGIT_CONFIG_\w+|core\.hooksPath\b|landing\.mjs\s+(?:gate|install)\b/i.test(plain) &&
       !/^git config (?:--get |get )?core\.hooksPath$/i.test(cmd.trim())) throw Error(gateMessage)
   if (task.kind === 'worker' && /landing\.mjs\s+(?:layout|land)\b/i.test(plain)) throw Error('Only the main chat lands branches or changes the project layout. Report to it instead')
   const inspect = task.kind === 'main' ? (file, paths) => checkScript(project, file, paths) : undefined
@@ -233,7 +244,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   const delegation = delegationInput(tool, args)
   if (delegation) {
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
-    checkDelegation(delegation)
+    checkDelegation(delegation, s.thread)
   }
   for (const path of targets) {
     if (task.kind === 'worker') {

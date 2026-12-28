@@ -9,7 +9,7 @@
 # Usage: worktree-audit.sh [-b|--base <ref>] [--fetch] [repo-path]
 #   repo-path defaults to the current repo.
 #   -b sets the ref the MERGED column checks against (e.g. origin/integration).
-#   With a landing gate, local main always wins. Otherwise, without it the base is origin/HEAD, then origin/main, then origin/master.
+#   With a landing gate, its source branches always win. Otherwise, without it the base is origin/HEAD, then origin/main, then origin/master.
 #   origin/HEAD is the remote's default branch, not necessarily the branch PRs
 #   merge into; pass -b when they differ.
 #   --fetch refreshes an origin/* base from origin before the merge check.
@@ -39,8 +39,12 @@ git rev-parse --git-dir >/dev/null 2>&1 || { echo "error: not a git repo: $repo"
 main_wt=$(git worktree list --porcelain | awk '/^worktree /{print substr($0, 10); exit}')
 
 gate=$(git rev-parse --path-format=absolute --git-common-dir)/pstack
-if [ -f "$gate/config.json" ]; then
-	base=refs/heads/$(cat "$gate/branch") || exit 1
+sources=""
+list="$gate/sources"
+[ -f "$list" ] || list="$gate/branch"
+if [ -s "$list" ]; then
+	sources=$(sed 's#^#refs/heads/#' "$list") || exit 1
+	base=refs/heads/$(head -n 1 "$list")
 	fetch=""
 fi
 if [ -z "$base" ]; then
@@ -106,12 +110,13 @@ fi
 transcripts=""
 now=$(date +%s)
 
-echo "# base: $base"
+echo "# base: $(printf '%s' "${sources:-$base}" | tr '\n' ' ')"
 printf "SIZE\tAGE\tMERGED\tDIRTY\tREMOTE\tPR\tLAST_CHAT\tBUCKET\tWORKTREE\n"
 
 git worktree list --porcelain | awk '/^worktree /{print substr($0, 10)}' | while IFS= read -r wt; do
 	[ "$wt" = "$main_wt" ] && continue
-	[ "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null)" = "$base" ] && continue
+	case "$wt" in "$main_wt"/branches/*) continue ;; esac
+	[ -n "$sources" ] && printf '%s\n' "$sources" | grep -qxF "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null || echo detached)" && continue
 
 	size=$(du -sh "$wt" 2>/dev/null | awk '{print $1}')
 	head=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
@@ -119,7 +124,10 @@ git worktree list --porcelain | awk '/^worktree /{print substr($0, 10)}' | while
 	age=$([ "$head_ts" -gt 0 ] 2>/dev/null && echo "$(( (now - head_ts) / 86400 ))d" || echo "?")
 
 	# Only ancestry proves this exact head merged.
-	git merge-base --is-ancestor "$head" "$base_ref" 2>/dev/null && merged=YES || merged=no
+	merged=no
+	while IFS= read -r landed; do
+		git merge-base --is-ancestor "$head" "$landed" 2>/dev/null && merged=YES
+	done <<< "${sources:-$base_ref}"
 
 	# `git worktree remove` deletes ignored files without asking, and a .env or
 	# .claude/settings.local.json may exist nowhere else. An explicit

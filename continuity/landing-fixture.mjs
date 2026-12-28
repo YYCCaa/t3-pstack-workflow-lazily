@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { choose, open } from './landing.mjs'
 
 // A throwaway repository with the gate installed, for the landing tests.
 export const cli = fileURLToPath(new URL('./landing.mjs', import.meta.url))
@@ -30,6 +31,7 @@ export function lab(t, hooks) {
     }
   }
   ok(['install', 'main'])
+  choose(open(dir), 'worker', 'main', 'work on main')
   const answers = items => Object.fromEntries(items.map(i => [i.id, 'handled this one']))
   const file = (items, tests = ['git --version']) => { put('../' + dir.split(/[\\/]/).pop() + '.json', JSON.stringify({ answers: answers(items), tests })); return join(dir, '../' + dir.split(/[\\/]/).pop() + '.json') }
   t.after(() => rmSync(dir + '.json', { force: true }))

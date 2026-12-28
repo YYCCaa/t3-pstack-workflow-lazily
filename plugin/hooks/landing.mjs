@@ -1,4 +1,4 @@
-// Lands reviewed branches on local main. The reference-transaction hook calls `gate` and saves the log of a branch before Git deletes it.
+// Lands reviewed branches on the local branch they started from, their source branch. The reference-transaction hook calls `gate` and saves the log of a branch before Git deletes it.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -38,16 +38,33 @@ function place(from, to) {
 // Git lists some paths from the current folder and some from the top, so every command runs from the top.
 const top = cwd => run(cwd, ['rev-parse', '--show-toplevel']).stdout.trim() || cwd
 
+// An earlier version protected one branch and called it main.
+const settings = file => { const { main, sources = [main], ...rest } = json(file); return { sources, ...(main && { legacy: main }), ...rest } }
 export function open(cwd) {
   cwd = top(cwd)
   const common = git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir')
   const dir = join(common, 'pstack')
   if (!existsSync(join(dir, 'config.json'))) throw Error('This repository has no landing gate. Register a worker or run install')
-  const { main } = json(join(dir, 'config.json'))
-  const ref = 'refs/heads/' + main, file = join(dir, 'main')
-  return { cwd, common, dir, main, ref,
-    last: () => existsSync(file) && readFileSync(file, 'utf8').trim() || git(cwd, 'rev-parse', ref),
-    remember: commit => { writeFileSync(file + '.' + process.pid, commit); place(file + '.' + process.pid, file) } }
+  const { sources, legacy } = settings(join(dir, 'config.json'))
+  return { cwd, common, dir, sources, legacy }
+}
+// The same repository, seen from one source branch.
+const lastFile = (dir, source) => join(dir, 'last', encodeURIComponent(source))
+export function aim(repo, source) {
+  const ref = 'refs/heads/' + source, file = lastFile(repo.dir, source)
+  return { ...repo, source, ref,
+    last: () => existsSync(file) && readFileSync(file, 'utf8').trim() || git(repo.cwd, 'rev-parse', ref),
+    remember: commit => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file + '.' + process.pid, commit); place(file + '.' + process.pid, file) } }
+}
+export const workerBranch = /^t3\/[0-9a-f]{8}-[0-9a-f-]{27}-/
+// Git's own upstream setting says which source branch a work branch belongs to. With one source there is nothing to tell apart.
+const belongs = (repo, upstream) => repo.sources.find(source => 'refs/heads/' + source === upstream) ?? (!upstream && repo.sources.length === 1 ? repo.sources[0] : undefined)
+function sourceOf(repo, branch) {
+  if (repo.sources.includes(branch)) return aim(repo, branch)
+  git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
+  const source = belongs(repo, git(repo.cwd, 'for-each-ref', '--format=%(upstream)', 'refs/heads/' + branch).split('\n')[0])
+  if (!source) throw Error(repo.sources.length ? `Nothing says which source branch ${branch} belongs to. Run git branch --set-upstream-to=SOURCE ${branch} with one of: ${repo.sources.join(', ')}` : 'No source branch is picked in this project yet')
+  return aim(repo, source)
 }
 
 // Windows treats refs/heads/Main and refs/heads/main as one file, so the pattern matches any case.
@@ -55,14 +72,13 @@ const anyCase = text => [...text].map(c => /[a-z]/i.test(c) ? `[${c.toLowerCase(
 
 // Git keeps the log of a branch here while it renames the branch.
 const renaming = 'logs/refs/.tmp-renamed-log'
-// Runs on every ref update, so it starts no process unless main itself moves.
-const hook = (main, dir) => `#!/bin/sh
+// Runs on every ref update, so it starts no process unless a source branch itself moves.
+const hook = (sources, dir) => `#!/bin/sh
 # pstack landing gate. Keep this file. Landing refuses to work without it.
 case $1 in prepared|committed) ;; *) exit 0 ;; esac
 dir=\${0%/*}/${dir}
 while read -r old new ref; do
-  case $ref in
-  ${anyCase('refs/heads/' + main)}) node "$dir/landing.mjs" gate "$1" "$new" || exit 1 ;;
+  case $ref in${sources.length ? '\n  ' + sources.map(source => anyCase('refs/heads/' + source)).join('|') + ') node "$dir/landing.mjs" gate "$1" "$new" "$ref" || exit 1 ;;' : ''}
   refs/heads/*)
     [ "$1" = prepared ] || continue
     case $new in *[!0]*) continue ;; esac
@@ -73,7 +89,9 @@ while read -r old new ref; do
       [ -z "$old" ] || [ ! -f "$dir/../${renaming}" ] || node "$dir/landing.mjs" gate renaming "$old" "$ref" || :
       continue
     fi
-    { echo "= $ref $old"; while IFS= read -r line; do printf '%s\\n' "$line"; done < "$dir/../logs/$ref"; echo .; } >> "$dir/gone.$$" ;;
+    # Git forgets the upstream together with the branch.
+    name=${'${ref#refs/heads/}'}; from=; [ "$(git config --get "branch.$name.remote")" != . ] || from=$(git config --get "branch.$name.merge")
+    { echo "= $ref $old $from"; while IFS= read -r line; do printf '%s\\n' "$line"; done < "$dir/../logs/$ref"; echo .; } >> "$dir/gone.$$" ;;
   esac
 done
 exit 0
@@ -105,33 +123,45 @@ function unset(cwd, env) {
 function verifyHooks(cwd, config, dir, env) {
   const expected = config.previousHooksPath ? join(dir, 'hooks') : ''
   const target = join(expected || join(dir, '..', 'hooks'), 'reference-transaction')
-  if (configured(cwd, env) !== expected || !existsSync(target) || !readFileSync(target, 'utf8').endsWith(hook(config.main, expected ? '..' : '../pstack')))
+  if (configured(cwd, env) !== expected || !existsSync(target) || !readFileSync(target, 'utf8').endsWith(hook(config.sources, expected ? '..' : '../pstack')))
     throw Error('Landing gate is inactive. Register a worker to restore the hooks')
 }
 
-// Says so when main moved while the gate was off, for example after another tool reset core.hooksPath.
-export function drift(cwd) {
-  const repo = open(cwd)
+// Says so when a source branch moved while the gate was off, for example after another tool reset core.hooksPath.
+export function drift(repo) {
   for (let tries = 0; ; tries++) {
-    const now = git(cwd, 'rev-parse', repo.ref), last = repo.last()
-    // During a landing, main moves a moment before the hook remembers it. A reviewed move is never drift.
+    const now = git(repo.cwd, 'rev-parse', repo.ref), last = repo.last()
+    // During a landing, the branch moves a moment before the hook remembers it. A reviewed move is never drift.
     if (last === now || !refusal(repo, now)) return ''
-    if (tries > 5) return `${repo.main} moved from ${last.slice(0, 10)} to ${now.slice(0, 10)} without a review, while the gate was off. ` +
-      `Show the user git log ${last.slice(0, 10)}..${now.slice(0, 10)}. To accept it, they run landing override ${repo.main} "reason" in their own terminal`
+    if (tries > 5) return `${repo.source} moved from ${last.slice(0, 10)} to ${now.slice(0, 10)} without a review, while the gate was off. ` +
+      `Show the user git log ${last.slice(0, 10)}..${now.slice(0, 10)}. To accept it, they run landing override ${repo.source} "reason" --source ${repo.source} in their own terminal`
     pause(100)
   }
 }
 
-function attend(repo, strict) {
-  const config = json(join(repo.dir, 'config.json'))
-  let whole = !unset(repo.cwd).length
-  try { verifyHooks(repo.cwd, config, repo.dir) } catch { whole = false }
-  if (!whole) install(repo.cwd, repo.main)
-  const moved = strict && drift(repo.cwd)
+function attend(repo) {
+  let whole = !unset(repo.cwd).length && !json(join(repo.dir, 'config.json')).main
+  try { verifyHooks(repo.cwd, settings(join(repo.dir, 'config.json')), repo.dir) } catch { whole = false }
+  if (!whole) install(repo.cwd)
+}
+function steady(repo) {
+  const moved = drift(repo)
   if (moved) throw Error(moved)
+  return repo
 }
 
-export function install(cwd, main, env = process.env) {
+// The checkouts of source branches in a project folder that is not one itself, and the branch that Git commands in that folder start from.
+function folders(common) {
+  const project = dirname(common), checkouts = basename(common) !== '.git' ? [] : git(common, 'worktree', 'list', '--porcelain').split('\n\n').map(lines)
+    .map(rows => ({ at: relative(project, rows[0].slice(9)).replaceAll('\\', '/'), branch: rows.find(row => row.startsWith('branch '))?.slice(7) }))
+    // An earlier version kept its one branch in main/.
+    .filter(({ at }) => at === 'main' || at.startsWith('branches/'))
+  const head = run(common, ['symbolic-ref', '-q', 'HEAD']).stdout.trim()
+  return { all: checkouts.map(({ at }) => at), home: (checkouts.find(({ branch }) => branch === head) ?? checkouts[0])?.at }
+}
+
+// Installs the gate, and protects one more branch when it is given.
+export function install(cwd, source, env = process.env) {
   cwd = top(cwd)
   const invoke = (...args) => {
     const result = run(cwd, args, { env })
@@ -139,11 +169,24 @@ export function install(cwd, main, env = process.env) {
     return result.stdout.trimEnd()
   }
   const common = invoke('rev-parse', '--path-format=absolute', '--git-common-dir')
-  const tip = invoke('rev-parse', '--verify', 'refs/heads/' + main)
+  const tip = source && invoke('rev-parse', '--verify', 'refs/heads/' + source)
   const dir = join(common, 'pstack')
   const file = join(dir, 'config.json')
-  const config = existsSync(file) ? json(file) : { main }
-  if (config.main !== main) throw Error('Landing already protects ' + config.main)
+  const config = existsSync(file) ? settings(file) : { sources: [] }, before = [...config.sources]
+  mkdirSync(join(dir, 'last'), { recursive: true })
+  // Where an earlier version kept the last reviewed commit of its one branch.
+  if (existsSync(join(dir, 'main'))) place(join(dir, 'main'), lastFile(dir, before[0]))
+  if (source && !before.includes(source)) {
+    // Until now every work branch belonged to the only source. From here on, each needs to say so.
+    if (before.length === 1) for (const row of invoke('for-each-ref', '--format=%(refname:short) %(upstream)', '--no-merged=refs/heads/' + before[0], 'refs/heads/t3').split('\n')) {
+      const [branch, upstream] = row.split(' ')
+      if (branch && !upstream) invoke('branch', '--quiet', '--set-upstream-to=' + before[0], branch)
+    }
+    // Left from a time before it was released.
+    writeFileSync(lastFile(dir, source), tip)
+    config.sources.push(source)
+  }
+  const { all, home } = folders(common)
   const original = join(common, 'hooks')
   const target = join(original, 'reference-transaction')
   const custom = configured(cwd, env)
@@ -162,21 +205,23 @@ export function install(cwd, main, env = process.env) {
   mkdirSync(folder, { recursive: true })
   refresh(join(dir, 'landing.mjs'), readFileSync(fileURLToPath(import.meta.url), 'utf8'))
   // The worktree audit script reads this one.
-  refresh(join(dir, 'branch'), main)
-  if (!existsSync(join(dir, 'main'))) writeFileSync(join(dir, 'main'), tip)
+  refresh(join(dir, 'sources'), config.sources.map(name => name + '\n').join(''))
+  rmSync(join(dir, 'branch'), { force: true })
+  // The hook asks this file about every branch it names, so it comes first.
+  if (!existsSync(file) || JSON.stringify(json(file)) !== JSON.stringify(config)) writeJson(file, config)
   // Everything inside the project is found from the hook's own place, so moving the project keeps it working.
   const quote = text => "'" + text.replaceAll("'", "'\\''") + "'"
   const old = name => previous ? (config.hooksFromMain ? '"$self/../../.."/' : '') + quote(previous + '/' + name) : '"$self/' + name + '.user"'
   const head = '#!/bin/sh\nself=${0%/*}\ncase $self in /*|[A-Za-z]:*) ;; *) self=$PWD/$self ;; esac\n'
-  // Project hooks expect a checkout. In a project folder that is not one, they run in main/.
-  const call = name => 'old=' + old(name) + '\nif [ -f .git/pstack/config.json ] && [ -e main/.git ] && [ ! -f .git/index ]; then\n' +
-    '  [ ! -x "$old" ] || case $old in /*|[A-Za-z]:*) ;; *) old=$PWD/$old ;; esac\n  cd main && unset GIT_DIR\nfi\n' + (previous && !isAbsolute(previous) && !config.hooksFromMain ?
-    // From main/, a relative hooks folder outside the checkout starts from the project folder.
-    '[ -x "$old" ] || [ ! -f ../.git/pstack/config.json ] || [ -f ../.git/index ] || old=../$old\n' : '') +
+  // Project hooks expect a checkout. In a project folder that is not one, they run in the checkout of a source branch.
+  const call = name => 'old=' + old(name) + '\n' + (home ? 'if [ -f .git/pstack/config.json ] && [ -e ' + quote(home) + '/.git ] && [ ! -f .git/index ]; then\n' +
+    '  [ ! -x "$old" ] || case $old in /*|[A-Za-z]:*) ;; *) old=$PWD/$old ;; esac\n  cd ' + quote(home) + ' && unset GIT_DIR\nfi\n' : '') + (all.length && previous && !isAbsolute(previous) && !config.hooksFromMain ?
+    // From the checkout of a source branch, a relative hooks folder outside it starts from the project folder.
+    'project=$self/../../..\n[ -x "$old" ] || [ -f "$project/.git/index" ] || for at in ' + all.map(quote).join(' ') + '; do [ ! "$project/$at" -ef . ] || { old=$project/$old; break; }; done\n' : '') +
     '[ -x "$old" ] || exit 0\nexec "$old" "$@"\n'
   if (previous) {
-    // Tracked hooks are in every checkout, and a project folder that is not one has them in main/.
-    const root = dirname(common), places = config.hooksFromMain ? [root] : [cwd, ...basename(common) === '.git' ? [root, join(root, 'main')] : []]
+    // Tracked hooks are in every checkout, and a project folder that is not one has them in the folders of its source branches.
+    const root = dirname(common), places = config.hooksFromMain ? [root] : [cwd, ...basename(common) === '.git' ? [root, ...all.map(at => join(root, at))] : []]
     const extra = places.map(place => resolve(place, previous)).filter(from => existsSync(from) && statSync(from).isDirectory())
       .flatMap(from => readdirSync(from).filter(name => sameName.test(name) && statSync(join(from, name)).isFile()))
     const names = new Set([...clientHooks, ...extra])
@@ -192,9 +237,8 @@ export function install(cwd, main, env = process.env) {
   const body = (both ? head + 'rows=$(cat) || exit 1\ntheirs=$rows\ncase $rows in *" refs/pstack/"*) theirs=$(printf "%s\\n" "$rows" | grep -v " refs/pstack/") ;; esac\n' +
     '[ "$theirs" != "$rows" ] && [ -z "$theirs" ] || printf "%s\\n" "$theirs" | (\n' + call('reference-transaction') + ') || {\n' +
     '  dir=$self/' + (previous ? '..' : '../pstack') + '\n  [ "$1" != prepared ] || [ ! -f "$dir/../' + renaming + '" ] || printf "%s\\n" "$rows" | node "$dir/landing.mjs" gate refused\n  exit 1\n}\n' +
-    'exec <<EOF\n$rows\nEOF\n' : '') + hook(main, previous ? '..' : '../pstack')
+    'exec <<EOF\n$rows\nEOF\n' : '') + hook(config.sources, previous ? '..' : '../pstack')
   refresh(join(folder, 'reference-transaction'), body, true)
-  if (!existsSync(file) || JSON.stringify(json(file)) !== JSON.stringify(config)) writeJson(file, config)
   for (const setting of unset(cwd, env)) invoke('config', '--local', '--replace-all', ...setting)
   // Branches of a fresh bare clone have no log yet. The hook tells a rename from a deletion by the log.
   const branches = () => lines(invoke('for-each-ref', '--format=%(refname)', 'refs/heads'))
@@ -210,29 +254,30 @@ export function install(cwd, main, env = process.env) {
   return dir
 }
 
-const key = (base, tree) => base + '-' + tree
+// A pass for one source branch never counts for another, even when both stand on the same commit.
+const key = (repo, base, tree) => base + '-' + tree + (repo.source === repo.legacy ? '' : '-' + createHash('sha256').update(repo.source).digest('hex').slice(0, 24))
 
 function verdicts(repo, base, tree) {
-  const dir = join(repo.dir, 'verdicts', key(base, tree))
+  const dir = join(repo.dir, 'verdicts', key(repo, base, tree))
   return existsSync(dir) ? readdirSync(dir).filter(n => n.endsWith('.json')).map(n => json(join(dir, n)))
     // An earlier version kept notes as findings that do not block.
     .map(v => v.verdict === 'PASS' && v.findings?.length ? { ...v, findings: [], notes: [...(v.notes ?? []), ...v.findings.map(({ where, problem }) => ({ where, problem }))] } : v) : []
 }
 
-// Returns why `next` may not become main, or nothing when it may.
+// Returns why the source branch may not move to `next`, or nothing when it may.
 export function refusal(repo, next) {
   const base = repo.last()
   if (base === next) return
   if (run(repo.cwd, ['merge-base', '--is-ancestor', base, next]).status)
-    return 'it is not built on current ' + repo.main + '. Rebase the branch, then run ready and get a new verdict'
+    return 'it is not built on current ' + repo.source + '. Rebase the branch, then run ready and get a new verdict'
   const tree = git(repo.cwd, 'rev-parse', next + '^{tree}')
-  if (!existsSync(join(repo.dir, 'ready', key(base, tree) + '.json')))
-    return 'these exact files were never filed with ready against current ' + repo.main
+  if (!existsSync(join(repo.dir, 'ready', key(repo, base, tree) + '.json')))
+    return 'these exact files were never filed with ready against current ' + repo.source
   const found = verdicts(repo, base, tree)
-  const workers = json(join(repo.dir, 'ready', key(base, tree) + '.json')).workers
+  const workers = json(join(repo.dir, 'ready', key(repo, base, tree) + '.json')).workers
   const failed = found.find(v => v.verdict === 'FAIL')
   if (failed) return 'reviewer ' + failed.reviewer + ' filed FAIL. Fix it, or have that reviewer file a new verdict'
-  if (!found.some(v => v.verdict === 'PASS' && !workers.includes(v.reviewer))) return 'no reviewer has passed these exact files against current ' + repo.main
+  if (!found.some(v => v.verdict === 'PASS' && !workers.includes(v.reviewer))) return 'no reviewer has passed these exact files against current ' + repo.source
 }
 
 // Which branch Git is renaming, if it has already deleted the old name. The file id tells one log from another. A finished rename adds a line, so the size tells one rename from the next.
@@ -268,6 +313,8 @@ function undoRename(repo, deleting) {
 function gate(repo, state, next, ref) {
   if (state === 'renaming') return noteRename(repo, next, ref)
   if (state === 'refused') return void undoRename(repo, lines(readFileSync(0, 'utf8')).map(row => row.split(' ')).filter(row => zero.test(row[1]) && row[2].startsWith('refs/heads/')).map(row => row[2]))
+  // Any case, as in the hook. The hook of an earlier version names no branch.
+  repo = aim(repo, repo.sources.find(source => ('refs/heads/' + source).toLowerCase() === ref?.toLowerCase()) ?? repo.sources[0])
   if (zero.test(next)) {
     // Packing refs also deletes the loose file, but only after packed-refs holds the same commit and is unlocked.
     if (state === 'committed') return
@@ -277,19 +324,20 @@ function gate(repo, state, next, ref) {
     if (kept) return
     // A forced rename deletes the renamed branch first, and Git does not put it back when a hook refuses the rest.
     const back = undoRename(repo, [repo.ref])
-    throw Error('pstack gate refused to delete or replace ' + repo.main + '.' + back)
+    throw Error('pstack gate refused to delete or replace ' + repo.source + '.' + back)
   }
   if (state === 'committed') return repo.remember(next)
   whole(repo)
   const why = refusal(repo, next)
-  if (why) throw Error('pstack gate refused ' + repo.main + ': ' + why + '.\n' +
+  if (why) throw Error('pstack gate refused ' + repo.source + ': ' + why + '.\n' +
     'If a merge or reset already changed your files, undo only that with: git read-tree -m -u ' + next + ' HEAD')
 }
 
+const forSource = (repo, rows) => rows.filter(row => (row.source ?? repo.legacy ?? repo.sources[0]) === repo.source)
 const records = file => existsSync(file) ? [...new Set(lines(readFileSync(file, 'utf8')))].map(line => JSON.parse(line)) : []
 const inside = (repo, old, tip) => !run(repo.cwd, ['merge-base', '--is-ancestor', old, tip]).status
 
-// Every commit that main does not have yet, with its parents. One Git process, whatever the size of the history.
+// Every commit that the source branch does not have yet, with its parents. One Git process, whatever the size of the history.
 function unlanded(repo, commits) {
   const input = [...new Set(commits)].join('\n') + '\n^' + repo.ref + '\n'
   const listed = run(repo.cwd, ['rev-list', '--parents', '--ignore-missing', '--stdin'], { input })
@@ -343,18 +391,19 @@ function savedLogs(repo) {
 function branchLogs(repo, saved, known) {
   const logs = [], root = join(repo.common, 'logs')
   // Read before the logs, so a move that happens now is at worst read the next time.
-  const tips = new Map(lines(git(repo.cwd, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')).map(line => line.split(' ')))
+  const tips = new Map(), upstream = new Map(), sources = new Set(repo.sources.map(source => 'refs/heads/' + source))
+  for (const [ref, tip, from] of lines(git(repo.cwd, 'for-each-ref', '--format=%(refname) %(objectname) %(upstream)', 'refs/heads')).map(line => line.split(' '))) { tips.set(ref, tip); upstream.set(ref, from) }
   for (const line of saved.flatMap(file => lines(readFileSync(file, 'utf8'))))
-    if (line.startsWith('= ')) { const [, ref, tip] = line.split(' '); logs.push({ ref, tip, rows: [] }) }
+    if (line.startsWith('= ')) { const [, ref, tip, from] = line.split(' '); logs.push({ ref, tip, rows: [], source: belongs(repo, from) ?? known[ref]?.source }) }
     else if (line !== '.') logs.at(-1)?.rows.push(line)
   const walk = ref => {
     for (const entry of readdirSync(join(root, ref), { withFileTypes: true })) try {
       const name = ref + '/' + entry.name
       if (entry.isDirectory()) { walk(name); continue }
-      if (name === repo.ref) continue
+      if (sources.has(name)) continue
       // A line without its end is still being written.
       const text = readFileSync(join(root, name), 'utf8')
-      logs.push({ ref: name, rows: lines(text.slice(0, text.lastIndexOf('\n') + 1)), tip: tips.get(name), live: true })
+      logs.push({ ref: name, rows: lines(text.slice(0, text.lastIndexOf('\n') + 1)), tip: tips.get(name), live: true, source: belongs(repo, upstream.get(name)) })
     } catch (error) { if (error.code !== 'ENOENT') throw error }
   }
   if (!existsSync(join(root, 'refs/heads'))) return logs
@@ -362,10 +411,10 @@ function branchLogs(repo, saved, known) {
   // A branch that is being renamed has its log here for a moment, and then under the new name.
   // Until Git deleted the old name, its last line cannot be confirmed.
   const { rows, old = 'unknown' } = renamed(repo)
-  if (rows) logs.push({ ref: renaming, rows, tip: old, live: true })
+  if (rows) logs.push({ ref: renaming, rows, tip: old, live: true, source: belongs(repo) ?? Object.values(known).find(state => rows.includes(state.last))?.source })
   else {
     const seen = new Set(logs.map(log => log.ref))
-    if ([...tips.keys(), ...known].some(ref => ref !== repo.ref && !seen.has(ref))) walk('refs/heads')
+    if ([...tips.keys(), ...Object.keys(known)].some(ref => !sources.has(ref) && !seen.has(ref))) walk('refs/heads')
   }
   return logs
 }
@@ -391,18 +440,36 @@ function made(row) {
 
 // The refs under refs/pstack/ only keep commits from being cleaned up. They are no work of the project, so its hooks have no say in them.
 const noHooks = ['-c', 'core.hooksPath=/dev/null']
-// Turns the logs into history. Keeps rewrites and moves onto newer main, and drops ordinary commits.
+// Turns the logs into history. Keeps rewrites and moves onto a newer source branch, and drops ordinary commits.
 const settle = repo => locked(repo, () => sort(repo))
 function sort(repo) {
-  const known = positions(repo), saved = savedLogs(repo), logs = branchLogs(repo, saved, Object.keys(known))
+  const known = positions(repo), saved = savedLogs(repo), logs = branchLogs(repo, saved, known)
   const live = new Set(logs.filter(log => log.live).map(log => log.ref))
-  if (!saved.length && Object.keys(known).every(ref => live.has(ref)) && logs.every(({ ref, rows }) => known[ref] && (!rows.length || rows.at(-1) === known[ref].last))) return
-  // Git logs a move just before it makes it, and may still fail then. The next line, or the branch itself, shows if it did.
-  const happened = ({ rows, tip }, i) => { const then = i + 1 < rows.length ? move(rows[i + 1])[0] : tip; return !then || zero.test(then) || then === move(rows[i])[1] }
+  if (!saved.length && Object.keys(known).every(ref => live.has(ref)) && logs.every(({ ref, rows, source }) => !source || known[ref] && (!rows.length || rows.at(-1) === known[ref].last))) return
+  const kept = [], history = records(join(repo.dir, 'history'))
+  // A branch that belongs to no source yet is read once it does.
+  for (const source of repo.sources) {
+    const own = logs.filter(log => log.source === source), at = aim(repo, source)
+    if (own.length) sortFor(at, own, known, kept, new Set(forSource(at, history).map(m => m.old + m.next)))
+  }
+  // While a branch without a source is being renamed, its state still waits under the old name.
+  if (logs.every(log => log.source || log.ref !== renaming)) for (const ref of Object.keys(known)) if (!live.has(ref)) delete known[ref]
+  // Work that still waits is safe in the log of its own branch, which Git keeps.
+  const hold = new Set(kept.map(m => m.old))
+  if (hold.size) {
+    const named = run(repo.cwd, [...noHooks, 'update-ref', '--stdin'], { input: [...hold].map(c => `update refs/pstack/pre/${c} ${c}\n`).join('') })
+    if (named.status) throw Error(named.stderr.trim())
+    appendFileSync(join(repo.dir, 'history'), kept.map(m => JSON.stringify(m) + '\n').join(''))
+  }
+  writeJson(join(repo.dir, 'logs.json'), known)
+  for (const file of saved) rmSync(file, { force: true })
+}
+// Git logs a move just before it makes it, and may still fail then. The next line, or the branch itself, shows if it did.
+const happened = ({ rows, tip }, i) => { const then = i + 1 < rows.length ? move(rows[i + 1])[0] : tip; return !then || zero.test(then) || then === move(rows[i])[1] }
+function sortFor(repo, logs, known, kept, past) {
   const graph = unlanded(repo, [...logs.flatMap(log => log.rows.flatMap(row => move(row).filter(commit => !zero.test(commit)))), ...Object.values(known).map(state => state.left).filter(Boolean)])
-  const kept = [], past = new Set(records(join(repo.dir, 'history')).map(m => m.old + m.next))
   const files = commit => lines(git(repo.cwd, 'diff', '--name-only', '--no-renames', repo.ref + '...' + commit))
-  // A publishing branch such as gh-pages shares no commit with main, so it holds no work for main.
+  // A publishing branch such as gh-pages shares no commit with the source branch, so it holds no work for it.
   const apart = commit => run(repo.cwd, ['merge-base', commit, repo.ref]).status
   for (const log of logs) {
     const { rows } = log
@@ -412,7 +479,7 @@ function sort(repo) {
     for (; i < end; i++) {
       const [from, next] = move(rows[i])
       if (!next || zero.test(from) || zero.test(next) || !happened(log, i)) continue
-      // A reset to main leaves the branch's work behind. The next commit that the branch makes is that work again, squashed or picked.
+      // A reset to the source branch leaves the branch's work behind. The next commit that the branch makes is that work again, squashed or picked.
       if (!graph.has(next)) { if (graph.has(from) && (!graph.has(left) || past.has(left + from))) left = from; continue }
       const old = graph.has(left) ? left : from
       if (!graph.has(old)) continue
@@ -437,37 +504,32 @@ function sort(repo) {
       }
       if (past.has(old + next)) continue
       past.add(old + next)
-      kept.push({ old, next, onto, at: new Date().toISOString() })
+      kept.push({ source: repo.source, old, next, onto, at: new Date().toISOString() })
     }
     const seen = known[log.ref]
-    known[log.ref] = { last: rows.length ? rows[end - 1] : seen?.last, left }
+    known[log.ref] = { last: rows.length ? rows[end - 1] : seen?.last, left, source: repo.source }
   }
-  for (const ref of Object.keys(known)) if (!live.has(ref)) delete known[ref]
-  // Work that still waits is safe in the log of its own branch, which Git keeps.
-  const hold = new Set(kept.map(m => m.old))
-  if (hold.size) {
-    const named = run(repo.cwd, [...noHooks, 'update-ref', '--stdin'], { input: [...hold].map(c => `update refs/pstack/pre/${c} ${c}\n`).join('') })
-    if (named.status) throw Error(named.stderr.trim())
-    appendFileSync(join(repo.dir, 'history'), kept.map(m => JSON.stringify(m) + '\n').join(''))
-  }
-  writeJson(join(repo.dir, 'logs.json'), known)
-  for (const file of saved) rmSync(file, { force: true })
 }
 const waiting = (known, graph) => Object.values(known).map(state => state.left).filter(commit => graph.has(commit))
 
 // Drops history that no unlanded branch needs. Reads the branches before sorting their moves, and keeps a day's worth,
 // so a branch that is rewritten at this moment loses nothing.
-export function prune(repo, tips = lines(git(repo.cwd, 'for-each-ref', '--format=%(objectname)', 'refs/heads'))) {
+export function prune(repo, tips = lines(git(repo.cwd, 'for-each-ref', '--format=%(objectname) %(refname:strip=2) %(upstream)', 'refs/heads')).map(line => { const [commit, name, from] = line.split(' '); return { commit, source: repo.sources.includes(name) ? name : belongs(repo, from) } })) {
   locked(repo, () => {
     const earlier = positions(repo)
     sort(repo)
-    const known = positions(repo), held = waiting(known, unlanded(repo, Object.values(known).map(state => state.left).filter(Boolean)))
+    const known = positions(repo), held = new Set(), seen = new Set(), mine = new Set()
     const files = ['history', 'decisions'].map(name => join(repo.dir, name))
     const [moves, notes] = files.map(records)
     const fresh = row => Date.now() - Date.parse(row.at) < 24 * 3600_000
     // Later moves start where the logs stood when they were read, which may be newer than the names. A log on its way to a new name shows only in the earlier reading.
-    const ends = [...tips, ...held, ...[...Object.values(earlier), ...Object.values(known)].flatMap(state => [state.left, move(state.last)[1]]).filter(commit => commit && !zero.test(commit))]
-    const { seen, mine } = trace(moves, unlanded(repo, [...ends, ...moves.flatMap(m => [m.old, m.next]), ...notes.map(n => n.head)]), ends)
+    for (const source of repo.sources) {
+      const own = list => Object.values(list).filter(item => !item.source || item.source === source), at = aim(repo, source)
+      const wait = waiting(own(known), unlanded(at, own(known).map(state => state.left).filter(Boolean)))
+      const ends = [...own(tips).map(tip => tip.commit), ...wait, ...[...own(earlier), ...own(known)].flatMap(state => [state.left, move(state.last)[1]]).filter(commit => commit && !zero.test(commit))]
+      const found = trace(forSource(at, moves), unlanded(at, [...ends, ...moves.flatMap(m => [m.old, m.next]), ...notes.map(n => n.head)]), ends)
+      for (const [all, more] of [[held, wait], [seen, found.seen], [mine, found.mine]]) for (const one of more) all.add(one)
+    }
     const rows = [moves.filter(m => mine.has(m) || fresh(m)), notes.filter(n => seen.has(n.head) || fresh(n))]
     for (const [i, file] of files.entries()) if (existsSync(file)) {
       writeFileSync(file + '.new', rows[i].map(row => JSON.stringify(row) + '\n').join(''))
@@ -499,7 +561,7 @@ function defined(line) {
 const prose = /\.(?:md|mdx|txt|rst|adoc|lock)$|(?:^|\/)(?:package-lock\.json|CHANGELOG[^/]*)$/i
 
 // Compares two sides that both left `base`. Read-only: merged objects go to a temporary store.
-export function conflicts(cwd, main, branch) {
+export function conflicts(cwd, main, branch, source = 'main') {
   const store = mkdtempSync(join(tmpdir(), 'landing-'))
   const env = { ...process.env, GIT_OBJECT_DIRECTORY: store,
     GIT_ALTERNATE_OBJECT_DIRECTORIES: git(cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'objects') }
@@ -544,7 +606,7 @@ export function conflicts(cwd, main, branch) {
     for (const path of names(main)) if (mine.has(path) && !text.includes(path))
       items.push({ id: 'both:' + path, ask: 'Git merged this file by itself. Do the two changes still work together?', main: history('--', path) })
     const M = edits(main), B = edits(branch)
-    for (const [side, mineEdits, theirs, who] of [[main, M, B, 'main'], [branch, B, M, 'this branch']]) {
+    for (const [side, mineEdits, theirs, who] of [[main, M, B, source], [branch, B, M, 'this branch']]) {
       const gone = new Map()
       const uses = (w, more) => merged.filter(r => new RegExp(more.replace('NAME', w.replace(/[$]/g, '\\$&'))).test(r.body) && defined(r.body) !== w)
       for (const w of mineEdits.removedDefs) if (!index(side).defs.has(w)) {
@@ -561,7 +623,7 @@ export function conflicts(cwd, main, branch) {
         const found = files.has(name) ? [] : merged.filter(r => r.body.includes(name))
         if (found.length) gone.set(name, found)
       }
-      for (const [w, found] of gone) items.push({ id: 'gone:' + w, ask: `Removed by ${who} but still used after merging. Move each use to the replacement.`, at: at(found), ...(who === 'main' && { main: history('-S' + w) }) })
+      for (const [w, found] of gone) items.push({ id: 'gone:' + w, ask: `Removed by ${who} but still used after merging. Move each use to the replacement.`, at: at(found), ...(side === main && { main: history('-S' + w) }) })
     }
     for (const place of B.placed) {
       const [path, name] = place.split('\0')
@@ -579,8 +641,9 @@ export function conflicts(cwd, main, branch) {
   }
 }
 
+const current = repo => run(repo.cwd, ['symbolic-ref', '-q', '--short', 'HEAD']).stdout.trim()
 function position(repo) {
-  const branch = run(repo.cwd, ['symbolic-ref', '-q', '--short', 'HEAD']).stdout.trim()
+  const branch = current(repo)
   const main = git(repo.cwd, 'rev-parse', repo.ref), head = git(repo.cwd, 'rev-parse', 'HEAD')
   return { branch, main, head, tree: git(repo.cwd, 'rev-parse', 'HEAD^{tree}'),
     upToDate: !run(repo.cwd, ['merge-base', '--is-ancestor', main, head]).status }
@@ -589,13 +652,13 @@ function position(repo) {
 function gather(repo, head) {
   settle(repo)
   const main = git(repo.cwd, 'rev-parse', repo.ref)
-  const moves = records(join(repo.dir, 'history')), notes = records(join(repo.dir, 'decisions'))
+  const moves = forSource(repo, records(join(repo.dir, 'history'))), notes = forSource(repo, records(join(repo.dir, 'decisions')))
   const { seen, mine } = trace(moves, unlanded(repo, [head, ...moves.flatMap(m => [m.old, m.next]), ...notes.map(n => n.head)]), [head])
   const pairs = moves.filter(m => mine.has(m) && m.onto)
   const decisions = notes.filter(n => seen.has(n.head)).filter((n, i, all) => all.findIndex(o => o.decision === n.decision) === i)
   if (!inside(repo, main, head)) pairs.push({ old: head, onto: main })
   const found = new Map()
-  for (const { old, onto } of pairs) for (const item of conflicts(repo.cwd, onto, old)) found.set(item.id, item)
+  for (const { old, onto } of pairs) for (const item of conflicts(repo.cwd, onto, old, repo.source)) found.set(item.id, item)
   // The exact commands, because a worker that guesses the starting commit reads an empty log.
   const from = pairs.length && git(repo.cwd, 'merge-base', '--octopus', main, ...pairs.map(p => p.old))
   const files = [...new Set([...found.keys()].map(id => /^(?:text|both):(.+)$/.exec(id)?.[1]).filter(Boolean))]
@@ -613,20 +676,25 @@ function answered(items, answers) {
   if (missing.length) throw Error('Answer every item. Missing: ' + missing.join(', '))
 }
 
-function check(repo) {
-  const at = position(repo)
-  if (!at.branch) throw Error(existsSync(git(repo.cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'rebase-merge'))
+// The branch in this checkout, seen from its source branch.
+function here(repo) {
+  const branch = current(repo)
+  if (!branch) throw Error(existsSync(git(repo.cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'rebase-merge'))
     ? 'A rebase is still open. Fix the conflict markers yourself, git add the files, then run git rebase --continue. Run git rebase --abort only to report intents that cannot both hold'
     : 'Check out the branch first')
+  return steady(sourceOf(repo, branch))
+}
+function check(repo) {
+  const at = position(repo)
   const { items, read, decisions } = gather(repo, at.head)
-  return { branch: at.branch, mainBranch: repo.main, main: at.main, upToDate: at.upToDate, items, read, decisions,
-    next: at.upToDate ? 'Answer every item, then run ready.' : 'Run the read commands to see what main and your branch each did. Then run git rebase ' + repo.main + ' and fix the conflict markers yourself.' }
+  return { branch: at.branch, source: repo.source, main: at.main, upToDate: at.upToDate, items, read, decisions,
+    next: at.upToDate ? 'Answer every item, then run ready.' : 'Run the read commands to see what ' + repo.source + ' and your branch each did. Then run git rebase ' + repo.source + ' and fix the conflict markers yourself.' }
 }
 
 function ready(repo, file) {
   const at = position(repo)
-  if (!at.branch || at.branch === repo.main) throw Error('Run ready from the branch you want to land')
-  if (!at.upToDate) throw Error('Main moved. Run check, then git rebase ' + repo.main)
+  if (!at.branch || at.branch === repo.source) throw Error('Run ready from the branch you want to land')
+  if (!at.upToDate) throw Error(repo.source + ' moved. Run check, then git rebase ' + repo.source)
   if (git(repo.cwd, 'status', '--porcelain', '--untracked-files=no')) throw Error('Commit your changes first')
   const changed = new Set(lines(git(repo.cwd, 'diff', '--name-only', '--no-renames', '--diff-filter=d', at.main, 'HEAD')))
   const marked = lines(run(repo.cwd, ['grep', '-IlE', '^(<{7}|>{7}) ']).stdout).filter(f => changed.has(f)).slice(0, 10).join(', ')
@@ -638,7 +706,7 @@ function ready(repo, file) {
   // Backticks run as commands in Bash and vanish in PowerShell, so a message typed on the command line arrives damaged.
   const damaged = contracts.find(c => !/^none\b/i.test(c) && !/`[^`]+`/.test(c))
   if (damaged) throw Error('This Contract: line names nothing in backticks, or the shell removed them: ' + damaged +
-    '\nWrite the whole message to a file, then run git commit --amend -F FILE. For an older commit, squash: git reset --soft $(git merge-base ' + repo.main + ' HEAD), then commit again')
+    '\nWrite the whole message to a file, then run git commit --amend -F FILE. For an older commit, squash: git reset --soft $(git merge-base ' + repo.source + ' HEAD), then commit again')
   const { answers, tests } = json(file)
   const { items, before, decisions } = gather(repo, at.head)
   answered(items, answers)
@@ -651,38 +719,45 @@ function ready(repo, file) {
     return result
   })
   const now = position(repo)
-  if (now.head !== at.head || now.main !== at.main || git(repo.cwd, 'status', '--porcelain', '--untracked-files=no')) throw Error('Files or main changed during the tests. Run ready again')
-  const target = join(repo.dir, 'ready', key(at.main, at.tree) + '.json')
+  if (now.head !== at.head || now.main !== at.main || git(repo.cwd, 'status', '--porcelain', '--untracked-files=no')) throw Error('Files or ' + repo.source + ' changed during the tests. Run ready again')
+  const target = join(repo.dir, 'ready', key(repo, at.main, at.tree) + '.json')
   const worker = who() ?? 'unknown'
   writeJson(target, {
-    branch: at.branch, base: at.main, head: at.head, tree: at.tree, before, contracts, items, answers, decisions, tests: results,
+    branch: at.branch, source: repo.source, base: at.main, head: at.head, tree: at.tree, before, contracts, items, answers, decisions, tests: results,
     worker, workers: [...new Set([...(existsSync(target) ? json(target).workers : []), worker])], at: new Date().toISOString() })
   return { ready: at.branch, head: at.head, next: 'Hand the branch name to an independent reviewer.' }
 }
 
 function filed(repo, commit) {
   const base = git(repo.cwd, 'rev-parse', repo.ref), tree = git(repo.cwd, 'rev-parse', commit + '^{tree}')
-  const file = join(repo.dir, 'ready', key(base, tree) + '.json')
-  if (!existsSync(file)) throw Error('No ready record for these files against current ' + repo.main + '. The worker must run ready first')
+  const file = join(repo.dir, 'ready', key(repo, base, tree) + '.json')
+  if (!existsSync(file)) throw Error('No ready record for these files against current ' + repo.source + '. The worker must run ready first')
   return json(file)
 }
 
 function show(repo, branch) {
-  git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
   let record, stale
   try { record = filed(repo, 'refs/heads/' + branch) } catch (error) {
-    // The next worker still needs the findings after main or the branch moved.
+    // The next worker still needs the findings after the source branch or this one moved.
     const dir = join(repo.dir, 'ready')
     record = readdirSync(dir).filter(n => n.endsWith('.json')).map(n => json(join(dir, n)))
-      .filter(r => r.branch === branch).sort((a, b) => b.at.localeCompare(a.at))[0]
+      .filter(r => r.branch === branch && (r.source ?? repo.legacy) === repo.source).sort((a, b) => b.at.localeCompare(a.at))[0]
     if (!record) throw error
-    stale = 'This is an older record. The branch or ' + repo.main + ' moved, so it needs ready and a new verdict'
+    stale = 'This is an older record. The branch or ' + repo.source + ' moved, so it needs ready and a new verdict'
   }
-  return { ...(stale && { stale }), ...record, incoming: record.before.length ? 'git log ' + git(repo.cwd, 'merge-base', record.before[0], record.base) + '..' + record.base : null,
+  return { ...(stale && { stale }), ...record, source: repo.source, incoming: record.before.length ? 'git log ' + git(repo.cwd, 'merge-base', record.before[0], record.base) + '..' + record.base : null,
     compare: record.before.map(old => `git range-diff ${git(repo.cwd, 'merge-base', old, record.base)}..${old} ${record.base}..${record.head}`),
     verdicts: verdicts(repo, record.base, record.tree) }
 }
 
+// A reviewer's checkout holds no branch, so the ready record says which source it was filed for.
+function reviewed(repo, source) {
+  if (source && !repo.sources.includes(source)) throw Error(source + ' is not a source branch. Expected one of: ' + repo.sources.join(', '))
+  const all = (source ? [source] : repo.sources).map(name => aim(repo, name)), found = all.filter(at => { try { return filed(at, 'HEAD') } catch { return false } })
+  if (found.length > 1) throw Error('These files were filed for several source branches. Add --source NAME with the one from your brief: ' + found.map(at => at.source).join(', '))
+  if (!found.length && all.length !== 1) throw Error('No ready record for these files against any current source branch. The worker must run ready first')
+  return steady(found[0] ?? all[0])
+}
 function verdict(repo, file, name) {
   const record = filed(repo, 'HEAD')
   const reviewer = who(name)
@@ -697,7 +772,7 @@ function verdict(repo, file, name) {
   if (findings.some(f => f.blocking === false)) throw Error('Move findings that do not block the landing to notes')
   if (findings.length > 0 !== (result === 'FAIL')) throw Error('FAIL needs findings, and PASS cannot have any. Findings must be fixed before landing. Put the rest in notes')
   if (result !== 'FAIL') answered(record.items, answers)
-  const dir = join(repo.dir, 'verdicts', key(record.base, record.tree))
+  const dir = join(repo.dir, 'verdicts', key(repo, record.base, record.tree))
   mkdirSync(dir, { recursive: true })
   writeJson(join(dir, createHash('sha256').update(reviewer).digest('hex').slice(0, 32) + '.json'), { verdict: result, reviewer, base: record.base, head: record.head, tree: record.tree, checks, findings, notes, answers, at: new Date().toISOString() })
   return { verdict: result, branch: record.branch, head: record.head }
@@ -707,7 +782,7 @@ function decide(repo, branch, text) {
   const head = git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
   if (!says(text)) throw Error('Write the decision')
   if (inside(repo, head, repo.ref)) throw Error(branch + ' has no work of its own yet. Put the answer in the brief')
-  const row = JSON.stringify({ branch, head, main: git(repo.cwd, 'rev-parse', repo.ref), decision: text, at: new Date().toISOString() }) + '\n'
+  const row = JSON.stringify({ source: repo.source, branch, head, main: git(repo.cwd, 'rev-parse', repo.ref), decision: text, at: new Date().toISOString() }) + '\n'
   locked(repo, () => appendFileSync(join(repo.dir, 'decisions'), row))
   return { decided: branch }
 }
@@ -728,38 +803,39 @@ function holder(repo) {
     ?.split('\n')[0].slice('worktree '.length)
 }
 
-// In a project folder that is not a checkout, local main lives in its own locked folder, so cleaning up worktrees never takes it.
-// Puts the folder back when someone deleted it by hand.
-export function mainFolder(repo) {
-  const project = dirname(repo.common), path = join(project, 'main')
+// In a project folder that is not a checkout, every source branch lives in its own locked folder, named after the branch, so cleaning up worktrees never takes it.
+// Git never allows both demo and demo/x, so no folder ends up inside another. Puts the folder back when someone deleted it by hand.
+export function sourceFolder(repo) {
+  const project = dirname(repo.common), path = join(project, 'branches', repo.source)
   if (basename(repo.common) !== '.git' || git(project, 'rev-parse', '--is-bare-repository') !== 'true') return ''
   return locked(repo, () => {
     let at = holder(repo)
-    // Our own lock would keep a deleted checkout of main listed forever. A drive that is not connected may come back.
+    // Our own lock would keep a deleted checkout listed forever. A drive that is not connected may come back.
     if (at && resolve(at) !== path && !existsSync(at) && existsSync(parse(at).root) &&
-      git(project, 'worktree', 'list', '--porcelain').split('\n\n').some(w => w.startsWith('worktree ' + at + '\n') && w.includes('\nlocked ' + keepMain[2])))
+      git(project, 'worktree', 'list', '--porcelain').split('\n\n').some(w => w.startsWith('worktree ' + at + '\n') && ours.test(w)))
       if (!run(project, ['worktree', 'remove', '--force', '--force', at]).status) at = undefined
     if (at && (existsSync(join(at, '.git')) || resolve(at) !== path)) {
       // Someone made this folder by hand. Git refuses to lock it twice.
-      if (existsSync(join(at, '.git'))) run(project, ['worktree', 'lock', ...keepMain.slice(1), at])
+      if (existsSync(join(at, '.git'))) run(project, ['worktree', 'lock', ...keep.slice(1), at])
       return ''
     }
-    if (existsSync(path) && readdirSync(path).length) return `${path} is not empty, so local ${repo.main} has no folder of its own`
-    // Main stays where it is, so project hooks have no say in this.
-    git(project, ...noHooks, 'worktree', 'add', '--quiet', ...(at ? ['--force', '--force'] : []), ...keepMain, path, repo.main)
+    if (existsSync(path) && readdirSync(path).length) return `${path} is not empty, so local ${repo.source} has no folder of its own`
+    // The branch stays where it is, so project hooks have no say in this.
+    git(project, ...noHooks, 'worktree', 'add', '--quiet', ...(at ? ['--force', '--force'] : []), ...keep, path, repo.source)
     // The project's own hooks may have come with it.
-    install(project, repo.main)
+    install(project)
     return ''
   })
 }
-const keepMain = ['--lock', '--reason', 'Local main lives here and landing updates it. Never remove this folder']
+const keep = ['--lock', '--reason', 'A source branch lives here and landing updates it. Never remove this folder']
+// Also in the words of an earlier version.
+const ours = /\nlocked (?:A source branch|Local main) lives here/
 
-// Turns a project folder that is a checkout into one that only holds main/, worktrees/ and .audit/. Moves every file and deletes none.
+// Turns a project folder that is a checkout into one that only holds branches/, worktrees/ and .audit/. Moves every file and deletes none.
 // A step that fails puts everything back. The journal lets a second run finish after a crash, and stops landings until then.
-const stay = ['.git', 'main', 'worktrees', '.audit']
 // An address on a server, or a shorthand such as team:lib.git.
 const address = text => /^(?!file:|ext:)[\w.@+-]{2,}:(?!:)\S*$/i.test(text)
-// Git settings that may break when the files move to main/. Only what is clearly harmless passes, so a form nobody thought of stops layout and breaks nothing.
+// Git settings that may break when the files move to their branch folder. Only what is clearly harmless passes, so a form nobody thought of stops layout and breaks nothing.
 function strays(project, file) {
   if (!existsSync(file)) return []
   const real = realpathSync.native, away = (from, to) => { const way = relative(from, to); return way === '..' || way.startsWith('..' + sep) || isAbsolute(way) }
@@ -793,7 +869,13 @@ function strays(project, file) {
   return found
 }
 function layout(repo) {
-  const project = dirname(repo.common), path = join(project, 'main')
+  const project = resolve(dirname(repo.common)), started = half(repo) && json(journal(repo))
+  // An earlier version may have been stopped on the way to main/.
+  const to = started ? started.to ?? 'main' : 'branches/' + git(project, 'branch', '--show-current')
+  const path = join(project, to), branch = to === 'main' ? json(join(repo.dir, 'config.json')).sources[0] : to.slice('branches/'.length), ref = 'refs/heads/' + branch
+  const stay = ['.git', to.split('/')[0], 'worktrees', '.audit']
+  // A project's own branches/ must move out of the way before Git can create the checkout.
+  const original = join(project, 'branches'), staged = join(repo.dir, 'layout-branches'), inside = join(path, 'branches')
   const at = (...names) => names.filter(name => existsSync(join(repo.common, name)))
   // These steps are no work of the project, so its hooks have no say in them.
   const quiet = (...args) => git(project, ...noHooks, ...args)
@@ -830,27 +912,27 @@ function layout(repo) {
   }
   const plan = () => {
     if (basename(repo.common) !== '.git') throw Error('Expected the repository in the .git folder of the project')
-    if (git(project, 'branch', '--show-current') !== repo.main) throw Error('Check out ' + repo.main + ' in the project folder first')
+    if (!branch) throw Error('Check out a branch in the project folder first')
     const open = at('rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'index.lock')
     if (open.length) throw Error('Finish the open Git operation in the project folder first: ' + open.join(', '))
     if (run(project, ['config', '--get', 'core.worktree']).stdout.trim()) throw Error('A project with core.worktree set keeps its layout')
     if (at('modules').length || setting('core.sparseCheckout')) throw Error('A project with submodules or a sparse checkout keeps its layout')
-    if (existsSync(path)) throw Error(path + ' already exists')
+    if (existsSync(staged)) throw Error(staged + ' already exists')
     if (git(project, 'ls-files', '--', 'worktrees', '.audit')) throw Error('The project has its own files in worktrees/ or .audit/')
     const inner = lines(git(project, 'worktree', 'list', '--porcelain')).filter(l => l.startsWith('worktree ')).map(l => relative(project, l.slice(9)))
-      .filter(p => p && !isAbsolute(p) && !['..', ...stay].includes(p.split(sep)[0]))
+      .filter(p => p && !isAbsolute(p) && (!['..', ...stay].includes(p.split(sep)[0]) || p.split(sep)[0] === 'branches'))
     if (inner.length) throw Error('Move or remove these worktrees first: ' + inner.join(', '))
     const found = configs().flatMap(file => strays(project, file))
-    if (found.length) throw Error('Nothing changed. The files of the project move to main/, and these Git settings may stop working. Write them down, remove them and run layout again. Then set them again, with full paths to where the files are now:\n' + found.join('\n'))
+    if (found.length) throw Error('Nothing changed. The files of the project move to ' + to + '/, and these Git settings may stop working. Write them down, remove them and run layout again. Then set them again, with full paths to where the files are now:\n' + found.join('\n'))
     // The project folder itself, the next worker, and every checkout there is.
     const checkouts = [project, join(project, 'worktrees', 'next'), ...lines(git(project, 'worktree', 'list', '--porcelain')).filter(l => l.startsWith('worktree ')).map(l => resolve(l.slice(9))).filter(dir => dir !== resolve(project))]
-    writeJson(journal(repo), { before: status(project), found: checkouts.map(dir => ({ dir, ...projectHooks(dir) })), hooks: json(join(repo.dir, 'config.json')).previousHooksPath })
+    writeJson(journal(repo), { to, branches: existsSync(original), before: status(project), found: checkouts.map(dir => ({ dir, ...projectHooks(dir) })), hooks: json(join(repo.dir, 'config.json')).previousHooksPath })
   }
   // Git ignores these files in a bare project, so one that another program holds open can wait for the next run.
   const tidy = () => { for (const name of indexes(repo.common)) try { rmSync(join(repo.common, name), { force: true }) } catch (error) { if (!busy(error)) throw error } }
   // The next clone, and Git commands in the project folder, start from HEAD.
-  const head = () => { if (git(project, 'symbolic-ref', 'HEAD') !== repo.ref) quiet('symbolic-ref', 'HEAD', repo.ref) }
-  const hooks = path => { const file = join(repo.dir, 'config.json'), config = json(file), next = path(json(journal(repo)).hooks, config); if (next && next !== config.previousHooksPath) writeJson(file, { ...config, previousHooksPath: next }); install(project, repo.main) }
+  const head = () => { if (git(project, 'symbolic-ref', 'HEAD') !== ref) quiet('symbolic-ref', 'HEAD', ref) }
+  const hooks = path => { const file = join(repo.dir, 'config.json'), config = json(file), next = path(json(journal(repo)).hooks, config); if (next && next !== config.previousHooksPath) writeJson(file, { ...config, previousHooksPath: next }); install(project) }
   const admins = join(repo.common, 'worktrees')
   const configs = () => [join(repo.common, 'config'), join(repo.common, 'config.worktree'), ...(existsSync(admins) ? readdirSync(admins).map(name => join(admins, name, 'config.worktree')).filter(existsSync) : [])]
   // What belongs to the checkout itself: its own settings, and the log of where it was.
@@ -864,6 +946,7 @@ function layout(repo) {
   const undo = () => {
     if (bare().stdout.trim() === 'true' && bare('false').status) throw Error('Git could not change core.bare')
     if (existsSync(path)) {
+      if (json(journal(repo)).branches && existsSync(inside) && !existsSync(staged)) place(inside, staged)
       const names = readdirSync(path).filter(name => name !== '.git')
       single(project, names)
       move(path, project, names)
@@ -874,6 +957,9 @@ function layout(repo) {
       }
       rmdirSync(path)
     }
+    // The folders above it, as far as they are empty.
+    for (let above = dirname(path); above !== project; above = dirname(above)) if (existsSync(above) && !readdirSync(above).length) rmdirSync(above)
+    if (json(journal(repo)).branches && existsSync(staged) && !existsSync(original)) place(staged, original)
     head()
     hooks(was => was)
     close(repo)
@@ -881,10 +967,12 @@ function layout(repo) {
   return locked(repo, () => {
     if (!half(repo)) {
       close(repo)
-      if (setting('core.bare')) { tidy(); head(); return { layout: project, main: path, next: 'The project folder already has this layout.' } }
+      if (setting('core.bare')) { tidy(); return { layout: project.replaceAll('\\', '/'), next: rehome(repo, project) } }
       if (existsSync(journal(repo))) throw Error('Nothing changed. Another program holds ' + journal(repo) + ' open. Close it and try again')
       plan()
     }
+    const ownBranches = json(journal(repo)).branches
+    if (ownBranches && !existsSync(staged) && !existsSync(join(path, '.git'))) place(original, staged)
     // Only a rerun can find a file in both places. Stop before touching anything, so the user can clear it.
     if (existsSync(path)) single(path, files())
     try {
@@ -892,18 +980,19 @@ function layout(repo) {
       // Until the first file moves, start over, because a crash may have left a worktree that Git only half made.
       if (!existsSync(path) || readdirSync(path).every(name => name === '.git')) {
         if (existsSync(join(path, '.git'))) detach()
-        quiet('worktree', 'add', '--quiet', '--force', '--force', '--no-checkout', ...keepMain, path, repo.main)
+        quiet('worktree', 'add', '--quiet', '--force', '--force', '--no-checkout', ...keep, path, branch)
         copyIndex(repo.common, admin())
         copyOwn(admin())
       }
       move(project, path, files())
+      if (ownBranches && existsSync(staged)) { single(path, ['branches']); place(staged, inside) }
       const set = bare('true')
       if (set.status || git(project, 'rev-parse', '--is-bare-repository') !== 'true') throw Error('Git did not accept core.bare. ' + set.stderr)
       if (status(path) !== json(journal(repo)).before) throw Error('Git sees different files after the move')
       head()
-      hooks((was, { hooksFromMain }) => !was ? was : hooksFromMain && !stay.includes(was.split('/')[0]) ? 'main/' + was : was)
+      hooks((was, { hooksFromMain }) => !was ? was : hooksFromMain && !stay.includes(was.split('/')[0]) ? to + '/' + was : was)
       // Links and relative paths can lead somewhere else after the move. Trying it is the only sure test.
-      // In main/, each hook is looked up from there first and then from the project folder.
+      // In the branch folder, each hook is looked up from there first and then from the project folder.
       const now = dir => Object.entries(dir === project ? { ...projectHooks(project).hooks, ...projectHooks(path).hooks } : projectHooks(dir).hooks).sort().join()
       const lost = (json(journal(repo)).found ?? []).find(({ dir, hooks }) => now(dir) !== Object.entries(hooks).sort().join())
       if (lost) throw Object.assign(Error('The setting core.hooksPath would no longer lead to the same project hooks after the move. ' + (lost.full ? 'Run git config core.hooksPath "' + lost.full.replaceAll('\\', '/') + '"' : 'Give it a full path') + ' and run layout again'), { clear: true })
@@ -913,8 +1002,53 @@ function layout(repo) {
     }
     close(repo)
     tidy()
-    return { layout: project, main: path, next: 'Local main and every file of the project folder are now in main/. Tools that saved an absolute path, such as a Python virtual environment, need a fresh install.' }
+    if (to === 'main') return { layout: project, next: rehome(repo, project) }
+    pointers(project, path)
+    return { layout: project.replaceAll('\\', '/'), folder: path, next: 'Local ' + branch + ' and every file of the project folder are now in ' + to + '/. Tools that saved an absolute path, such as a Python virtual environment, need a fresh install.' }
   })
+}
+
+function pointers(project, folder) {
+  for (const name of ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']) {
+    if (!existsSync(join(folder, name)) || existsSync(join(project, name))) continue
+    writeFileSync(join(project, name), 'Ask which source branch to use unless the user already named it. Read branches/<name>/' + name + ' in that source branch before working.\n', { flag: 'wx' })
+  }
+}
+
+// An earlier version kept its one branch in main/. Moves it next to the others.
+function rehome(repo, project) {
+  const old = git(project, 'worktree', 'list', '--porcelain').split('\n\n').map(lines).find(rows => resolve(rows[0].slice(9)) === join(project, 'main'))
+  const branch = old?.find(row => row.startsWith('branch '))?.slice('branch refs/heads/'.length), to = 'branches/' + branch
+  if (!branch || !existsSync(join(project, 'main'))) {
+    for (const folder of folders(repo.common).all) pointers(project, join(project, folder))
+    return 'The project folder already has this layout.'
+  }
+  if (existsSync(join(project, to))) throw Error(to + ' already exists')
+  mkdirSync(dirname(join(project, to)), { recursive: true })
+  git(project, ...noHooks, 'worktree', 'move', '--force', '--force', 'main', to)
+  const file = join(repo.dir, 'config.json'), config = json(file)
+  if (config.hooksFromMain && config.previousHooksPath.startsWith('main/')) writeJson(file, { ...config, previousHooksPath: to + config.previousHooksPath.slice('main'.length) })
+  install(project)
+  pointers(project, join(project, to))
+  return 'main/ is now ' + to + '/. Tools that saved an absolute path, such as a Python virtual environment, need a fresh install.'
+}
+
+// The branch the user chose for each chat. The chat cannot choose it by itself: only the continuity command writes here, after it found the user's own words in T3.
+const picks = repo => existsSync(join(repo.dir, 'picks.json')) ? json(join(repo.dir, 'picks.json')) : {}
+export const picked = (repo, thread) => { const pick = picks(repo)[thread]; return repo.sources.includes(pick?.source) ? pick.source : undefined }
+export const choose = (repo, thread, source, said) => locked(repo, () => writeJson(join(repo.dir, 'picks.json'), { ...picks(repo), [thread]: { source, said, at: new Date().toISOString() } }))
+
+// Ends the protection of a branch. The branch itself stays.
+export function release(repo) {
+  const file = join(repo.dir, 'config.json'), config = settings(file)
+  locked(repo, () => {
+    const chats = Object.entries(picks(repo)).filter(([, pick]) => pick.source !== repo.source)
+    writeJson(join(repo.dir, 'picks.json'), Object.fromEntries(chats))
+  })
+  writeJson(file, { ...config, sources: config.sources.filter(source => source !== repo.source) })
+  install(repo.cwd)
+  rmSync(lastFile(repo.dir, repo.source), { force: true })
+  return { released: repo.source, next: 'Anyone can move this branch again. Chats that work on it must pick a source branch before they start or land more work.' }
 }
 
 // The user's way past the gate. The remembered commit moves too, so later landings keep working.
@@ -930,15 +1064,27 @@ export function override(repo, commit, reason) {
   }
   else git(repo.cwd, ...open, 'update-ref', repo.ref, to, from)
   repo.remember(to)
-  appendFileSync(join(repo.dir, 'overrides'), JSON.stringify({ from, to, reason, at: new Date().toISOString() }) + '\n')
-  return { main: to, from, next: 'This commit had no review. Every branch must run check again.' }
+  appendFileSync(join(repo.dir, 'overrides'), JSON.stringify({ source: repo.source, from, to, reason, at: new Date().toISOString() }) + '\n')
+  return { source: repo.source, main: to, from, next: 'This commit had no review. Every branch must run check again.' }
+}
+
+// Where the backup goes: to the branch this one tracks on a remote, or to the same name on origin.
+function backupTo(repo) {
+  const known = lines(git(repo.cwd, 'remote')), at = name => run(repo.cwd, ['config', '--get', 'branch.' + repo.source + '.' + name]).stdout.trim()
+  const remote = at('remote'), merge = at('merge')
+  if (known.includes(remote) && merge.startsWith('refs/heads/')) return { remote, name: merge }
+  return known.includes('origin') ? { remote: 'origin', name: repo.ref } : {}
 }
 
 function land(repo, branch) {
+  // Without a thread, the user runs this in their own terminal.
+  const chat = who(), mine = chat && picked(repo, chat)
+  if (chat && mine !== repo.source) throw Error(branch + ' starts from ' + repo.source + ', but this chat ' + (mine ? 'works on ' + mine : 'has no source branch') +
+    '. Ask the user before you land it there, then pick ' + repo.source + ' with the source command of the continuity plugin')
   const head = git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
   const config = json(join(repo.dir, 'config.json'))
-  mainFolder(repo)
-  // One landing at a time, so a second one never starts between main moving and the hook remembering it.
+  sourceFolder(repo)
+  // One landing at a time, so a second one never starts between the branch moving and the hook remembering it.
   const from = locked(repo, () => {
     sort(repo)
     const now = git(repo.cwd, 'rev-parse', repo.ref)
@@ -951,7 +1097,7 @@ function land(repo, branch) {
       git(root, 'merge', '--ff-only', '--no-overwrite-ignore', head)
     }
     else git(repo.cwd, 'push', '--quiet', '.', head + ':' + repo.ref)
-    if (git(repo.cwd, 'rev-parse', repo.ref) !== head) throw Error('Main did not move to ' + head)
+    if (git(repo.cwd, 'rev-parse', repo.ref) !== head) throw Error(repo.source + ' did not move to ' + head)
     // Whatever this branch still carried along is done. Its next commit is new work.
     const known = positions(repo), state = known['refs/heads/' + branch]
     if (state?.left) { delete state.left; writeJson(join(repo.dir, 'logs.json'), known) }
@@ -959,38 +1105,43 @@ function land(repo, branch) {
   })
   prune(repo)
   let backup = 'no origin'
-  if (lines(git(repo.cwd, 'remote')).includes('origin')) {
-    // In a project folder that is not a checkout, project hooks need main/. But a relative address starts from the folder.
+  const { remote, name } = backupTo(repo)
+  if (remote) {
+    // In a project folder that is not a checkout, project hooks need the branch folder. But a relative address starts from the folder.
     const project = dirname(repo.common), root = basename(repo.common) === '.git' && git(project, 'rev-parse', '--is-bare-repository') === 'true' && holder(repo)
-    const urls = at => run(at, ['remote', 'get-url', '--push', '--all', 'origin']).stdout
+    const urls = at => run(at, ['remote', 'get-url', '--push', '--all', remote]).stdout
     const near = root && (urls(root) !== urls(project) || lines(urls(project)).some(url => !/^~|^[^\\/]{2,}:/.test(url) && !isAbsolute(url)))
-    const pushed = run(near ? project : root || repo.cwd, ['push', '--quiet', 'origin', repo.ref + ':' + repo.ref])
+    const pushed = run(near ? project : root || repo.cwd, ['push', '--quiet', remote, repo.ref + ':' + name])
     backup = pushed.status ? 'FAILED: ' + pushed.stderr.trim().slice(0, 300) : 'pushed'
   }
   const notes = verdicts(repo, from, git(repo.cwd, 'rev-parse', head + '^{tree}')).flatMap(v => v.notes ?? [])
-  return { landed: branch, from, main: head, backup, notes, next: 'Every other branch must run check again.' }
+  return { landed: branch, on: repo.source, from, main: head, backup, notes, next: 'Every other branch that starts from ' + repo.source + ' must run check again.' }
 }
 
-const usage = 'Expected install MAIN, check, ready FILE, show BRANCH, verdict FILE, decide BRANCH "text", land BRANCH, layout or, for the user only, override COMMIT "reason"'
+const usage = 'Expected install [SOURCE], check, ready FILE, show BRANCH, verdict FILE, decide BRANCH "text", land BRANCH, layout or, for the user only, override COMMIT "reason" or release SOURCE'
 export function landing(args, cwd = process.cwd()) {
   // The command comes first, because the guard reads it there.
-  const [verb, ...rest] = args, at = rest.indexOf('--as')
-  const name = at < 0 ? undefined : rest.splice(at, 2)[1]
+  const [verb, ...rest] = args, option = flag => { const at = rest.indexOf(flag); return at < 0 ? undefined : rest.splice(at, 2)[1] }
   if (verb === 'install') return { installed: install(cwd, rest[0]) }
+  if (verb === 'gate') return gate(open(cwd), ...rest)
+  // Moving the files needs the tool, but no source branch yet.
+  if (verb === 'layout' && !existsSync(join(git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'pstack/config.json'))) install(cwd)
+  const name = option('--as'), source = option('--source')
+  if (['check', 'ready', 'verdict', 'land', 'show', 'decide', 'layout'].includes(verb)) attend(open(cwd))
   const repo = open(cwd)
-  if (verb === 'gate') return gate(repo, ...rest)
-  const strict = ['check', 'ready', 'verdict', 'land'].includes(verb)
-  if (strict || ['show', 'decide', 'layout'].includes(verb)) attend(repo, strict)
-  if (verb === 'check') return check(repo)
-  if (verb === 'ready' && rest[0]) return ready(repo, resolve(cwd, rest[0]))
-  if (verb === 'show' && rest[0]) return show(repo, rest[0])
-  if (verb === 'verdict' && rest[0]) return verdict(repo, resolve(cwd, rest[0]), name)
-  if (verb === 'decide' && rest.length === 2) return decide(repo, ...rest)
-  if (verb === 'land' && rest[0]) return land(repo, rest[0])
+  if (verb === 'check') return check(here(repo))
+  if (verb === 'ready' && rest[0]) return ready(here(repo), resolve(cwd, rest[0]))
+  if (verb === 'show' && rest[0]) return show(sourceOf(repo, rest[0]), rest[0])
+  if (verb === 'verdict' && rest[0]) return verdict(reviewed(repo, source), resolve(cwd, rest[0]), name)
+  if (verb === 'decide' && rest.length === 2) return decide(sourceOf(repo, rest[0]), ...rest)
+  if (verb === 'land' && rest[0]) return land(steady(sourceOf(repo, rest[0])), rest[0])
   if (verb === 'layout') return layout(repo)
-  if (verb === 'override' && rest[0]) {
-    if (!process.stdin.isTTY) throw Error('Only the user may override the gate, from their own terminal. If you are the user and this is Git Bash, put winpty in front of the command')
-    return override(repo, ...rest)
+  if (['override', 'release'].includes(verb) && rest[0]) {
+    if (!process.stdin.isTTY || who()) throw Error('Only the user may ' + verb + (verb === 'override' ? ' the gate' : ' a source branch') + ', from their own terminal. If you are the user and this is Git Bash, put winpty in front of the command')
+    const named = verb === 'release' ? rest[0] : source ?? (repo.sources.length === 1 ? repo.sources[0] : undefined)
+    if (!repo.sources.includes(named)) throw Error('Name one source branch' + (verb === 'override' ? ' with --source' : '') + ': ' + repo.sources.join(', '))
+    attend(repo)
+    return verb === 'release' ? release(aim(repo, named)) : override(aim(repo, named), ...rest)
   }
   throw Error(usage)
 }

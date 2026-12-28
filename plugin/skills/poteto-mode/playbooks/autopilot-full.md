@@ -4,7 +4,7 @@ Follow [Landing](landing.md) for every branch.
 
 1. **The operator's gates come first.** The grant covers only the queue's items, so items the operator names as theirs and branches outside the queue stop after their review. A request to state the plan is not a go.
 2. Give each branch one implementation owner. Require the project checks and a commit with a `Contract:` line.
-3. Run owners in parallel from local main. Have each return decisions, evidence, child IDs and expected runtimes for the main chat to record in `.audit/poteto/<active-main-record-id>/decisions.tsv`.
+3. Run owners in parallel from the source branch. Have each return decisions, evidence, child IDs and expected runtimes for the main chat to record in `.audit/poteto/<active-main-record-id>/decisions.tsv`.
 4. For the next branch, require `landing check`, reconciliation and `ready`. Have an independent reviewer inspect the detached head and file `verdict`.
 5. The main chat runs `landing land` after a pass. Report backup failures. Repeat from step 4 for the next branch.
 6. **Run the root layer.** Anything that loosens a gate, such as a raised budget or an allowlist entry, needs a verifier's proof and then your fresh countersign, because the owner is the one who wants green. Under a grant that covers approvals, that countersign is the approval, and the owner's record of it points at your countersign for a lane to check. A disabled or soft-failed check always comes out, because it stops guarding every case. Never give or bypass an approval the forge enforces, because no countersign covers it.

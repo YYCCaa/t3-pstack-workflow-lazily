@@ -10,7 +10,7 @@ For a desktop T3 delegation, first run `node "<absolute CLI path>" worker` alone
 
 Registration returns your ID, pinned models and home in `active.cwd`. This is your working folder. Leave the starting directory unchanged, even if T3 supplied a checkout. Use absolute edit paths. Set the working directory on every shell call with `workdir`, `cd`, `Set-Location` or `git -C`. Read anywhere. Keep your changes in your home. Use native tools for files and commands.
 
-Implementers receive a worktree on a new branch. Other roles receive a folder under `.audit/`. For a separate checkout, run `git -C PROJECT worktree add --detach HOME REVISION` while your folder is empty. Check the requested head and base. Report your home and results to the parent.
+Implementers receive a worktree on a new branch that tracks the source picked by the main chat. Run `landing check` to see `source`. Keep that upstream. If the pick is missing or wrong, tell the main chat. Workers cannot pick. Other roles receive a folder under `.audit/`. For a separate checkout, run `git -C PROJECT worktree add --detach HOME REVISION` while your folder is empty. Check the requested head and base. Report your home and results to the parent.
 
 Registration retries return the same ID. On recovery run `status`. Stop on a missing or revoked assignment. Never start a main task or another worker.
 

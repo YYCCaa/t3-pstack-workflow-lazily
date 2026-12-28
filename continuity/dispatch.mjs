@@ -78,7 +78,8 @@ export function prepareDispatch(dir) {
     )
   write(shared, common.trimEnd() + '\n')
 
-  const brief = 'Start each desktop brief with the standalone worker command from Task continuity. ' +
+  const brief = 'Before delegating implementation, record the branch the user named with `source`. If they named none, ask them. Never choose. ' +
+    'Start each desktop brief with the standalone worker command from Task continuity. ' +
     'Tell the worker to use the returned home and read `<plugin root>/skills/poteto-mode/worker.md` in its own host plugin.'
   const rules = original
     .slice(subagents, reply)

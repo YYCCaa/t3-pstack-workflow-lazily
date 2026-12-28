@@ -37,13 +37,13 @@ export function t3Fixture(home) {
       JSON.stringify({ createdBy, role, createdAt, text }))
   }
 
-  function turn(thread, author = 'user') {
+  function turn(thread, author = 'user', text = '') {
     const id = ++serial
     run(
       `INSERT INTO ${prefix}messages VALUES (?,?,?)`,
       'm' + id,
       thread,
-      JSON.stringify({ createdBy: author }),
+      JSON.stringify({ role: 'user', createdBy: author, text }),
     )
     run(
       `INSERT INTO ${prefix}runs VALUES (?,?,?,'running',?,NULL,?)`,

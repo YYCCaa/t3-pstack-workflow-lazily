@@ -14,10 +14,14 @@ export function prepareGit(dir) {
     'Expected the original pstack 3.1.2 worktree audit',
   )
   const updated = source
-    .replace('#   Without it', '#   With a landing gate, local main always wins. Otherwise, without it')
+    .replace('#   Without it', '#   With a landing gate, its source branches always win. Otherwise, without it')
     .replace('if [ -z "$base" ]; then', `gate=$(git rev-parse --path-format=absolute --git-common-dir)/pstack
-if [ -f "$gate/config.json" ]; then
-	base=refs/heads/$(cat "$gate/branch") || exit 1
+sources=""
+list="$gate/sources"
+[ -f "$list" ] || list="$gate/branch"
+if [ -s "$list" ]; then
+	sources=$(sed 's#^#refs/heads/#' "$list") || exit 1
+	base=refs/heads/$(head -n 1 "$list")
 	fetch=""
 fi
 if [ -z "$base" ]; then`)
@@ -27,9 +31,16 @@ if [ -z "$base" ]; then`)
       '\t# Only ancestry proves this exact head merged.',
     )
     .replace(' || [ "$pr" != "-" ]', '')
-    // Local main has its own folder. It is never a candidate.
-    .replace('[ "$wt" = "$main_wt" ] && continue', '$&\n\t[ "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null)" = "$base" ] && continue')
+    // The folders of source branches are never candidates.
+    .replace('[ "$wt" = "$main_wt" ] && continue', '$&\n\tcase "$wt" in "$main_wt"/branches/*) continue ;; esac\n' +
+      '\t[ -n "$sources" ] && printf \'%s\\n\' "$sources" | grep -qxF "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null || echo detached)" && continue')
+    .replace(/\tgit merge-base --is-ancestor "\$head" "\$base_ref" 2>\/dev\/null && merged=YES \|\| merged=no/, `\tmerged=no
+	while IFS= read -r landed; do
+		git merge-base --is-ancestor "$head" "$landed" 2>/dev/null && merged=YES
+	done <<< "\${sources:-$base_ref}"`)
+    .replace('echo "# base: $base"', 'echo "# base: $(printf \'%s\' "${sources:-$base}" | tr \'\\n\' \' \')"')
   assert.doesNotMatch(updated, /\[ "\$pr" != "-" \]|real signal/)
+  for (const text of [/while IFS= read -r landed/, /# base: \$\(printf/, /grep -qxF/]) assert.match(updated, text)
   assert.match(updated, /elif \[ "\$merged" = YES \]; then bucket=safe/)
   writeFileSync(file, updated)
 }

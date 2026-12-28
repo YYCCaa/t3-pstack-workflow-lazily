@@ -76,7 +76,7 @@ Omit `isolation` on local `delegate_task` calls. Registration creates the same h
 
 Use the [project layout and setup commands](main.md#project-layout). Registration uses the T3 project root. It names homes after thread IDs and returns the absolute path in `active.cwd`.
 
-- Implementers get `worktrees/<name>` on `t3/<name>` from local main. Origin is a backup after initial registration.
+- Implementers get `worktrees/<name>` on `t3/<name>` tracking the source branch the user picked for the main chat.
 - Other roles get `.audit/<role>/<name>`. Review maps to auditor and test to tester. Use native reads and commands. Make edits in your home. For verification, add a detached worktree there with `git -C PROJECT worktree add --detach HOME REVISION`.
 
 The hook matches the parent request to the assignment, provider and run. It rejects stale or conflicting assignments. A Poteto parent can list workers with `status`. Registration leaves ordinary parents outside Poteto mode.
@@ -109,7 +109,7 @@ node "<absolute plugin root>/hooks/continuity.mjs" read "src/file.mjs"
 For these optional MXC checks, add a detached worktree at the root of your home first. Use the same executable and plugin path as registration.
 
 ```text
-node "<absolute plugin root>/hooks/continuity.mjs" verify git diff main HEAD
+node "<absolute plugin root>/hooks/continuity.mjs" verify git diff SOURCE HEAD
 node "<absolute plugin root>/hooks/continuity.mjs" verify git show HEAD
 node "<absolute plugin root>/hooks/continuity.mjs" verify node --test
 ```
@@ -173,15 +173,19 @@ A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the p
 
 ### Local landing
 
-On first registration, Git's default branch on origin names the local landing branch. Without origin, registration selects `main` or `master`. If neither exists, it uses the only local branch. With several, it stops until `git config pstack.main BRANCH` names one. Registration creates a missing branch from origin or fast-forwards a strictly behind branch once. A checked-out branch must have a clean worktree. Registration reports dirty, ahead or diverged local branches and keeps their commits. Empty projects can still host non-writing workers. In a bare project, registration also puts local main in `main/`, locked with `git worktree lock`, and restores that folder if someone deleted it. It locks a folder that already holds local main, and moves on to `main/` when that folder was deleted. `landing layout` gives a checkout project the same layout. It stops first and names every local Git setting that is not clearly harmless, such as a path into the project folder. Its journal, `pstack/layout.json`, stops landings while files are half moved. When another program holds the journal open at the end, `pstack/layout.done` marks it as finished.
+Before delegating implementation, run `source BRANCH "the user's exact words"` with the continuity CLI. Use the name from a user message or question answer in this chat. If none is given, run `source` and ask with branch choices. Never choose. Add `--from START` to create a branch. Workers cannot pick. Reviews and research need no pick.
 
-The gate and records live under `<shared git dir>/pstack/`. Registration refreshes the shipped tool and hooks without changing review records or consulting origin again. Existing hooks continue to run. For custom hooks, `config.json` remembers the previous path and the managed hooks forward arguments and stdin from each worktree. If another tool resets `core.hooksPath`, the next registration or landing command restores it. If main moved meanwhile, landing stops until the user accepts that move with `override`. With a custom hooks folder, moving the project turns off both the gate and the project's hooks until then, because Git only accepts an absolute path there.
+The pick fetches the branch's upstream or the same name on origin. It fast-forwards a branch that is behind. If both sides have new commits, have a worker merge the remote through Landing. Report unreachable remotes and continue locally.
+
+Each protected branch has a locked checkout under `branches/<name>/` in a bare project. Run `landing layout` to move an existing checkout or an old `main/` there. Rerun it after a crash. It preserves staged, untracked and ignored files and stops if a Git setting makes the move unsafe. Existing single-branch gates keep their history.
+
+The gate and records live under `<shared git dir>/pstack/`. Registration refreshes the shipped tool and hooks without changing review records or consulting origin again. Existing hooks continue to run. For custom hooks, `config.json` remembers the previous path and the managed hooks forward arguments and stdin from each worktree. If another tool resets `core.hooksPath`, the next registration or landing command restores it. If a source branch moved meanwhile, landing stops until the user accepts that move with `override`. With a custom hooks folder, moving the project turns off both the gate and the project's hooks until then, because Git only accepts an absolute path there.
 
 Git starts a shell for every ref change once a `reference-transaction` hook exists. On Windows that adds a fraction of a second to a commit or checkout, and about a minute to a fetch that brings in a thousand new branches. Provider guards reject direct writes to those folders and commands overriding the hooks path.
 
-Follow [Landing](landing.md). The worker commits with a `Contract:` line, runs `check`, reconciles with local main and files `ready` with test commands and answers. An independent reviewer runs `show` and files `verdict` in a detached checkout. The verdict is PASS or FAIL. Findings mean FAIL, and both can carry notes. The gate requires a pass for the exact tree against current local main. History comes from Git's log of each branch, which registration turns on with `core.logAllRefUpdates` and keeps as long as the branch with `gc.refs/heads/*.reflogExpire`. Someone who empties these logs by hand can lose links between old and new work. The hook saves the log of a branch before Git deletes it. History follows a branch through rebases, squashes, renames and resets to main. It does not follow commits picked onto a new branch. The main chat records decisions with `decide` and runs `land` one branch at a time. Report failed origin backups. Local main remains authoritative.
+Follow [Landing](landing.md). The worker commits with a `Contract:` line, runs `check`, reconciles with the source branch and files `ready` with test commands and answers. An independent reviewer runs `show` and files `verdict` in a detached checkout. The verdict is PASS or FAIL. Findings mean FAIL, and both can carry notes. The gate requires a pass for the exact tree against the current source tip. History comes from Git's log of each branch, which registration turns on with `core.logAllRefUpdates` and keeps as long as the branch with `gc.refs/heads/*.reflogExpire`. Someone who empties these logs by hand can lose links between old and new work. The hook saves the log of a branch before Git deletes it. History follows a branch through rebases, squashes, renames and resets to the source branch. It does not follow commits picked onto a new branch. The main chat records decisions with `decide` and runs `land` one branch at a time. Report failed backups. The local source remains authoritative.
 
-Both the audit and clean check use local main once registered. The clean check skips ignored files and checks the linked checkout, tracked changes, untracked files, merge ancestry and reflog. Check T3 for pinned chats separately before removing a worktree. The overlay removes the pull request playbooks, skills and watcher. When the user asks for a pull request, use T3's own pull request tools.
+The audit and clean check accept work merged into any protected source branch. Keep every source folder. The clean check skips ignored files and checks the linked checkout, tracked changes, untracked files, merge ancestry and reflog. Check T3 for pinned chats separately before removing a worktree. The overlay removes the pull request playbooks, skills and watcher. When the user asks for a pull request, use T3's own pull request tools.
 
 ## Check or restore the installation
 

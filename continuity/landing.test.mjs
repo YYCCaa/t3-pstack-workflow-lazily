@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, uti
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { cli, lab } from './landing-fixture.mjs'
-import { open, override } from './landing.mjs'
+import { aim, open, override } from './landing.mjs'
 
 const ids = result => result.items.map(i => i.id)
 
@@ -126,7 +126,7 @@ test('landing stops when main moved while the gate was off', t => {
   l.git('-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'direct')
   l.git('checkout', '-qb', 'topic'); l.commit('a.js', 'a\n', 'a\n\nContract: none')
   assert.match(l.tool(['ready', l.file([])]).stderr, /moved from .* without a review/)
-  override(open(l.dir), 'main', 'I made this commit')
+  override(aim(open(l.dir), 'main'), 'main', 'I made this commit')
   l.landNow('topic')
 })
 
@@ -199,8 +199,8 @@ test('only the user can override, and landing works afterwards', t => {
   l.git('checkout', '-qb', 'quick', 'main'); const quick = l.commit('q.js', 'q\n', 'quick fix')
   assert.match(l.tool(['override', 'quick', 'urgent fix']).stderr, /Only the user/)
   l.git('checkout', '-q', 'main')
-  assert.throws(() => override(open(l.dir), 'quick', ''), /reason/)
-  assert.equal(override(open(l.dir), 'quick', 'urgent fix').main, quick)
+  assert.throws(() => override(aim(open(l.dir), 'main'), 'quick', ''), /reason/)
+  assert.equal(override(aim(open(l.dir), 'main'), 'quick', 'urgent fix').main, quick)
   assert.equal(l.main(), quick)
   assert.equal(l.git('status', '--porcelain'), '')
   l.git('checkout', '-qb', 'next', 'main'); l.commit('n.js', 'n\n', 'n\n\nContract: none')
@@ -271,7 +271,7 @@ test('landing never overwrites an ignored file', t => {
   l.ok(['ready', l.file([])]); l.ok(['verdict', l.pass([])], 'reviewer')
   l.git('checkout', '-q', 'main'); l.put('.env', 'secret\n')
   assert.notEqual(l.tool(['land', 'topic']).status, 0)
-  assert.throws(() => override(open(l.dir), 'topic', 'urgent fix'), /\.env/)
+  assert.throws(() => override(aim(open(l.dir), 'main'), 'topic', 'urgent fix'), /\.env/)
   assert.equal(readFileSync(join(l.dir, '.env'), 'utf8'), 'secret\n')
   rmSync(join(l.dir, '.env')); l.ok(['land', 'topic'])
 })
@@ -344,7 +344,7 @@ test('commands work from a subfolder', t => {
 
 test('workers can check and rewrite branches while others land', async t => {
   const l = lab(t)
-  const go = (args, cwd) => new Promise(done => { let err = ''; const c = spawn(args[0], args.slice(1), { cwd, env: { ...process.env, T3CODE_THREAD_ID: 'w', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@b' } }); c.stderr.on('data', d => { err += d }); c.on('close', code => done({ code, err })) })
+  const go = (args, cwd) => new Promise(done => { let err = ''; const c = spawn(args[0], args.slice(1), { cwd, env: { ...process.env, T3CODE_THREAD_ID: 'worker', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@b', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@b' } }); c.stderr.on('data', d => { err += d }); c.on('close', code => done({ code, err })) })
   l.git('checkout', '-qb', 'topic', 'main'); l.commit('use.js', "import { wrap } from './lib.js'\nexport const shout = wrap('x')\n", 'use wrap\n\nContract: none')
   l.ok(['decide', 'topic', 'Keep the box around text'])
   l.git('checkout', '-qb', 'rename', 'main'); l.commit('lib.js', 'export function boxWrap(text) {\n  return text\n}\n', 'rename\n\nContract: none'); l.landNow('rename')

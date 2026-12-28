@@ -24,11 +24,12 @@ function git(cwd, args, input = '') {
   }).trimEnd()
 }
 
-function cleanupBase(repo) {
+// The branches that count as finished work. Work inside any of them is safe to remove.
+function cleanupBases(repo) {
   const config = resolve(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'pstack/config.json')
   if (existsSync(config)) {
-    const { main } = JSON.parse(readFileSync(config, 'utf8'))
-    return git(repo, ['rev-parse', '--verify', 'refs/heads/' + main + '^{commit}'])
+    const { main, sources = [main] } = JSON.parse(readFileSync(config, 'utf8'))
+    if (sources.length) return sources.map(source => git(repo, ['rev-parse', '--verify', 'refs/heads/' + source + '^{commit}']))
   }
   const refs = new Map(
     git(repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin', 'refs/heads'])
@@ -41,7 +42,7 @@ function cleanupBase(repo) {
   const candidates = remote
     ? ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master']
     : ['refs/heads/main', 'refs/heads/master']
-  for (const ref of candidates) if (refs.has(ref)) return refs.get(ref)
+  for (const ref of candidates) if (refs.has(ref)) return [refs.get(ref)]
   throw Error('Cannot establish a cleanup base')
 }
 
@@ -75,8 +76,9 @@ export function assertCleanWorktree(repo, absoluteTarget) {
     throw Error('Worktree has changes or untracked files')
   }
   const head = git(target, ['rev-parse', '--verify', 'HEAD'])
-  const base = cleanupBase(repo)
-  git(repo, ['merge-base', '--is-ancestor', head, base])
+  // --is-ancestor says no with an exit code, which throws here.
+  const landed = cleanupBases(repo).some(base => { try { git(repo, ['merge-base', '--is-ancestor', head, base]); return true } catch (error) { if (error.status !== 1) throw error; return false } })
+  if (!landed) throw Error('Worktree holds commits that are in no source branch')
   const log = git(target, ['rev-list', '--walk-reflogs', 'HEAD'])
   const shared = git(repo, ['rev-list', '--walk-reflogs', '--branches'])
   const revisions = [

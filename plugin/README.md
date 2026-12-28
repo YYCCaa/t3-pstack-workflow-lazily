@@ -13,7 +13,7 @@ Tell `poteto-mode` your goal and it runs the workflow that fits: reproduce and r
 
 ## Data handling
 
-t3-pstack has no server or telemetry. Anything its skills ask your agent to read, including session transcripts, goes to your model provider. Scripts run locally. Landing pushes local main to origin as a backup, with your Git login.
+t3-pstack has no server or telemetry. Anything its skills ask your agent to read, including session transcripts, goes to your model provider. Scripts run locally. Landing pushes the source branch to its upstream or the same name on origin as a backup, with your Git login.
 
 ## Links
 

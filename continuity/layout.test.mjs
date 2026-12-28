@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
-import { mainFolder, open, prune } from './landing.mjs'
+import { aim, choose, open, prune, sourceFolder } from './landing.mjs'
 import { cli, lab } from './landing-fixture.mjs'
 
 const ids = result => result.items.map(i => i.id)
@@ -64,7 +64,7 @@ for (const [hooks, full = true] of [[undefined], ['.husky/_'], ['.git/company'],
     mkdirSync(join(l.dir, hooks), { recursive: true }); l.put(hooks + '/pre-commit', '#!/bin/sh\necho husky >> "$(git rev-parse --git-common-dir)/seen"\n'); chmodSync(join(l.dir, hooks, 'pre-commit'), 0o755)
     l.git('config', 'core.hooksPath', full ? join(l.dir, hooks) : hooks); l.ok(['install', 'main'])
   }
-  assert.match(l.tool(['layout']).stderr, /Check out main/)
+  l.git('checkout', '-q', '--detach'); assert.match(l.tool(['layout']).stderr, /Check out a branch/)
   writeFileSync(join(l.dir, '.git/info/exclude'), '/worktrees/\n/.audit/\n.env\n')
   l.git('worktree', 'add', '-q', '-b', 'topic', 'worktrees/topic', 'main')
   l.git('checkout', '-q', 'main'); l.put('.env', 'secret\n'); l.put('draft.txt', 'mine\n'); l.put('lib.js', 'edited\n')
@@ -73,13 +73,13 @@ for (const [hooks, full = true] of [[undefined], ['.husky/_'], ['.git/company'],
   assert.match(l.tool(['layout']).stderr, /worktrees first: inner/)
   l.git('worktree', 'remove', 'inner')
   l.ok(['layout'])
-  const main = join(l.dir, 'main'), git = (...args) => l.git('-C', main, ...args)
-  assert.deepEqual(readdirSync(l.dir).sort(), ['.git', 'main', 'worktrees'])
+  const main = join(l.dir, 'branches/main'), git = (...args) => l.git('-C', main, ...args)
+  assert.deepEqual(readdirSync(l.dir).sort(), ['.git', 'branches', 'worktrees'])
   l.git('clone', '-q', '.', '.audit/clone'); assert.ok(existsSync(join(l.dir, '.audit/clone/lib.js'))); assert.equal(l.git('log', '-1', '--format=%s'), 'start'); rmSync(join(l.dir, '.audit'), { recursive: true, force: true })
   assert.equal(git('status', '--porcelain'), before)
   assert.equal(readFileSync(join(main, '.env'), 'utf8'), 'secret\n')
   assert.equal(git('branch', '--show-current'), 'main')
-  assert.notEqual(l.tryGit('worktree', 'remove', '--force', 'main').status, 0)
+  assert.notEqual(l.tryGit('worktree', 'remove', '--force', 'branches/main').status, 0)
   l.git('worktree', 'prune'); assert.ok(existsSync(join(main, 'lib.js')))
   git('checkout', '-q', '--', 'lib.js'); if (hooks) { git('hook', 'run', 'pre-commit'); assert.match(readFileSync(join(l.dir, '.git/seen'), 'utf8'), /husky/); rmSync(join(l.dir, '.git/seen')) }
   const topic = join(l.dir, 'worktrees/topic'), run = (cwd, args, as = 'worker') => {
@@ -91,10 +91,10 @@ for (const [hooks, full = true] of [[undefined], ['.husky/_'], ['.git/company'],
   landOne('a.js'); assert.ok(existsSync(join(main, 'a.js')))
   if (hooks && full) assert.match(readFileSync(join(l.dir, '.git/seen'), 'utf8'), /husky/)
   assert.equal(readFileSync(join(main, 'draft.txt'), 'utf8'), 'mine\n')
-  l.git('worktree', 'unlock', main); assert.equal(mainFolder(open(l.dir)), ''); assert.match(l.git('worktree', 'list', '--porcelain'), /locked Local main/)
+  l.git('worktree', 'unlock', main); assert.equal(sourceFolder(aim(open(l.dir), 'main')), ''); assert.match(l.git('worktree', 'list', '--porcelain'), /locked A source branch lives here/)
   rmSync(main, { recursive: true, force: true }); mkdirSync(main)
   landOne('b.js'); assert.ok(existsSync(join(main, 'b.js')) && existsSync(join(main, 'lib.js')))
-  assert.equal(run(l.dir, ['layout']).main, main)
+  assert.equal(run(l.dir, ['layout']).layout, slash(l.dir))
 })
 
 test('layout finishes after a crash at any step, and nothing lands until then', t => {
@@ -105,11 +105,11 @@ test('layout finishes after a crash at any step, and nothing lands until then', 
     const before = l.git('status', '--porcelain'), raw = l.tryGit('status', '--porcelain', '-z', '--untracked-files=all').stdout
     // The same steps as the command, stopped after `steps` of them.
     const all = [
-      () => { writeFileSync(at('.git/pstack/layout.json'), JSON.stringify({ before: raw })); l.git('symbolic-ref', 'HEAD', 'refs/heads/unused') },
-      () => l.git('worktree', 'add', '-q', '--no-checkout', '--lock', 'main', 'main'),
+      () => { writeFileSync(at('.git/pstack/layout.json'), JSON.stringify({ to: 'branches/main', before: raw })); l.git('symbolic-ref', 'HEAD', 'refs/heads/unused') },
+      () => l.git('worktree', 'add', '-q', '--no-checkout', '--lock', 'branches/main', 'main'),
       () => copyFileSync(at('.git/index'), at('.git/worktrees/main/index')),
-      () => renameSync(at('lib.js'), at('main/lib.js')),
-      () => { renameSync(at('draft.txt'), at('main/draft.txt')); l.git('config', 'core.bare', 'true') },
+      () => renameSync(at('lib.js'), at('branches/main/lib.js')),
+      () => { renameSync(at('draft.txt'), at('branches/main/draft.txt')); l.git('config', 'core.bare', 'true') },
     ]
     for (const step of all.slice(0, steps)) step()
     assert.match(l.tool(['land', 'topic']).stderr, /half rearranged/, steps)
@@ -118,12 +118,12 @@ test('layout finishes after a crash at any step, and nothing lands until then', 
     if (steps === 4) {
       l.put('lib.js', 'made by a tool\n')
       assert.match(l.tool(['layout']).stderr, /exist in both .*lib\.js/s)
-      assert.equal(readFileSync(at('main/lib.js'), 'utf8'), 'edited\n'); rmSync(at('lib.js'))
+      assert.equal(readFileSync(at('branches/main/lib.js'), 'utf8'), 'edited\n'); rmSync(at('lib.js'))
     }
     l.ok(['layout'])
-    assert.equal(l.git('-C', at('main'), 'status', '--porcelain'), before, steps)
-    assert.equal(readFileSync(at('main/draft.txt'), 'utf8'), 'mine\n')
-    l.git('-C', at('main'), 'checkout', '-q', '--', 'lib.js'); l.ok(['land', 'topic']); assert.ok(existsSync(at('main/t.js')))
+    assert.equal(l.git('-C', at('branches/main'), 'status', '--porcelain'), before, steps)
+    assert.equal(readFileSync(at('branches/main/draft.txt'), 'utf8'), 'mine\n')
+    l.git('-C', at('branches/main'), 'checkout', '-q', '--', 'lib.js'); l.ok(['land', 'topic']); assert.ok(existsSync(at('branches/main/t.js')))
   }
 })
 
@@ -135,7 +135,7 @@ test('layout puts everything back when a folder is in use', { skip: process.plat
   const gone = new Promise(done => child.on('exit', done))
   await new Promise(ready => child.stdout.once('data', ready))
   try { assert.match(l.tool(['layout']).stderr, /Nothing changed/); assert.deepEqual(state(), before) } finally { child.kill(); await gone }
-  l.ok(['layout']); assert.equal(readFileSync(join(l.dir, 'main/zz/a.txt'), 'utf8'), 'mine\n')
+  l.ok(['layout']); assert.equal(readFileSync(join(l.dir, 'branches/main/zz/a.txt'), 'utf8'), 'mine\n')
 })
 
 const slash = path => path.replaceAll('\\', '/')
@@ -157,7 +157,7 @@ test('layout stops at Git settings that the move may break, and names each one',
     l.git(...(folder ? [flag, folder] : []), 'config', ...(flag ? ['--worktree'] : []), '--add', name, value); lines.push(value === 'more' ? 'x.key = ../b' : ' = ' + value)
   }
   const before = list(), said = l.tool(['layout']).stderr.trimEnd().split('\n')
-  assert.match(said[0], /Nothing changed\. .*these Git settings/); assert.equal(said.length - 1, lines.length, said.join('\n')); assert.equal(list(), before); assert.ok(!existsSync(at('main')))
+  assert.match(said[0], /Nothing changed\. .*these Git settings/); assert.equal(said.length - 1, lines.length, said.join('\n')); assert.equal(list(), before); assert.ok(!existsSync(at('branches/main')))
   for (const line of lines) assert.ok(said.some(row => row.includes(line + ' (')), line)
   for (const [file, text] of clean) writeFileSync(file, text)
   // These keep their meaning.
@@ -166,8 +166,8 @@ test('layout stops at Git settings that the move may break, and names each one',
     ['remote.r.url', at() + '-other/one.git'], ['remote.u.url', 'gh:x/y'], ['remote.s.url', 'git@example.org:worktrees/x.git'], ['remote.t.url', 'https://example.org/.git/worktrees'], ['branch.x.merge', 'refs/heads/worktrees/x']]) l.git('config', name, value)
   l.git('config', '--worktree', 'x.own', 'yes'); const log = l.git('reflog', '--format=%gs')
   l.ok(['layout'])
-  assert.equal(l.git('-C', 'main', 'config', 'x.own'), 'yes'); assert.equal(l.git('-C', 'main', 'reflog', '--format=%gs'), log)
-  for (const folder of ['.', 'main', 'worktrees/topic']) { l.git('-C', folder, 'ls-remote', '-q', 'r'); assert.equal(l.git('-C', folder, 'config', 'user.name'), 'Team') }
+  assert.equal(l.git('-C', 'branches/main', 'config', 'x.own'), 'yes'); assert.equal(l.git('-C', 'branches/main', 'reflog', '--format=%gs'), log)
+  for (const folder of ['.', 'branches/main', 'worktrees/topic']) { l.git('-C', folder, 'ls-remote', '-q', 'r'); assert.equal(l.git('-C', folder, 'config', 'user.name'), 'Team') }
 })
 
 test('layout keeps hooks in the default folder, in the project and outside it', t => {
@@ -182,7 +182,7 @@ test('layout keeps hooks in the default folder, in the project and outside it', 
     l.ok(['layout']); seen()
     // From the project folder, by hand.
     if (where !== 'default') { l.git('push', '-q', 'origin', 'main:hand'); assert.match(seen(), /pre-push .*\/main\n/); l.git('branch', 'extra', 'main'); assert.match(seen(), /reference-transaction .*\/main\n/) }
-    l.git('-C', 'main', 'push', '-q', 'origin', 'main:again'); assert.match(seen(), /pre-push .*\/main\n/)
+    l.git('-C', 'branches/main', 'push', '-q', 'origin', 'main:again'); assert.match(seen(), /pre-push .*\/main\n/)
     const topic = at('worktrees/topic'), tool = (args, as = 'worker') => { const r = spawnSync(process.execPath, [cli, ...args], { cwd: topic, encoding: 'utf8', env: { ...process.env, T3CODE_THREAD_ID: as } }); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout) }
     writeFileSync(join(topic, 'a.js'), 'a\n'); l.git('-C', topic, 'add', 'a.js'); l.git('-C', topic, 'commit', '-qm', 'a\n\nContract: none')
     tool(['ready', l.file([])]); tool(['verdict', l.pass([])], 'reviewer'); seen(); assert.equal(l.ok(['land', 'topic']).backup, 'pushed'); assert.match(seen(), /pre-push/)
@@ -197,21 +197,21 @@ for (const way of ['../../.githooks', '../PROJECT/.githooks', 'LINK/.githooks', 
   if (way === '.inner') { l.put('.git/info/exclude', '/.inner\n/worktrees/\n'); symlinkSync(join(l.dir, '.githooks'), join(l.dir, '.inner'), 'junction') }
   if (way.endsWith('.linked')) { renameSync(join(l.dir, '.githooks'), link); symlinkSync(link, join(l.dir, '.linked'), 'junction') }
   l.git('config', 'core.hooksPath', slash(way.replace('PROJECT', l.dir.split(/[\\/]/).pop()).replace('LINK', link))); l.ok(['install', 'main']); const far = way.startsWith('../P') || way === '.inner'; if (!far) commit('one')
-  const said = l.tool(['layout']).stderr; assert.match(said, /Nothing changed\. The setting core\.hooksPath/); assert.ok(!existsSync(join(l.dir, 'main')) && existsSync(join(l.dir, 'lib.js')))
+  const said = l.tool(['layout']).stderr; assert.match(said, /Nothing changed\. The setting core\.hooksPath/); assert.ok(!existsSync(join(l.dir, 'branches/main')) && existsSync(join(l.dir, 'lib.js')))
   if (!far) { l.git('-C', 'worktrees/one', 'commit', '-q', '--allow-empty', '-m', 'still'); assert.match(seen(), /ran/) }
   l.git('config', 'core.hooksPath', /core\.hooksPath "([^"]+)"/.exec(said)[1]); l.ok(['layout'])
-  l.git('-C', 'main', 'hook', 'run', 'pre-commit'); assert.match(seen(), /ran/)
+  l.git('-C', 'branches/main', 'hook', 'run', 'pre-commit'); assert.match(seen(), /ran/)
   if (!far) { l.git('-C', 'worktrees/one', 'commit', '-q', '--allow-empty', '-m', 'y'); assert.match(seen(), /ran/) }
   commit('two')
 })
 
 test('layout stops when another hook would answer to the same path', t => {
-  const l = lab(t), root = join(l.dir, 'inner'), git = (...args) => l.git('-C', root, ...args), tool = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' })
+  const l = lab(t), root = join(l.dir, 'inner/child'), git = (...args) => l.git('-C', root, ...args), tool = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' })
   l.git('clone', '-q', '--branch', 'main', l.dir, root); git('remote', 'remove', 'origin')
   for (const [dir, text] of [[l.dir, 'exit 0'], [root, 'exit 1']]) { writeFileSync(join(dir, '.git/hooks/pre-commit'), '#!/bin/sh\n' + text + '\n'); chmodSync(join(dir, '.git/hooks/pre-commit'), 0o755) }
-  rmSync(join(l.dir, '.git/hooks/reference-transaction')); git('config', 'core.hooksPath', '../.git/hooks'); assert.equal(tool('install', 'main').status, 0)
-  assert.match(tool('layout').stderr, /same project hooks/); assert.ok(existsSync(join(root, 'lib.js')) && !existsSync(join(root, 'main')))
-  git('config', 'core.hooksPath', slash(join(l.dir, '.git/hooks'))); const again = tool('layout'); assert.equal(again.status, 0, again.stderr); git('-C', 'main', 'hook', 'run', 'pre-commit')
+  rmSync(join(l.dir, '.git/hooks/reference-transaction')); git('config', 'core.hooksPath', '../../.git/hooks'); assert.equal(tool('install', 'main').status, 0)
+  assert.match(tool('layout').stderr, /same project hooks/); assert.ok(existsSync(join(root, 'lib.js')) && !existsSync(join(root, 'branches/main')))
+  git('config', 'core.hooksPath', slash(join(l.dir, '.git/hooks'))); const again = tool('layout'); assert.equal(again.status, 0, again.stderr); git('-C', 'branches/main', 'hook', 'run', 'pre-commit')
 })
 
 test('project hooks have no say in the private refs of landing', t => {
@@ -229,10 +229,10 @@ test('hooks with a name of their own still run after layout and a new registrati
   l.git('add', '.githooks'); for (const name of ['lint', 'pre-commit']) { l.git('update-index', '--chmod=+x', '.githooks/' + name); chmodSync(join(l.dir, '.githooks', name), 0o755) }
   l.git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'hooks'); l.git('config', 'core.hooksPath', '.githooks'); l.ok(['install', 'main'])
   l.ok(['layout']); l.git('worktree', 'add', '-qb', 'topic', 'worktrees/topic', 'main'); l.ok(['install', 'main'])
-  for (const folder of ['main', 'worktrees/topic']) assert.match(l.tryGit('-C', folder, 'hook', 'run', 'lint').stderr, /linted/)
+  for (const folder of ['branches/main', 'worktrees/topic']) assert.match(l.tryGit('-C', folder, 'hook', 'run', 'lint').stderr, /linted/)
   l.git('-C', 'worktrees/topic', 'commit', '-q', '--allow-empty', '-m', 'x')
-  rmSync(join(l.dir, 'main'), { recursive: true, force: true }); l.ok(['install', 'main']); mainFolder(open(l.dir))
-  for (const folder of ['main', 'worktrees/topic']) assert.match(l.tryGit('-C', folder, 'hook', 'run', 'lint').stderr, /linted/)
+  rmSync(join(l.dir, 'branches/main'), { recursive: true, force: true }); l.ok(['install', 'main']); sourceFolder(aim(open(l.dir), 'main'))
+  for (const folder of ['branches/main', 'worktrees/topic']) assert.match(l.tryGit('-C', folder, 'hook', 'run', 'lint').stderr, /linted/)
 })
 
 test('a checkout of main with its own log setting can still land', t => {
@@ -246,15 +246,15 @@ test('project hooks have no say in making the main folder', t => {
   const l = lab(t), root = join(l.dir, '.audit/bare'); mkdirSync(join(root, 'hooks'), { recursive: true }); l.git('clone', '-q', '--bare', l.dir, join(root, '.git'))
   writeFileSync(join(root, 'hooks/reference-transaction'), '#!/bin/sh\nwhile read -r old new ref; do [ "$ref" != refs/heads/main ] || exit 1; done\n'); chmodSync(join(root, 'hooks/reference-transaction'), 0o755)
   l.git('-C', root, 'config', 'core.hooksPath', slash(join(root, 'hooks'))); const r = spawnSync(process.execPath, [cli, 'install', 'main'], { cwd: root, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr)
-  assert.equal(mainFolder(open(root)), ''); assert.ok(existsSync(join(root, 'main/lib.js')))
+  assert.equal(sourceFolder(aim(open(root), 'main')), ''); assert.ok(existsSync(join(root, 'branches/main/lib.js')))
 })
 
 test('a deleted checkout of main elsewhere makes way for the main folder', t => {
   const l = lab(t), root = join(l.dir, '.audit/bare'), git = (...args) => l.git('-C', root, ...args), tool = (...args) => { const r = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr) }
   mkdirSync(root, { recursive: true }); l.git('clone', '-q', '--bare', l.dir, join(root, '.git')); git('worktree', 'add', '-q', 'checkouts/primary', 'main'); tool('install', 'main')
-  mainFolder(open(root)); assert.ok(!existsSync(join(root, 'main'))); assert.match(git('worktree', 'list', '--porcelain'), /locked Local main/)
+  sourceFolder(aim(open(root), 'main')); assert.ok(!existsSync(join(root, 'branches/main'))); assert.match(git('worktree', 'list', '--porcelain'), /locked A source branch lives here/)
   rmSync(join(root, 'checkouts'), { recursive: true, force: true }); git('worktree', 'prune')
-  assert.equal(mainFolder(open(root)), ''); assert.ok(existsSync(join(root, 'main/lib.js'))); assert.doesNotMatch(git('worktree', 'list'), /primary/)
+  assert.equal(sourceFolder(aim(open(root), 'main')), ''); assert.ok(existsSync(join(root, 'branches/main/lib.js'))); assert.doesNotMatch(git('worktree', 'list'), /primary/)
 })
 
 test('the backup goes to the origin of the folder that lands', t => {
@@ -270,7 +270,7 @@ test('a bare project keeps a relative origin and hooks next to it', t => {
   writeFileSync(at('.audit/hooks/pre-push'), '#!/bin/sh\necho pushed >> "$(git rev-parse --git-common-dir)/seen"\n'); chmodSync(at('.audit/hooks/pre-push'), 0o755)
   git('remote', 'set-url', 'origin', '../origin.git'); git('config', 'core.hooksPath', '../hooks')
   const tool = (cwd, args, as = 'worker') => { const r = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', env: { ...process.env, T3CODE_THREAD_ID: as } }); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout) }
-  tool(root, ['install', 'main']); mainFolder(open(root))
+  tool(root, ['install', 'main']); choose(open(root), 'worker', 'main', 'use main'); sourceFolder(aim(open(root), 'main'))
   const land = name => {
     git('worktree', 'add', '-qb', name, 'worktrees/' + name, 'main'); const dir = join(root, 'worktrees', name)
     writeFileSync(join(dir, name), 'a\n'); l.git('-C', dir, 'add', name); l.git('-C', dir, 'commit', '-qm', 'a\n\nContract: none')
@@ -289,10 +289,10 @@ test('a bare project keeps a relative origin and hooks next to it', t => {
 
 test('two sessions restore the main folder together', async t => {
   const l = lab(t); l.git('checkout', '-q', 'main'); l.ok(['layout'])
-  rmSync(join(l.dir, 'main'), { recursive: true, force: true })
-  const code = `import { open, mainFolder } from ${JSON.stringify(pathToFileURL(cli).href)}; mainFolder(open(process.cwd()))`
+  rmSync(join(l.dir, 'branches/main'), { recursive: true, force: true })
+  const code = `import { aim, open, sourceFolder } from ${JSON.stringify(pathToFileURL(cli).href)}; sourceFolder(aim(open(process.cwd()), 'main'))`
   const codes = await Promise.all([1, 2, 3].map(() => new Promise(done => spawn(process.execPath, ['--input-type=module', '-e', code], { cwd: l.dir }).on('exit', done))))
-  assert.deepEqual(codes, [0, 0, 0]); assert.ok(existsSync(join(l.dir, 'main/lib.js')))
+  assert.deepEqual(codes, [0, 0, 0]); assert.ok(existsSync(join(l.dir, 'branches/main/lib.js')))
 })
 
 test('layout undoes itself while Git settings are locked, follows settings per worktree and keeps staged changes', t => {
@@ -302,9 +302,9 @@ test('layout undoes itself while Git settings are locked, follows settings per w
   const before = state(), refused = why => { assert.match(l.tool(['layout']).stderr, why); assert.deepEqual(state(), before) }
   writeFileSync(at('.git/config.lock'), ''); refused(/Nothing changed/); rmSync(at('.git/config.lock'))
   l.git('config', 'extensions.worktreeConfig', 'true'); l.git('config', '--worktree', 'core.bare', 'false')
-  l.ok(['layout']); assert.equal(l.git('-C', 'main', 'status', '--porcelain'), before[1])
+  l.ok(['layout']); assert.equal(l.git('-C', 'branches/main', 'status', '--porcelain'), before[1])
   // As if it was killed at the very end, and something changed before the next run.
-  writeFileSync(at('.git/pstack/layout.json'), JSON.stringify({ before: 'something else' })); l.put('main/new.txt', 'mine\n')
+  writeFileSync(at('.git/pstack/layout.json'), JSON.stringify({ to: 'branches/main', before: 'something else' })); l.put('branches/main/new.txt', 'mine\n')
   assert.match(l.tool(['layout']).stderr, /Nothing changed/)
   assert.equal(l.git('show', ':lib.js'), 'staged'); assert.equal(readFileSync(at('new.txt'), 'utf8'), 'mine\n')
 })
@@ -317,12 +317,12 @@ test('layout accepts relative worktree links, a split index and an empty link, a
   writeFileSync(at('.git/HEAD.lock'), ''); assert.match(l.tool(['layout']).stderr, /Nothing changed/); rmSync(at('.git/HEAD.lock'))
   assert.equal(existsSync(at('.git/pstack/layout.json')), false)
   // As if Git was killed while it wrote the link.
-  writeFileSync(at('.git/pstack/layout.json'), JSON.stringify({ before: l.tryGit('status', '--porcelain', '-z', '--untracked-files=all').stdout }))
-  l.git('symbolic-ref', 'HEAD', 'refs/heads/unused'); l.git('worktree', 'add', '-q', '--no-checkout', '--lock', 'main', 'main'); truncateSync(at('main/.git'))
+  writeFileSync(at('.git/pstack/layout.json'), JSON.stringify({ to: 'branches/main', before: l.tryGit('status', '--porcelain', '-z', '--untracked-files=all').stdout }))
+  l.git('symbolic-ref', 'HEAD', 'refs/heads/unused'); l.git('worktree', 'add', '-q', '--no-checkout', '--lock', 'branches/main', 'main'); truncateSync(at('branches/main/.git'))
   l.ok(['layout'])
-  assert.equal(l.git('-C', 'main', 'status', '--porcelain'), before); assert.equal(l.git('-C', 'main', 'show', ':lib.js'), 'staged')
+  assert.equal(l.git('-C', 'branches/main', 'status', '--porcelain'), before); assert.equal(l.git('-C', 'branches/main', 'show', ':lib.js'), 'staged')
   assert.equal(l.git('worktree', 'list').split('\n').length, 2)
-  writeFileSync(at('.git/pstack/layout.json'), JSON.stringify({ before: 'something else' })); assert.match(l.tool(['layout']).stderr, /Nothing changed/)
+  writeFileSync(at('.git/pstack/layout.json'), JSON.stringify({ to: 'branches/main', before: 'something else' })); assert.match(l.tool(['layout']).stderr, /Nothing changed/)
   assert.equal(l.git('status', '--porcelain'), before); assert.equal(l.git('show', ':lib.js'), 'staged')
 })
 
@@ -453,7 +453,7 @@ test('cleaning up keeps an old decision while its branch moves on', t => {
   const l = lab(t), notes = join(l.dir, '.git/pstack/decisions')
   l.git('checkout', '-qb', 'topic', 'main'); l.commit('a.js', 'a\n', 'a\n\nContract: none'); l.ok(['decide', 'topic', 'Keep the default'])
   writeFileSync(notes, JSON.stringify({ ...JSON.parse(readFileSync(notes, 'utf8')), at: '2025-01-01T00:00:00Z' }) + '\n')
-  const work = l.git('rev-parse', 'topic'), tips = [main(l)]
+  const work = l.git('rev-parse', 'topic'), tips = [{ commit: main(l) }]
   for (const act of [() => l.git('cherry-pick', '--ff', work), () => l.git('reset', '-q', '--hard', work), () => l.commit('b.js', 'b\n', 'b\n\nContract: none')]) {
     reset(l); act(); prune(open(l.dir), [...tips]); assert.equal(l.ok(['check']).decisions.length, 1)
   }
@@ -550,7 +550,7 @@ test('layout undoes itself while another program holds the hook settings', { ski
     const before = state()
     await hold(at('.git/pstack', file), 'Read', () => assert.match(l.tool(['layout']).stderr, /Nothing changed/))
     assert.deepEqual(state(), before, file)
-    l.ok(['layout']); l.git('-C', 'main', 'commit', '-qm', 'x', '--dry-run'); assert.match(readFileSync(at('.git/pstack/hooks/pre-commit'), 'utf8'), /main\/\.husky/)
+    l.ok(['layout']); l.git('-C', 'branches/main', 'commit', '-qm', 'x', '--dry-run'); assert.match(readFileSync(at('.git/pstack/hooks/pre-commit'), 'utf8'), /main\/\.husky/)
   }
 })
 
@@ -563,17 +563,17 @@ test('layout ends cleanly while another program holds its journal', { skip: proc
   const l = lab(t), at = (...p) => join(l.dir, ...p), journal = at('.git/pstack/layout.json')
   l.git('checkout', '-q', 'main'); l.put('lib.js', 'mine\n')
   const raw = l.tryGit('status', '--porcelain', '-z', '--untracked-files=all').stdout
-  const during = work => { rmSync(at('.git/pstack/layout.done'), { force: true }); writeFileSync(journal, JSON.stringify({ before: work ? raw : 'something else' })); return hold(journal, 'ReadWrite', work ?? (() => {
-    assert.match(l.tool(['layout']).stderr, /Nothing changed/); assert.equal(existsSync(at('main')), false); assert.match(l.tool(['layout']).stderr, /Another program holds/) })) }
-  await during(); await during(() => { l.ok(['layout']); l.ok(['layout']); assert.equal(open(l.dir).main, 'main'); assert.equal(mainFolder(open(l.dir)), '') })
-  l.ok(['layout']); assert.equal(readFileSync(at('main/lib.js'), 'utf8'), 'mine\n')
+  const during = work => { rmSync(at('.git/pstack/layout.done'), { force: true }); writeFileSync(journal, JSON.stringify({ to: 'branches/main', before: work ? raw : 'something else' })); return hold(journal, 'ReadWrite', work ?? (() => {
+    assert.match(l.tool(['layout']).stderr, /Nothing changed/); assert.equal(existsSync(at('branches/main')), false); assert.match(l.tool(['layout']).stderr, /Another program holds/) })) }
+  await during(); await during(() => { l.ok(['layout']); l.ok(['layout']); assert.deepEqual(open(l.dir).sources, ['main']); assert.equal(sourceFolder(aim(open(l.dir), 'main')), '') })
+  l.ok(['layout']); assert.equal(readFileSync(at('branches/main/lib.js'), 'utf8'), 'mine\n')
   assert.deepEqual(readdirSync(at('.git/pstack')).filter(name => name.startsWith('layout')), [])
 })
 
 test('layout finishes while another program holds the old index', { skip: process.platform !== 'win32' }, async t => {
   const l = lab(t); l.git('checkout', '-q', 'main'); l.put('lib.js', 'staged\n'); l.git('add', 'lib.js')
   await hold(join(l.dir, '.git/index'), 'Read', () => l.ok(['layout']))
-  assert.equal(l.git('-C', 'main', 'show', ':lib.js'), 'staged'); assert.equal(existsSync(join(l.dir, '.git/pstack/layout.json')), false)
+  assert.equal(l.git('-C', 'branches/main', 'show', ':lib.js'), 'staged'); assert.equal(existsSync(join(l.dir, '.git/pstack/layout.json')), false)
   l.ok(['layout']); assert.equal(existsSync(join(l.dir, '.git/index')), false)
 })
 

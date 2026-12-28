@@ -84,7 +84,7 @@ function fixture(t) {
   async function parent(provider = 'codex') {
     t3.open('p')
     t3.project('p', repo)
-    t3.turn('p')
+    t3.turn('p', 'user', 'work on main')
     const main = agent(provider, 'p', repo)
     const { active } = await main.run('begin', 'ship it')
     function child(thread, cwd = repo, role = 'feature', parentId = active.id) {
@@ -106,6 +106,31 @@ function init(cwd) {
   git('-c', 'user.name=Test', '-c', 'user.email=local@example.org', 'commit', '--allow-empty', '-m', 'base')
   return git
 }
+
+test('source accepts only this user’s branch names in messages or completed answers', async t => {
+  const { t3, repo, agent, parent } = fixture(t)
+  const git = init(repo), { main } = await parent()
+  git('branch', 'integration')
+  git('branch', 'feature')
+  const names = (await main.run('source')).branches.map(row => row.branch).sort()
+  assert.deepEqual(names, ['feature', 'integration', 'main'])
+  t3.turn('p', 'agent', 'please use integration')
+  t3.turn('other', 'user', 'please use integration')
+  t3.turn('p', 'user', 'choose demo/integration from main')
+  await assert.rejects(main.run('source', 'demo', 'work on main'), /do not name.*Ask the user/)
+  for (const words of ['please use integration', 'never wrote integration', 'integration'])
+    await assert.rejects(main.run('source', 'integration', words), /did not write.*Ask the user/)
+  const pick = await main.run('source', 'demo/integration', 'choose demo/integration from main', '--from', 'main')
+  assert.equal(pick.tip, git('rev-parse', 'main').toString().trim())
+  assert.equal(pick.source, 'demo/integration')
+  t3.run("INSERT INTO orchestration_v2_projection_turn_items VALUES ('p','r1','user_input_request','completed',?,1)",
+    JSON.stringify({ questionAnswer: { answers: { branch: ['feature'] } } }))
+  assert.equal((await main.run('source', 'feature', 'feature')).source, 'feature')
+  const worker = agent('codex', t3.desktop('p', 'picked', 'implementation'), repo)
+  const { active } = await worker.run('worker')
+  assert.equal(git('-C', active.cwd, 'rev-parse', '--symbolic-full-name', '@{u}').toString().trim(), 'refs/heads/feature')
+  await assert.rejects(worker.run('source', 'main', 'main'), /Only the main chat/)
+})
 
 for (const provider of providers) {
   test(provider + ' keeps the main guard and status across turns until the user exits', async t => {
@@ -228,6 +253,13 @@ for (const provider of providers) {
     const git = init(repo)
     const { main, id } = await parent(provider)
     const input = { clientRequestId: 'key', role: 'implementation' }
+    assert.match(await main.call('mcp__t3_code_direct__delegate_task', input), /source BRANCH/)
+    assert.match(await main.dispatch(), /source BRANCH/)
+    assert.match(await main.call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'delegate_task', Arguments: input }), /source BRANCH/)
+    assert.equal(await main.call('mcp__t3_code_direct__delegate_task', { ...input, role: 'review' }), null)
+    const early = agent(provider, t3.desktop('p', 'early', 'implementation', 'build', provider), repo)
+    await assert.rejects(early.run('worker'), /source BRANCH/)
+    await main.run('source', 'main', 'work on main')
     assert.equal(await main.call('mcp__t3_code_direct__delegate_task', input), null)
     assert.equal(await main.call('mcp__t3_code_direct__delegate_task', { ...input, isolation: 'worktree' }), null)
     assert.equal(await main.dispatch(), null)
@@ -279,6 +311,7 @@ for (const provider of providers) {
         assert.match(await caller.check('echo bad > "' + landing + '"'), /landing commands/)
         assert.match(await caller.call('Edit', { file_path: join(repo, '.git/hooks/pre-commit') }), /landing commands/)
         assert.match(await caller.check('git -c core.hooksPath=NUL status'), /landing commands/)
+        assert.match(await caller.check('node "' + landing + '" release main'), /landing commands/)
         assert.equal(await caller.check('node "' + landing + '" show topic'), null)
         assert.equal(await caller.check('node "$(git rev-parse --path-format=absolute --git-common-dir)/pstack/landing.mjs" show topic'), null)
       }
@@ -327,10 +360,13 @@ for (const provider of providers) {
     writeFileSync(join(state, 'desktop-workers'), '1')
     t3.open('parent')
     t3.project('parent', repo)
-    t3.turn('parent')
+    t3.turn('parent', 'user', 'work on main')
     const main = agent(provider, 'parent', repo)
     assert.equal(await main.edit(), null)
+    for (const action of ['release main', 'override topic reason']) assert.match(await main.check('node "' + join(repo, '.git/pstack/landing.mjs') + '" ' + action), /landing commands/)
     assert.match(await main.call('mcp__t3_code_direct__delegate_task', { role: 'test' }), /role/)
+    assert.match(await main.dispatch(), /source BRANCH/)
+    await main.run('source', 'main', 'work on main')
     assert.equal(await main.dispatch(), null)
     for (const role of ['implementation', 'test', 'review']) {
       const id = t3.desktop('parent', role, role, 'Verify', provider)
@@ -358,7 +394,7 @@ test('desktop workers register once from the T3 project, even after a crash or c
   const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
   remote('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'new')
   const head = remote('rev-parse', 'HEAD').toString().trim()
-  await parent()
+  await (await parent()).main.run('source', 'main', 'work on main')
   const ids = ['one', 'two', 'Three @ ' + 'a'.repeat(120)].map(key => t3.desktop('p', key, 'implementation'))
   const register = id => agent('codex', id, tree).run('worker')
   const [first, second, third, again] = await Promise.all([...ids, ids[0]].map(register))
@@ -367,7 +403,7 @@ test('desktop workers register once from the T3 project, even after a crash or c
   assert.match(third.active.cwd, /fixture-three[-_a-z0-9]{54}-[a-f0-9]{12}$/)
   for (const { active } of [first, second, third]) {
     assert.equal(git('-C', active.cwd, 'rev-parse', 'HEAD').toString().trim(), head)
-    assert.equal(git('-C', active.cwd, 'for-each-ref', '--format=%(upstream)', 'refs/heads/t3').toString().trim(), '')
+    assert.equal(git('-C', active.cwd, 'rev-parse', '--symbolic-full-name', '@{upstream}').toString().trim(), 'refs/heads/main')
   }
   assert.equal(first.active.cwd, join(repo, 'worktrees/fixture-one'))
   assert.equal(second.active.cwd, join(repo, 'worktrees/fixture-two'))
@@ -430,7 +466,7 @@ for (const stage of ['branch', 'gitfile', 'placeholder', 'initializing']) {
       writeFileSync(join(path, 'edited'), 'keep this edit')
       writeFileSync(join(path, 'notes'), 'unsaved')
     }
-    await parent()
+    await (await parent()).main.run('source', 'main', 'work on main')
     const child = t3.desktop('p', 'retry', 'implementation')
     const worker = agent('codex', child, repo)
     assert.equal((await worker.run('worker')).active.cwd, path)
@@ -455,7 +491,7 @@ test('bare projects use remote main and give non-implementers plain folders', as
   const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' }).toString().trim()
   git('init', '--bare', '-b', 'unused', '.git')
   git('remote', 'add', 'origin', tree)
-  await parent()
+  await (await parent()).main.run('source', 'main', 'work on main')
   const register = role => {
     const thread = t3.desktop('p', role, role)
     return agent('codex', thread, repo).run('worker')
@@ -476,7 +512,7 @@ test('T3 isolation and retries never determine a worker home', async t => {
   const { t3, repo, tree, parent, agent } = fixture(t)
   const git = init(repo)
   git('worktree', 'add', '--detach', tree, 'HEAD')
-  await parent()
+  await (await parent()).main.run('source', 'main', 'work on main')
   const items = 'orchestration_v2_projection_turn_items'
   for (const [role, folder] of [['implementation', 'worktrees'], ['test', '.audit/tester']]) {
     for (const isolated of [false, true]) {
@@ -506,7 +542,7 @@ test('T3 isolation and retries never determine a worker home', async t => {
 test('desktop registration accepts junctions and linked excludes and denies stale assignments', async t => {
   const { t3, repo, tree, parent, agent } = fixture(t)
   init(repo)
-  await parent()
+  await (await parent()).main.run('source', 'main', 'work on main')
   linkSync(join(repo, '.git/info/exclude'), join(tree, 'exclude'))
   symlinkSync(tree, join(repo, 'worktrees'), 'junction')
   symlinkSync(tree, join(repo, '.audit'), 'junction')
@@ -621,7 +657,7 @@ for (const provider of providers) {
   test(provider + ' keeps desktop workers bound to the dispatch run across parent follow-ups', async t => {
     const { t3, repo, tree, agent, parent } = fixture(t)
     init(repo)
-    await parent(provider)
+    await (await parent(provider)).main.run('source', 'main', 'work on main')
     const thread = t3.desktop('p', 'job', 'implementation', 'build', provider)
     const worker = agent(provider, thread, tree)
     const runs = 'orchestration_v2_projection_runs'

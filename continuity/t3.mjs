@@ -142,6 +142,20 @@ export function offRequest(thread, file = dbFile) {
   }
 }
 
+// Whether the user themselves wrote this in the chat, in a message or as the answer to a question. Case, spacing and quotes do not count.
+export function userSaid(thread, words, file = dbFile) {
+  const plain = text => text.toLowerCase().replace(/["'`\u2018-\u201f]/g, '').replace(/\s+/g, ' ').trim()
+  const texts = value => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(texts) : []
+  const wanted = typeof words === 'function' ? words : plain(words)
+  if (!wanted) return false
+  return query(file, all => [
+    ...all(`SELECT json_extract(payload_json,'$.text') AS text FROM ${table}messages
+      WHERE thread_id=? AND json_extract(payload_json,'$.role')='user' AND json_extract(payload_json,'$.createdBy')='user'`, thread).map(row => row.text),
+    ...all(`SELECT json_extract(payload_json,'$.questionAnswer.answers') AS answers FROM ${table}turn_items
+      WHERE thread_id=? AND type='user_input_request' AND status='completed'`, thread).flatMap(row => texts(JSON.parse(row.answers ?? 'null'))),
+  ].some(text => typeof text === 'string' && (typeof wanted === 'function' ? wanted(text) : plain(text).includes(wanted))))
+}
+
 export function desktopProject(thread, file = dbFile, activeMain = false) {
   return query(file, all => all(
     `SELECT p.workspace_root AS root FROM ${table}threads t

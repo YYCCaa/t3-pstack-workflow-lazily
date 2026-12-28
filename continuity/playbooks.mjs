@@ -55,7 +55,7 @@ export function preparePlaybooks(dir) {
   for (const book of ['feature', 'visual-parity', 'authoring-a-skill', 'bug-fix', 'refactoring', 'perf-issue', 'hillclimb'])
     edit('playbooks/' + book + '.md', [[/\*\*Opening a PR\*\*/, '**Landing**']])
   edit('playbooks/perf-issue.md', [[/in the PR\./, 'in the commit message.']])
-  edit('playbooks/autopilot-stack.md', [[/^[\s\S]+/, '### Autopilot-stack\n\nFollow [Landing](landing.md) for each branch in dependency order. Stop at the requested review boundary and report each branch and verdict. Recheck after every move of local main.\n']])
+  edit('playbooks/autopilot-stack.md', [[/^[\s\S]+/, '### Autopilot-stack\n\nFollow [Landing](landing.md) for each branch in dependency order. Stop at the requested review boundary and report each branch and verdict. Recheck after every move of the source branch.\n']])
   edit('SKILL.md', [
     [/^.*PR status .*$/m, '- Finishing a change, checking review status or landing a stack calls for [Landing](playbooks/landing.md). Open a pull request only when the user asks for one, with T3\'s pull request tools.'],
     [/Eval, Babysit, Shipping,/, 'Eval, Landing,'],
@@ -83,11 +83,11 @@ export function preparePlaybooks(dir) {
   edit('playbooks/multi-phase-plan.md', [
     [/multi-PR plan/, 'multi-branch plan'],
     [/the PR ids in landing order/, 'the branches in landing order'],
-    [/which PRs are independent and branch from trunk/, 'which branches are independent and start from local main'],
+    [/which PRs are independent and branch from trunk/, 'which branches are independent and start from the source branch'],
     [/Then one section per PR\. One PR is/, 'Then one section per branch. One branch is'],
     [/A PR is verified/, 'A branch is verified'],
     [/A PR that changes an interaction waits for the operator's review before merge\./, "A branch that changes an interaction waits for the operator's review before it lands."],
-    [/the trunk baseline/, 'the local main baseline'],
+    [/the trunk baseline/, 'the source branch baseline'],
     [/the PR ids with/, 'the branches with'],
   ])
   edit('fix-merge-conflicts/SKILL.md', [
@@ -114,14 +114,14 @@ export function preparePlaybooks(dir) {
   edit('README.md', [
     [/panels, schedules, and PR watches/, 'panels, and schedules'],
     [/watching pull requests, checking/, 'landing reviewed branches, checking'],
-    [/ Scripts run locally, and PR tools use your GitHub CLI login\./, ' Scripts run locally. Landing pushes local main to origin as a backup, with your Git login.'],
+    [/ Scripts run locally, and PR tools use your GitHub CLI login\./, ' Scripts run locally. Landing pushes the source branch to its upstream or the same name on origin as a backup, with your Git login.'],
   ], '.')
   edit('playbooks/autopilot-full.md', [
     [/PRs outside the queue stop at merge-ready\./, 'branches outside the queue stop after their review.'],
     [/^\*\*You own[\s\S]*?(?=^1\. )/m, 'Follow [Landing](landing.md) for every branch.\n\n'],
     [/^2\. [\s\S]*?(?=^6\. )/m, [
       '2. Give each branch one implementation owner. Require the project checks and a commit with a `Contract:` line.',
-      '3. Run owners in parallel from local main. Have each return decisions, evidence, child IDs and expected runtimes for the main chat.',
+      '3. Run owners in parallel from the source branch. Have each return decisions, evidence, child IDs and expected runtimes for the main chat.',
       '4. For the next branch, require `landing check`, reconciliation and `ready`. Have an independent reviewer inspect the detached head and file `verdict`.',
       '5. The main chat runs `landing land` after a pass. Report backup failures. Repeat from step 4 for the next branch.\n',
     ].join('\n')],
@@ -133,7 +133,7 @@ export function preparePlaybooks(dir) {
   ])
   edit('playbooks/worktree-cleanup.md', [
     [/Per Autonomy, clean and merged and not-in-use proceeds\./, 'Clean and merged and not-in-use proceeds only when the user asked for this cleanup. A finished task or landing never asks for it.'],
-    [/Without .*?from origin first\./, 'With the landing gate installed, the audit always checks against local main.'],
+    [/Without .*?from origin first\./, 'With the landing gate installed, the audit checks for work merged into any protected source branch. Never remove a source folder.'],
     [/From the main checkout/, 'From the project root'],
     [/and from the T3 threads bound .*?and cross-check every candidate\./,
       'and check registered worker homes in continuity status. Check active and pinned T3 threads too. T3 worktreePath does not identify the registered home.'],

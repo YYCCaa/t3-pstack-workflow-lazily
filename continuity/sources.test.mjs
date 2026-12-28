@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { createHome, listSources, pickSource } from './homes.mjs'
 import { lab } from './landing-fixture.mjs'
 import { aim, choose, install, open, picked, release } from './landing.mjs'
 
@@ -9,7 +10,7 @@ function pair(t) {
   const l = lab(t)
   l.git('branch', 'demo/integration', 'main')
   install(l.dir, 'demo/integration')
-  choose(open(l.dir), 'second', 'demo/integration', 'use demo/integration')
+  choose(open(l.dir), 'second', 'demo/integration')
   return l
 }
 
@@ -88,6 +89,7 @@ test('backup uses the configured upstream name on a different remote', t => {
   const l = lab(t)
   l.git('init', '--bare', '-q', '.git/backup')
   l.git('remote', 'add', 'team', join(l.dir, '.git/backup'))
+  l.git('config', 'push.default', 'upstream')
   l.git('config', 'branch.main.remote', 'team')
   l.git('config', 'branch.main.merge', 'refs/heads/published')
   const head = l.commit('new', 'content', 'work\n\nContract: none')
@@ -126,4 +128,117 @@ test('layout moves an old main folder once, preserving its files and lock', t =>
   assert.equal(existsSync(join(l.dir, 'main')), false)
   assert.equal(readFileSync(join(l.dir, 'branches/main/notes'), 'utf8'), 'mine')
   assert.match(l.git('worktree', 'list', '--porcelain'), /locked A source branch/)
+})
+
+const pick = (l, branch, from) => pickSource(l.dir, { branch, from, thread: 'worker' })
+
+test('a pick stores the Git spelling once and lands despite a same-name tag', t => {
+  const l = lab(t), base = l.main()
+  l.git('checkout', '-q', 'main')
+  const tag = l.git('commit-tree', 'HEAD^{tree}', '-m', 'tag')
+  l.git('tag', 'main', tag)
+  assert.equal(listSources(l.dir).checkedOut, 'main')
+  assert.equal(pick(l, 'Main').source, 'main')
+  assert.equal(picked(open(l.dir), 'worker'), 'main')
+  assert.equal(pick(l, 'main').tip, base)
+  assert.deepEqual(open(l.dir).sources, ['main'])
+  assert.equal(pick(l, 'topic', 'main').tip, base)
+  pick(l, 'main')
+  l.git('checkout', '-q', 'idle')
+  l.git('branch', '--set-upstream-to=refs/heads/main', 'idle')
+  const head = l.commit('more', 'content', 'work\n\nContract: none')
+  assert.equal(l.landNow('idle').main, head)
+  l.git('switch', 'main')
+  l.ok(['layout'])
+  assert.equal(l.git('-C', 'branches/main', 'symbolic-ref', 'HEAD'), 'refs/heads/main')
+  const home = { path: join(l.dir, 'worktrees/new'), branch: 't3/new' }
+  createHome(l.dir, home, 'worker')
+  const git = (...args) => l.git('-C', home.path, ...args)
+  assert.equal(git('rev-parse', 'HEAD'), head)
+  git('branch', '--unset-upstream')
+  createHome(l.dir, home, 'worker')
+  assert.equal(git('rev-parse', '--symbolic-full-name', '@{u}'), 'refs/heads/main')
+  assert.equal(l.git('rev-parse', 'refs/tags/main'), tag)
+  assert.equal(l.git('rev-parse', 'refs/heads/main'), head)
+})
+
+test('branches differing only in case require exact spelling', t => {
+  const l = lab(t)
+  l.git('branch', 'Mixed')
+  l.git('pack-refs', '--all')
+  l.git('branch', 'mixed')
+  assert.throws(() => pick(l, 'MIXED'), /exact spelling/)
+  assert.equal(pick(l, 'mixed').source, 'mixed')
+})
+
+test('source list and pick reject a subfolder of a Git project alike', t => {
+  const l = lab(t)
+  const dir = join(l.dir, 'sub')
+  mkdirSync(dir)
+  for (const action of [() => listSources(dir), () => pick({ dir }, 'main')])
+    assert.throws(action, /requires a Git repository at the T3 project root/)
+})
+
+function team(t) {
+  const l = lab(t)
+  l.git('init', '--bare', '-q', '.git/team')
+  l.git('remote', 'add', 'team', join(l.dir, '.git/team'))
+  l.git('push', '-q', 'team', 'refs/heads/main:refs/heads/main')
+  return l
+}
+
+test('a remote-tracking worker belongs to the only source', t => {
+  const l = team(t)
+  l.git('branch', '--set-upstream-to=team/main', 'idle')
+  assert.equal(l.ok(['check']).source, 'main')
+})
+
+for (const mode of ['simple', 'upstream', 'refspec']) test('incoming commits and backup agree for feature tracking team/main with ' + mode, t => {
+  const l = team(t), base = l.main()
+  l.git('branch', '--track', 'feature', 'team/main')
+  l.git('config', 'push.default', mode === 'upstream' ? 'upstream' : 'simple')
+  if (mode === 'refspec') l.git('config', 'remote.team.push', 'refs/heads/feature:refs/heads/main')
+  const newer = l.commit('published', 'one', 'external')
+  l.git('push', '-q', 'team', 'HEAD:refs/heads/main')
+  const { tip, notes } = pick(l, 'feature')
+  assert.equal(tip, mode === 'simple' ? base : newer)
+  if (mode === 'simple') assert.match(notes.join(' '), /team\/main.*0 ahead.*1 behind.*team\/feature/)
+  l.git('checkout', '-qb', 'builder', '--track', 'refs/heads/feature')
+  const head = l.commit('new', 'content', 'work\n\nContract: none')
+  assert.equal(l.landNow('builder').backup, 'pushed')
+  const remote = branch => l.git('--git-dir=.git/team', 'rev-parse', 'refs/heads/' + branch)
+  assert.equal(remote('main'), mode === 'simple' ? newer : head)
+  if (mode === 'simple') assert.equal(remote('feature'), head)
+})
+
+test('pick warns before backup recreates a vanished remote branch', t => {
+  const l = team(t)
+  l.git('branch', '--set-upstream-to=team/main', 'main')
+  l.git('--git-dir=.git/team', 'update-ref', '-d', 'refs/heads/main')
+  assert.match(pick(l, 'main').notes.join(' '), /team\/main.*missing.*backup.*recreate/i)
+})
+
+test('an unreachable origin still supplies a previously fetched branch', t => {
+  const l = team(t)
+  l.git('remote', 'rename', 'team', 'origin')
+  l.git('push', '-q', 'origin', 'HEAD:refs/heads/Release/V1')
+  l.git('remote', 'set-url', 'origin', join(l.dir, 'gone'))
+  const { source, tip, notes } = pick(l, 'release/v1')
+  assert.equal(source, 'Release/V1')
+  assert.equal(tip, l.main())
+  assert.match(notes.join(' '), /Could not reach origin/)
+})
+
+test('layout repairs the project hook after a crash just after moving main', t => {
+  const l = lab(t, '.husky')
+  l.git('checkout', '-q', 'main')
+  l.ok(['layout'])
+  l.git('worktree', 'move', '--force', '--force', 'branches/main', 'main')
+  l.git('config', 'core.hooksPath', join(l.dir, 'main/.husky'))
+  install(l.dir)
+  l.git('worktree', 'move', '--force', '--force', 'main', 'branches/main')
+  l.ok(['layout'])
+  l.put('branches/main/seen', '')
+  l.git('update-ref', 'refs/heads/probe', 'HEAD')
+  assert.match(readFileSync(join(l.dir, 'branches/main/seen'), 'utf8'), /reference-transaction prepared/)
 })

@@ -142,18 +142,49 @@ export function offRequest(thread, file = dbFile) {
   }
 }
 
-// Whether the user themselves wrote this in the chat, in a message or as the answer to a question. Case, spacing and quotes do not count.
-export function userSaid(thread, words, file = dbFile) {
-  const plain = text => text.toLowerCase().replace(/["'`\u2018-\u201f]/g, '').replace(/\s+/g, ' ').trim()
-  const texts = value => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(texts) : []
-  const wanted = typeof words === 'function' ? words : plain(words)
-  if (!wanted) return false
-  return query(file, all => [
-    ...all(`SELECT json_extract(payload_json,'$.text') AS text FROM ${table}messages
-      WHERE thread_id=? AND json_extract(payload_json,'$.role')='user' AND json_extract(payload_json,'$.createdBy')='user'`, thread).map(row => row.text),
-    ...all(`SELECT json_extract(payload_json,'$.questionAnswer.answers') AS answers FROM ${table}turn_items
-      WHERE thread_id=? AND type='user_input_request' AND status='completed'`, thread).flatMap(row => texts(JSON.parse(row.answers ?? 'null'))),
-  ].some(text => typeof text === 'string' && (typeof wanted === 'function' ? wanted(text) : plain(text).includes(wanted))))
+// Only check names in the assistant's question. The model interprets free text from the user.
+function mentions(text, branch) {
+  const name = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp('(?<![\\p{L}\\p{N}_./-])' + name + '(?![\\p{L}\\p{N}_/-]|\\.\\w)', 'u').test(text)
+}
+
+const label = text => text.replace(/\s+\(Recommended\)\s*$/i, '')
+
+export function confirmed(thread, branch, from, since, file = dbFile) {
+  return query(file, all => {
+    const [provider] = all(`SELECT json_extract(p.payload_json,'$.driver') AS driver
+      FROM ${table}threads t JOIN ${table}provider_threads p ON p.provider_thread_id=t.active_provider_thread_id
+      WHERE t.thread_id=?`, thread)
+    if (provider?.driver === 'antigravity') {
+      const messages = all(`SELECT json_extract(payload_json,'$.role') AS role,
+          json_extract(payload_json,'$.createdBy') AS author,
+          CASE WHEN json_extract(payload_json,'$.role')='assistant' THEN json_extract(payload_json,'$.text') END AS text
+        FROM ${table}messages WHERE thread_id=? AND json_extract(payload_json,'$.createdAt')>? ORDER BY json_extract(payload_json,'$.createdAt')`,
+        thread, since)
+      return messages.some((reply, index) => {
+        const question = messages[index - 1]
+        return reply.role === 'user' && reply.author === 'user' && question?.role === 'assistant' &&
+          mentions(question.text, branch) && (!from || mentions(question.text, from))
+      })
+    }
+    const cards = all(`SELECT payload_json FROM ${table}turn_items
+      WHERE thread_id=? AND type='user_input_request' AND status='completed'
+        AND json_extract(payload_json,'$.completedAt')>? ORDER BY json_extract(payload_json,'$.completedAt') DESC`, thread, since)
+    for (const row of cards) {
+      const { questions, questionAnswer } = JSON.parse(row.payload_json)
+      for (const { id, question, options } of questions ?? []) {
+        const offered = (options ?? []).map(option => label(option.label))
+        if (!offered.includes(branch)) continue
+        const answer = questionAnswer?.answers?.[id]
+        const text = questionAnswer?.questionTextById?.[id] ?? question
+        if (from && !offered.includes(from) && !mentions(text, from)) return false
+        const values = Array.isArray(answer) ? answer : [answer]
+        return values.length > 0 && values.every(value => typeof value === 'string' && value.trim() &&
+          (!offered.includes(label(value)) || label(value) === branch))
+      }
+    }
+    return false
+  })
 }
 
 export function desktopProject(thread, file = dbFile, activeMain = false) {

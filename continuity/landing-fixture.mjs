@@ -31,7 +31,7 @@ export function lab(t, hooks) {
     }
   }
   ok(['install', 'main'])
-  choose(open(dir), 'worker', 'main', 'work on main')
+  choose(open(dir), 'worker', 'main')
   const answers = items => Object.fromEntries(items.map(i => [i.id, 'handled this one']))
   const file = (items, tests = ['git --version']) => { put('../' + dir.split(/[\\/]/).pop() + '.json', JSON.stringify({ answers: answers(items), tests })); return join(dir, '../' + dir.split(/[\\/]/).pop() + '.json') }
   t.after(() => rmSync(dir + '.json', { force: true }))

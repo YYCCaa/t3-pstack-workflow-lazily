@@ -173,9 +173,11 @@ A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the p
 
 ### Local landing
 
-Before delegating implementation, run `source BRANCH "the user's exact words"` with the continuity CLI. Use the name from a user message or question answer in this chat. If none is given, run `source` and ask with branch choices. Never choose. Add `--from START` to create a branch. Workers cannot pick. Reviews and research need no pick.
+After `begin`, run `source`, infer the branch from the user's messages and ask with the question tool. Wait for confirmation, then run `source BRANCH` before any delegation, write or Landing command.
 
-The pick fetches the branch's upstream or the same name on origin. It fast-forwards a branch that is behind. If both sides have new commits, have a worker merge the remote through Landing. Report unreachable remotes and continue locally.
+Ask even if the user named the branch. Offer exact branch names with the recommendation first. On Antigravity, end the turn with the question and wait for the user's reply. The model interprets typed answers. For a new branch, name START in the question and add `--from START`. Keep the pick across goals unless the user names another branch. Workers cannot pick. Outside Poteto, only implementation delegations need a pick. Non-Git projects and empty repositories need none.
+
+The pick and backup use the same branch name on the upstream remote or origin unless Git selects a different push destination, for example with `push.default=upstream`. If the remote is ahead, the pick fast-forwards. If both sides have new commits, have a worker merge the remote through Landing. Report warnings about missing branches or unreachable remotes. A previously fetched branch remains available offline.
 
 Each protected branch has a locked checkout under `branches/<name>/` in a bare project. Run `landing layout` to move an existing checkout or an old `main/` there. Rerun it after a crash. It preserves staged, untracked and ignored files and stops if a Git setting makes the move unsafe. Existing single-branch gates keep their history.
 

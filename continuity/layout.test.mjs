@@ -270,7 +270,7 @@ test('a bare project keeps a relative origin and hooks next to it', t => {
   writeFileSync(at('.audit/hooks/pre-push'), '#!/bin/sh\necho pushed >> "$(git rev-parse --git-common-dir)/seen"\n'); chmodSync(at('.audit/hooks/pre-push'), 0o755)
   git('remote', 'set-url', 'origin', '../origin.git'); git('config', 'core.hooksPath', '../hooks')
   const tool = (cwd, args, as = 'worker') => { const r = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', env: { ...process.env, T3CODE_THREAD_ID: as } }); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout) }
-  tool(root, ['install', 'main']); choose(open(root), 'worker', 'main', 'use main'); sourceFolder(aim(open(root), 'main'))
+  tool(root, ['install', 'main']); choose(open(root), 'worker', 'main'); sourceFolder(aim(open(root), 'main'))
   const land = name => {
     git('worktree', 'add', '-qb', name, 'worktrees/' + name, 'main'); const dir = join(root, 'worktrees', name)
     writeFileSync(join(dir, name), 'a\n'); l.git('-C', dir, 'add', name); l.git('-C', dir, 'commit', '-qm', 'a\n\nContract: none')

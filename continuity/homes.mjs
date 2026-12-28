@@ -1,4 +1,4 @@
-import { aim, choose, drift, install, open, picked, sourceFolder, workerBranch } from './landing.mjs'
+import { aim, choose, counterpart, drift, install, open, picked, picks, sourceFolder, workerBranch } from './landing.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -55,6 +55,7 @@ function resumeInitialization(path, common, branch, git, options) {
 }
 
 const inspect = project => {
+  if (!existsSync(join(project, '.git'))) throw Error('A source branch requires a Git repository at the T3 project root')
   const options = {
     cwd: project, windowsHide: true, stdio: 'pipe', encoding: 'utf8', timeout: gitTimeout,
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))), GIT_TERMINAL_PROMPT: '0' },
@@ -62,17 +63,35 @@ const inspect = project => {
   const git = (...args) => execFileSync('git', ['-c', 'core.quotePath=false', ...args], options).trimEnd()
   const attempt = (...args) => { try { return git(...args) } catch { return '' } }
   const common = realpathSync.native(git('rev-parse', '--path-format=absolute', '--git-common-dir'))
-  return { options, git, attempt, common, installed: existsSync(join(common, 'pstack', 'config.json')) }
+  return { options, git, attempt, common, get installed() { return existsSync(join(common, 'pstack', 'config.json')) } }
 }
 const said = error => String(error.stderr || error.message).trim().slice(0, 300)
 
-// The branch on a remote that this local one follows, or the one with the same name on origin.
-function counterpart({ git, attempt }, branch) {
-  const remotes = git('remote').split('\n').filter(Boolean)
-  const remote = attempt('config', '--get', 'branch.' + branch + '.remote'), merge = attempt('config', '--get', 'branch.' + branch + '.merge')
-  const [from, name] = remotes.includes(remote) && merge.startsWith('refs/heads/') ? [remote, merge.slice('refs/heads/'.length)] : ['origin', branch]
-  return remotes.includes(from) ? { remote: from, name, ref: 'refs/remotes/' + from + '/' + name, label: from + '/' + name } : undefined
+function branchName(git, requested) {
+  const refs = git('for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin')
+  const names = new Set(refs.split('\n').map(ref => ref.replace(/^refs\/(?:heads|remotes\/origin)\//, ''))
+    .filter(name => name.toLowerCase() === requested.toLowerCase()))
+  if (names.has(requested) || !names.size) return requested
+  if (names.size > 1) throw Error('Use the exact spelling of one of: ' + [...names].join(', '))
+  return [...names][0]
 }
+
+function fetchBranch(repo, { remote, name: destination, upstream }, name, notes) {
+  const label = remote + '/' + name.slice('refs/heads/'.length), ref = 'refs/remotes/' + label
+  try {
+    repo.git('fetch', '--no-write-fetch-head', '--no-tags', remote, '+' + name + ':' + ref)
+  } catch (error) {
+    if (/couldn't find remote ref/i.test(said(error))) {
+      if (name === upstream || exists(repo, ref))
+        notes.push(label + ' is missing.' + (name === destination ? ' The next backup will recreate it.' : ''))
+      return
+    }
+    notes.push('Could not reach ' + remote + ', so newer commits there are unknown: ' + said(error))
+    if (!exists(repo, ref)) return
+  }
+  return { ref, label }
+}
+
 const count = ({ git }, local, other) => { const [ahead, behind] = git('rev-list', '--left-right', '--count', local + '...' + other).split(/\s+/).map(Number); return { ahead, behind } }
 const exists = ({ attempt }, ref) => !!attempt('rev-parse', '--quiet', '--verify', ref)
 
@@ -97,32 +116,28 @@ export function listSources(project, thread) {
     if (branch === 'HEAD' || homes.has(branch) || workerBranch.test(branch) || remote && branches.has(branch)) continue
     branches.set(branch, { branch, last: date + ' ' + subject, ...(remote && { remote: 'origin' }), ...(sources.includes(branch) && { source: true }) })
   }
-  return { source: gate ? picked(gate, thread) : undefined, checkedOut: attempt('symbolic-ref', '--quiet', '--short', 'HEAD') || undefined, branches: [...branches.values()],
-    next: 'Ask the user which branch this work is based on, unless they already named it. Then run source BRANCH "their exact words".' }
+  const source = gate ? picked(gate, thread) : undefined
+  return { source, checkedOut: attempt('branch', '--show-current') || undefined, branches: [...branches.values()],
+    next: source ? 'Keep this pick unless the user names another branch.' : unpicked }
 }
 
-// Starts a chat on the branch its user named. Brings in what the remote has on top, and protects the branch.
-export function pickSource(project, { thread, branch, words, from }) {
-  if (!existsSync(join(project, '.git'))) throw Error('A source branch requires a Git repository at the T3 project root')
+export function pickSource(project, { thread, branch, from }, confirm) {
   const repo = inspect(project), { git, attempt, common } = repo
   return locked(join(common, 'pstack-homes.lock'), () => {
-    exclude(common)
     try { git('check-ref-format', '--branch', branch) } catch { throw Error(branch + ' is not a branch name') }
+    branch = branchName(git, branch)
     const local = 'refs/heads/' + branch, notes = []
     if (workerBranch.test(branch) || workerHomes(repo, project).includes(branch))
-      throw Error(branch + ' belongs to a worker. Ask the user for the name of a new branch, then run source NEW "their words" --from ' + branch)
-    let other = counterpart(repo, branch)
-    if (other) try {
-      git('fetch', '--no-write-fetch-head', '--no-tags', other.remote, '+refs/heads/' + other.name + ':' + other.ref)
-    } catch (error) {
-      if (!/couldn't find remote ref/i.test(said(error))) notes.push('Could not reach ' + other.remote + ', so newer commits there are unknown: ' + said(error))
-      other = undefined
-    }
-    if (other && !exists(repo, other.ref)) other = undefined
+      throw Error(branch + ' belongs to a worker. Confirm a new branch with the user, then run source NEW --from ' + branch)
+    const previous = repo.installed && picks(open(project))[thread]
+    confirm?.(branch, previous?.at ?? '')
+    exclude(common)
+    const backup = counterpart(git, branch)
+    const other = backup && fetchBranch(repo, backup, backup.name, notes)
     if (exists(repo, local)) {
       if (from) throw Error(branch + ' already exists. Leave out --from to work on it')
     } else if (from) {
-      const start = attempt('rev-parse', '--verify', '--end-of-options', from + '^{commit}')
+      const start = attempt('rev-parse', '--verify', 'refs/heads/' + from + '^{commit}') || attempt('rev-parse', '--verify', '--end-of-options', from + '^{commit}')
       if (!start) throw Error('There is no ' + from + ' to start from')
       git('branch', '--no-track', branch, start)
     } else if (other) git('branch', '--no-track', branch, other.ref)
@@ -139,25 +154,35 @@ export function pickSource(project, { thread, branch, words, from }) {
       notes.push('Brought in ' + behind + ' newer commits from ' + other.label + '.')
     }
     if (behind && ahead) notes.push(branch + ' and ' + other.label + ' both have commits the other lacks (' + ahead + ' here, ' + behind + ' there). Tell the user. Make the first task merging ' + other.label + ' into ' + branch + ' through a worker and Landing.')
+    if (backup?.upstream && backup.upstream !== backup.name) {
+      const { remote, name, upstream } = backup
+      const label = remote + '/' + upstream.slice('refs/heads/'.length)
+      const tracked = fetchBranch(repo, backup, upstream, notes)
+      let distance = 'distance unknown'
+      if (tracked) {
+        const { ahead, behind } = count(repo, local, tracked.ref)
+        distance = ahead + ' ahead, ' + behind + ' behind at last fetch'
+      }
+      notes.push(branch + ' tracks ' + label + ' (' + distance + '). Incoming commits and backups use ' + remote + '/' + name.slice('refs/heads/'.length) + '.')
+    }
     install(project, branch)
     const at = aim(open(project), branch), tip = git('rev-parse', local)
     if (at.last() !== tip && other && attempt('merge-base', tip, other.ref) === tip) at.remember(tip)
     for (const found of [drift(at), sourceFolder(at)]) if (found) notes.push(found + '.')
-    choose(at, thread, branch, words)
+    choose(at, thread, branch)
     const folder = git('worktree', 'list', '--porcelain').split('\n\n').map(entry => entry.split('\n')).find(rows => rows.includes('branch ' + local))?.[0].slice('worktree '.length)
-    const guides = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'].filter(name => exists(repo, branch + ':' + name))
+    const guides = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'].filter(name => exists(repo, local + ':' + name))
     return { source: branch, tip, folder, notes,
       next: 'Tell the user this chat works on ' + branch + '. New workers start from it and their work lands on it.' +
-        (guides.length ? ' Read ' + guides.map(name => folder ? name : 'git show ' + branch + ':' + name).join(', ') + (folder ? ' in ' + folder : '') + ' first.' : '') }
+        (guides.length ? ' Read ' + guides.map(name => folder ? name : 'git show ' + local + ':' + name).join(', ') + (folder ? ' in ' + folder : '') + ' first.' : '') }
   }, 3 * gitTimeout)
 }
 
-export const unpicked = 'This chat has no source branch yet. If the user already named the branch this work is based on, run source BRANCH "their exact words" with the continuity CLI. ' +
-  'If they did not, ask them now, with the branch names as the choices. Never choose for them. Run source alone to list the branches'
+export const unpicked = 'Run source, infer the branch and ask with the question tool, or end your turn with the question on Antigravity. ' +
+  'Offer exact branch names with your recommendation first, wait for the answer, then run source BRANCH.'
 
-// Implementers need the pick of their main chat. Checked before a delegation, so no worker is started in vain.
-export function needsPick(project, role, thread) {
-  if (role !== 'implementation' || !project || !existsSync(join(project, '.git'))) return false
+export function needsPick(project, thread) {
+  if (!project || !existsSync(join(project, '.git'))) return false
   const { attempt, installed } = inspect(project)
   // Without any commit there is no branch to pick. Registration explains that.
   if (!attempt('for-each-ref', '--count=1', 'refs/heads', 'refs/remotes')) return false
@@ -196,10 +221,10 @@ export function createHome(project, { path, branch }, parent) {
     } else if (git('branch', '--list', '--format=%(refname)', branch)) {
       git('worktree', 'add', path, branch)
     } else {
-      git('worktree', 'add', '--track', '-b', branch, path, source)
+      git('worktree', 'add', '--track', '-b', branch, path, 'refs/heads/' + source)
     }
     // Git's upstream says where this work lands. A registration that was cut off may have left it out.
-    if (!attempt('for-each-ref', '--format=%(upstream)', 'refs/heads/' + branch)) git('branch', '--quiet', '--set-upstream-to=' + source, branch)
+    if (!attempt('for-each-ref', '--format=%(upstream)', 'refs/heads/' + branch)) git('branch', '--quiet', '--set-upstream-to=refs/heads/' + source, branch)
     return note
   }, 3 * gitTimeout)
 }

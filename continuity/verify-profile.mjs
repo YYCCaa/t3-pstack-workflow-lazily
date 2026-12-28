@@ -76,7 +76,7 @@ export async function verifyProfile(host, dir, manifest) {
     assert.deepEqual(run('git status'), {})
     assert.match(denied('git push --force'), /explicit branch/)
     assert.match(denied('gh repo delete team/demo'), /Ask the user/)
-    assert.match(denied('Remove-Item important.txt'), /production code/)
+    assert.match(denied('Remove-Item important.txt'), /question tool.*source BRANCH/)
     assert.deepEqual(run('gh pr merge 7'), {})
 
     const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', 'check', host)
@@ -90,10 +90,12 @@ export async function verifyProfile(host, dir, manifest) {
     }
     assert.match(denied('git status', child), /Register/)
     assert.deepEqual(session.workers(main.id), [])
-    const pick = execFileSync(process.execPath, [cli, 'source', 'main', 'work on main'], {
+    t3.question(env.T3CODE_THREAD_ID, host)
+    const pick = execFileSync(process.execPath, [cli, 'source', 'main'], {
       cwd: repo, env, windowsHide: true, encoding: 'utf8',
     })
     assert.equal(JSON.parse(pick).source, 'main')
+    assert.match(denied('Remove-Item important.txt'), /production code/)
     const worker = register(child, repo)
     assert.equal(git('-C', tree, 'rev-parse', '--symbolic-full-name', '@{upstream}').toString().trim(), 'refs/heads/main')
     const [first] = session.workers(main.id)

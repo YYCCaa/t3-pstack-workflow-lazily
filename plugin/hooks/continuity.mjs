@@ -7,8 +7,8 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { sameCheckout, store } from './store.mjs'
-import { assignment, dbFile, desktopProject, identify, offRequest, stopped, userSaid, verificationRole } from './t3.mjs'
-import { createHome, listSources, pickSource, workerHome } from './homes.mjs'
+import { assignment, confirmed, dbFile, desktopProject, identify, offRequest, stopped, verificationRole } from './t3.mjs'
+import { createHome, listSources, needsPick, pickSource, unpicked, workerHome } from './homes.mjs'
 import { nativeFraction } from './usage.mjs'
 
 const home = homedir()
@@ -209,20 +209,17 @@ function says(value = '') {
   const text = value.trim().replace(/[.!?]+$/, '')
   return /[\p{L}\p{N}]/u.test(text) && !/^(?:none|tbd|wip|todo|n\/?a)$/i.test(text)
 }
-// Finds a branch name as a word of its own, also as origin/NAME.
-const names = (text, branch) => new RegExp('(?<![\\p{L}\\p{N}_./-])(?:origin/)?' + branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}_/-]|\\.\\w)', 'u').test(text)
 function source(values, thread, dir, file) {
   const delegation = assigned(thread, dir, file)
   if (delegation && !delegation.takeover) throw Error('Only the main chat picks the source branch. Report to it instead')
   const project = desktopProject(thread, file, true) ?? process.cwd()
   if (!values.length) return listSources(project, thread)
-  const at = values.indexOf('--from'), from = at < 0 ? undefined : values.splice(at, 2)[1]
-  const [branch, words, ...extra] = values
-  if (extra.length || !words?.trim() || (at >= 0 && !from)) throw Error('Expected source BRANCH "the user\'s exact words that name it", and --from START for a new branch')
-  const ask = ' Ask the user which branch the work is based on, with the branch names as the choices. Then pass their answer.'
-  if (!names(words, branch)) throw Error('These words do not name ' + branch + '.' + ask)
-  if (!userSaid(thread, text => text.includes(words) && names(text, branch), file)) throw Error('The user did not write that in this chat.' + ask)
-  return pickSource(realpathSync.native(project), { thread, branch, words, from })
+  const [branch, flag, from] = values
+  if (!branch || values.length !== 1 && (values.length !== 3 || flag !== '--from' || !from))
+    throw Error('Expected source BRANCH [--from START]')
+  return pickSource(realpathSync.native(project), { thread, branch, from }, (name, since) => {
+    if (!confirmed(thread, name, from, since, file)) throw Error('No confirmed choice of ' + name + '. ' + unpicked)
+  })
 }
 const plain = (...fields) => fields.map((value) => (value ?? '').trim().replace(/\s+/g, ' ')).join('\n')
 
@@ -298,7 +295,8 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
       cwd: rootPath,
       ...binding,
     })
-    return worker ? { thread, active: record } : { thread, active: record, offCommand: offCommand(thread) }
+    if (worker) return { thread, active: record }
+    return { thread, active: record, offCommand: offCommand(thread), ...(needsPick(rootPath, thread) && { message: unpicked }) }
   }
   if (action === 'finish') {
     const current = s.read()

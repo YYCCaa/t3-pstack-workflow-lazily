@@ -58,12 +58,15 @@ export function aim(repo, source) {
 }
 export const workerBranch = /^t3\/[0-9a-f]{8}-[0-9a-f-]{27}-/
 // Git's own upstream setting says which source branch a work branch belongs to. With one source there is nothing to tell apart.
-const belongs = (repo, upstream) => repo.sources.find(source => 'refs/heads/' + source === upstream) ?? (!upstream && repo.sources.length === 1 ? repo.sources[0] : undefined)
+function belongs(repo, upstream) {
+  if (!upstream || upstream.startsWith('refs/remotes/')) return repo.sources.length === 1 ? repo.sources[0] : undefined
+  return repo.sources.find(source => 'refs/heads/' + source === upstream)
+}
 function sourceOf(repo, branch) {
   if (repo.sources.includes(branch)) return aim(repo, branch)
   git(repo.cwd, 'rev-parse', '--verify', 'refs/heads/' + branch)
   const source = belongs(repo, git(repo.cwd, 'for-each-ref', '--format=%(upstream)', 'refs/heads/' + branch).split('\n')[0])
-  if (!source) throw Error(repo.sources.length ? `Nothing says which source branch ${branch} belongs to. Run git branch --set-upstream-to=SOURCE ${branch} with one of: ${repo.sources.join(', ')}` : 'No source branch is picked in this project yet')
+  if (!source) throw Error(repo.sources.length ? `Nothing says which source branch ${branch} belongs to. Run git branch --set-upstream-to=refs/heads/SOURCE ${branch} with one of: ${repo.sources.join(', ')}` : 'No source branch is picked in this project yet')
   return aim(repo, source)
 }
 
@@ -134,7 +137,7 @@ export function drift(repo) {
     // During a landing, the branch moves a moment before the hook remembers it. A reviewed move is never drift.
     if (last === now || !refusal(repo, now)) return ''
     if (tries > 5) return `${repo.source} moved from ${last.slice(0, 10)} to ${now.slice(0, 10)} without a review, while the gate was off. ` +
-      `Show the user git log ${last.slice(0, 10)}..${now.slice(0, 10)}. To accept it, they run landing override ${repo.source} "reason" --source ${repo.source} in their own terminal`
+      `Show the user git log ${last.slice(0, 10)}..${now.slice(0, 10)}. To accept it, they run landing override ${repo.ref} "reason" --source ${repo.source} in their own terminal`
     pause(100)
   }
 }
@@ -178,9 +181,9 @@ export function install(cwd, source, env = process.env) {
   if (existsSync(join(dir, 'main'))) place(join(dir, 'main'), lastFile(dir, before[0]))
   if (source && !before.includes(source)) {
     // Until now every work branch belonged to the only source. From here on, each needs to say so.
-    if (before.length === 1) for (const row of invoke('for-each-ref', '--format=%(refname:short) %(upstream)', '--no-merged=refs/heads/' + before[0], 'refs/heads/t3').split('\n')) {
+    if (before.length === 1) for (const row of invoke('for-each-ref', '--format=%(refname:strip=2) %(upstream)', '--no-merged=refs/heads/' + before[0], 'refs/heads/t3').split('\n')) {
       const [branch, upstream] = row.split(' ')
-      if (branch && !upstream) invoke('branch', '--quiet', '--set-upstream-to=' + before[0], branch)
+      if (branch && !upstream) invoke('branch', '--quiet', '--set-upstream-to=refs/heads/' + before[0], branch)
     }
     // Left from a time before it was released.
     writeFileSync(lastFile(dir, source), tip)
@@ -314,7 +317,8 @@ function gate(repo, state, next, ref) {
   if (state === 'renaming') return noteRename(repo, next, ref)
   if (state === 'refused') return void undoRename(repo, lines(readFileSync(0, 'utf8')).map(row => row.split(' ')).filter(row => zero.test(row[1]) && row[2].startsWith('refs/heads/')).map(row => row[2]))
   // Any case, as in the hook. The hook of an earlier version names no branch.
-  repo = aim(repo, repo.sources.find(source => ('refs/heads/' + source).toLowerCase() === ref?.toLowerCase()) ?? repo.sources[0])
+  const exact = repo.sources.find(source => 'refs/heads/' + source === ref)
+  repo = aim(repo, exact ?? repo.sources.find(source => ('refs/heads/' + source).toLowerCase() === ref?.toLowerCase()) ?? repo.sources[0])
   if (zero.test(next)) {
     // Packing refs also deletes the loose file, but only after packed-refs holds the same commit and is unlocked.
     if (state === 'committed') return
@@ -641,7 +645,7 @@ export function conflicts(cwd, main, branch, source = 'main') {
   }
 }
 
-const current = repo => run(repo.cwd, ['symbolic-ref', '-q', '--short', 'HEAD']).stdout.trim()
+const current = repo => git(repo.cwd, 'branch', '--show-current')
 function position(repo) {
   const branch = current(repo)
   const main = git(repo.cwd, 'rev-parse', repo.ref), head = git(repo.cwd, 'rev-parse', 'HEAD')
@@ -688,13 +692,13 @@ function check(repo) {
   const at = position(repo)
   const { items, read, decisions } = gather(repo, at.head)
   return { branch: at.branch, source: repo.source, main: at.main, upToDate: at.upToDate, items, read, decisions,
-    next: at.upToDate ? 'Answer every item, then run ready.' : 'Run the read commands to see what ' + repo.source + ' and your branch each did. Then run git rebase ' + repo.source + ' and fix the conflict markers yourself.' }
+    next: at.upToDate ? 'Answer every item, then run ready.' : 'Run the read commands to see what ' + repo.source + ' and your branch each did. Then run git rebase ' + repo.ref + ' and fix the conflict markers yourself.' }
 }
 
 function ready(repo, file) {
   const at = position(repo)
   if (!at.branch || at.branch === repo.source) throw Error('Run ready from the branch you want to land')
-  if (!at.upToDate) throw Error(repo.source + ' moved. Run check, then git rebase ' + repo.source)
+  if (!at.upToDate) throw Error(repo.source + ' moved. Run check, then git rebase ' + repo.ref)
   if (git(repo.cwd, 'status', '--porcelain', '--untracked-files=no')) throw Error('Commit your changes first')
   const changed = new Set(lines(git(repo.cwd, 'diff', '--name-only', '--no-renames', '--diff-filter=d', at.main, 'HEAD')))
   const marked = lines(run(repo.cwd, ['grep', '-IlE', '^(<{7}|>{7}) ']).stdout).filter(f => changed.has(f)).slice(0, 10).join(', ')
@@ -706,7 +710,7 @@ function ready(repo, file) {
   // Backticks run as commands in Bash and vanish in PowerShell, so a message typed on the command line arrives damaged.
   const damaged = contracts.find(c => !/^none\b/i.test(c) && !/`[^`]+`/.test(c))
   if (damaged) throw Error('This Contract: line names nothing in backticks, or the shell removed them: ' + damaged +
-    '\nWrite the whole message to a file, then run git commit --amend -F FILE. For an older commit, squash: git reset --soft $(git merge-base ' + repo.source + ' HEAD), then commit again')
+    '\nWrite the whole message to a file, then run git commit --amend -F FILE. For an older commit, squash: git reset --soft $(git merge-base ' + repo.ref + ' HEAD), then commit again')
   const { answers, tests } = json(file)
   const { items, before, decisions } = gather(repo, at.head)
   answered(items, answers)
@@ -820,7 +824,7 @@ export function sourceFolder(repo) {
       return ''
     }
     if (existsSync(path) && readdirSync(path).length) return `${path} is not empty, so local ${repo.source} has no folder of its own`
-    // The branch stays where it is, so project hooks have no say in this.
+    // Git needs the branch name here. A full ref as the worktree operand would detach HEAD.
     git(project, ...noHooks, 'worktree', 'add', '--quiet', ...(at ? ['--force', '--force'] : []), ...keep, path, repo.source)
     // The project's own hooks may have come with it.
     install(project)
@@ -1011,7 +1015,7 @@ function layout(repo) {
 function pointers(project, folder) {
   for (const name of ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']) {
     if (!existsSync(join(folder, name)) || existsSync(join(project, name))) continue
-    writeFileSync(join(project, name), 'Ask which source branch to use unless the user already named it. Read branches/<name>/' + name + ' in that source branch before working.\n', { flag: 'wx' })
+    writeFileSync(join(project, name), 'Confirm the source branch with the user before working. Read branches/<name>/' + name + ' in that source branch before working.\n', { flag: 'wx' })
   }
 }
 
@@ -1019,24 +1023,26 @@ function pointers(project, folder) {
 function rehome(repo, project) {
   const old = git(project, 'worktree', 'list', '--porcelain').split('\n\n').map(lines).find(rows => resolve(rows[0].slice(9)) === join(project, 'main'))
   const branch = old?.find(row => row.startsWith('branch '))?.slice('branch refs/heads/'.length), to = 'branches/' + branch
-  if (!branch || !existsSync(join(project, 'main'))) {
-    for (const folder of folders(repo.common).all) pointers(project, join(project, folder))
-    return 'The project folder already has this layout.'
+  if (branch) {
+    if (existsSync(join(project, to))) throw Error(to + ' already exists')
+    mkdirSync(dirname(join(project, to)), { recursive: true })
+    git(project, ...noHooks, 'worktree', 'move', '--force', '--force', 'main', to)
   }
-  if (existsSync(join(project, to))) throw Error(to + ' already exists')
-  mkdirSync(dirname(join(project, to)), { recursive: true })
-  git(project, ...noHooks, 'worktree', 'move', '--force', '--force', 'main', to)
+  // A crash after the move leaves both the saved hook path and the wrappers pointing to main/.
+  const { all, home } = folders(repo.common)
   const file = join(repo.dir, 'config.json'), config = json(file)
-  if (config.hooksFromMain && config.previousHooksPath.startsWith('main/')) writeJson(file, { ...config, previousHooksPath: to + config.previousHooksPath.slice('main'.length) })
+  if (home && config.hooksFromMain && config.previousHooksPath.startsWith('main/'))
+    writeJson(file, { ...config, previousHooksPath: (branch ? to : home) + config.previousHooksPath.slice('main'.length) })
   install(project)
-  pointers(project, join(project, to))
+  for (const folder of all) pointers(project, join(project, folder))
+  if (!branch) return 'The project folder already has this layout.'
   return 'main/ is now ' + to + '/. Tools that saved an absolute path, such as a Python virtual environment, need a fresh install.'
 }
 
-// The branch the user chose for each chat. The chat cannot choose it by itself: only the continuity command writes here, after it found the user's own words in T3.
-const picks = repo => existsSync(join(repo.dir, 'picks.json')) ? json(join(repo.dir, 'picks.json')) : {}
+// The continuity command records a pick after checking the confirmation in T3.
+export const picks = repo => existsSync(join(repo.dir, 'picks.json')) ? json(join(repo.dir, 'picks.json')) : {}
 export const picked = (repo, thread) => { const pick = picks(repo)[thread]; return repo.sources.includes(pick?.source) ? pick.source : undefined }
-export const choose = (repo, thread, source, said) => locked(repo, () => writeJson(join(repo.dir, 'picks.json'), { ...picks(repo), [thread]: { source, said, at: new Date().toISOString() } }))
+export const choose = (repo, thread, source) => locked(repo, () => writeJson(join(repo.dir, 'picks.json'), { ...picks(repo), [thread]: { source, at: new Date().toISOString() } }))
 
 // Ends the protection of a branch. The branch itself stays.
 export function release(repo) {
@@ -1068,12 +1074,20 @@ export function override(repo, commit, reason) {
   return { source: repo.source, main: to, from, next: 'This commit had no review. Every branch must run check again.' }
 }
 
-// Where the backup goes: to the branch this one tracks on a remote, or to the same name on origin.
-function backupTo(repo) {
-  const known = lines(git(repo.cwd, 'remote')), at = name => run(repo.cwd, ['config', '--get', 'branch.' + repo.source + '.' + name]).stdout.trim()
-  const remote = at('remote'), merge = at('merge')
-  if (known.includes(remote) && merge.startsWith('refs/heads/')) return { remote, name: merge }
-  return known.includes('origin') ? { remote: 'origin', name: repo.ref } : {}
+// Picking and landing use the same remote branch. An upstream alone does not authorize pushing to a different name.
+export function counterpart(git, branch) {
+  const remotes = lines(git('remote'))
+  if (!remotes.length) return
+  const local = 'refs/heads/' + branch
+  const format = '%(refname) %(upstream:remotename) %(upstream:remoteref) %(push:remotename) %(push:remoteref) %(upstream) %(push)'
+  const row = lines(git('for-each-ref', '--format=' + format, local)).find(line => line.startsWith(local + ' '))
+  const [, from, merge, pushTo, target, tracking, push] = row?.split(' ') ?? []
+  const remote = remotes.includes(from) ? from : 'origin'
+  if (!remotes.includes(remote)) return
+  const upstream = remote === from && merge?.startsWith('refs/heads/') ? merge : undefined
+  const destination = pushTo === remote && target?.startsWith('refs/heads/') ? target :
+    push && push === tracking ? upstream : undefined
+  return { remote, name: destination || local, upstream }
 }
 
 function land(repo, branch) {
@@ -1105,7 +1119,7 @@ function land(repo, branch) {
   })
   prune(repo)
   let backup = 'no origin'
-  const { remote, name } = backupTo(repo)
+  const { remote, name } = counterpart(git.bind(null, repo.cwd), repo.source) ?? {}
   if (remote) {
     // In a project folder that is not a checkout, project hooks need the branch folder. But a relative address starts from the folder.
     const project = dirname(repo.common), root = basename(repo.common) === '.git' && git(project, 'rev-parse', '--is-bare-repository') === 'true' && holder(repo)

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHome, listSources, needsPick, pickSource } from './homes.mjs'
 
-const choose = (repo, branch = 'trunk', thread = 'chat') => pickSource(repo, { branch, thread, words: 'use ' + branch })
+const choose = (repo, branch = 'trunk', thread = 'chat') => pickSource(repo, { branch, thread })
 
 for (const state of ['dirty', 'ahead', 'diverged', 'unchecked', 'unreachable']) test('pick keeps local work on ' + state + ' trunk', t => {
   const root = mkdtempSync(join(tmpdir(), 'homes-'))
@@ -74,8 +74,8 @@ test('empty repositories and bare projects register', t => {
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=a@b', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
   const empty = join(root, 'empty'), origin = join(root, 'origin'), bare = join(root, 'bare')
   git(root, 'init', '-qb', 'main', empty)
-  assert.equal(needsPick(root, 'implementation', 'chat'), false)
-  assert.equal(needsPick(empty, 'implementation', 'chat'), false)
+  assert.equal(needsPick(root, 'chat'), false)
+  assert.equal(needsPick(empty, 'chat'), false)
   createHome(empty, { path: join(empty, '.audit/auditor/one') })
   assert.throws(() => createHome(empty, { path: join(empty, 'worktrees/one'), branch: 'topic' }), /no commits yet/)
   git(root, 'init', '-qb', 'main', origin); git(origin, 'commit', '-q', '--allow-empty', '-m', 'one')

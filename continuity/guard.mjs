@@ -68,7 +68,7 @@ function workerGuide(path) {
 const shellOptions = new Set([
   'command', 'CommandLine', 'cmd', 'workdir', 'Cwd', 'cwd', 'timeout', 'description',
   'yield_time_ms', 'max_output_tokens', 'login', 'tty', 'sandbox_permissions', 'justification',
-  'NotificationTimeoutSeconds', 'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsBackground', 'run_in_background',
+  'NotificationTimeoutSeconds', 'SafeToAutoRun', 'WaitMsBeforeAsync', 'toolSummary', 'Explanation', 'IsDaemon', 'IsBackground', 'run_in_background',
 ])
 
 function continuityVerb(cmd, args, thread, task, assigned) {
@@ -125,12 +125,17 @@ function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
   )
 }
 
-// `thread` is the main chat that delegates.
+// Poteto checks all roles before dispatch. Ordinary desktop chats pass their thread here for implementers.
 export function checkDelegation(delegation, thread) {
   if (delegation.target?.environmentId) throw Error('Poteto worker registration requires a local T3 assignment')
   if (!desktopRoleAllowed(delegation.role) || !delegation.clientRequestId?.trim())
     throw Error('Specify a named worker role and unique clientRequestId on delegate_task')
-  if (needsPick(desktopProject(thread, undefined, true), delegation.role, thread)) throw Error(unpicked + '. The CLI is ' + cliCommand)
+  if (delegation.role === 'implementation' && thread) requirePick(desktopProject(thread, undefined, true), thread)
+}
+
+function requirePick(project, thread) {
+  if (needsPick(project, thread)) throw Error(unpicked + ' The CLI is ' + cliCommand +
+    `. If Node is off PATH, run & ${explicitCommand} source in PowerShell or ${explicitCommand} source in Bash.`)
 }
 
 const gateMessage = 'Use the landing commands. Do not edit landing records, hooks or core.hooksPath.'
@@ -175,7 +180,8 @@ function protectedFolders(project, home) {
 export function userOnly(input) {
   const args = input.tool_input ?? input.toolCall?.args ?? {}
   const cmd = args.command ?? args.CommandLine ?? args.cmd
-  if (typeof cmd === 'string' && /landing\.mjs\s+(?:override|release)\b/i.test(cmd.replace(/["'`]/g, ''))) throw Error(gateMessage)
+  if (typeof cmd === 'string' && /landing\.mjs\s+(?:override|release)\b/i.test(cmd.replace(/["'`]/g, '')))
+    throw Error('Only the user may run override or release, in their own terminal.')
 }
 
 export function guard(s, input, { assigned = null, nested: isNested = false } = {}) {
@@ -232,6 +238,9 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   if (task.kind === 'worker' && /landing\.mjs\s+(?:layout|land)\b/i.test(plain)) throw Error('Only the main chat lands branches or changes the project layout. Report to it instead')
   const inspect = task.kind === 'main' ? (file, paths) => checkScript(project, file, paths) : undefined
   const targets = writes(tool, args, cmd, cwd, task.kind === 'worker', inspect).map(realTarget)
+  const delegation = delegationInput(tool, args)
+  if (task.kind === 'main' && (targets.length || delegation || /^(Agent|Task|spawn_agent)$/.test(tool) || /landing\.mjs\s+(check|show|land|ready|verdict|decide|layout)\b/i.test(plain)))
+    requirePick(project, s.thread)
   if (targets.length) {
     const folders = protectedFolders(project, task.cwd)
     if (targets.some(path => folders.some(folder => within(folder, path)))) throw Error(gateMessage)
@@ -241,10 +250,9 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     throw Error('This worker is read-only. Use native reads and reporting.')
   if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))
     throw Error('Return delegation to the Poteto parent')
-  const delegation = delegationInput(tool, args)
   if (delegation) {
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
-    checkDelegation(delegation, s.thread)
+    checkDelegation(delegation)
   }
   for (const path of targets) {
     if (task.kind === 'worker') {

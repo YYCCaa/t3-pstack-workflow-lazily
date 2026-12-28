@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { writeFileSync, mkdtempSync, rmSync, realpathSync, mkdirSync } from 'node:fs'
+import { pickSource } from './homes.mjs'
 import { store } from './store.mjs'
 import { guard, protectSandboxCommand } from './guard.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -65,6 +66,7 @@ test('main checks script files in their own checkout across shell forms and dire
   const tree = join(home, 'tree')
   git('worktree', 'add', '--detach', tree)
   writeFileSync(join(tree, 'new.mjs'), '')
+  for (const thread of ['parent', 'linked']) pickSource(cwd, { thread, branch: 'main' })
   const run = (command, tool = 'Bash') => guard(s, { ...shell(command, dir), tool_name: tool })
   const refusal = /untracked script.*probe or edit to a worker/
   for (const cmd of [
@@ -84,8 +86,6 @@ test('main checks script files in their own checkout across shell forms and dire
     'node ../../tree/tracked.mjs', 'cat x.py', 'python -c "print(1)"', 'echo node x.mjs']) run(cmd)
   assert.throws(() => run(`node -e "require('fs').writeFileSync('file', 'x')"`), /production code/)
   const landing = join(cwd, '.git/pstack/landing.mjs')
-  mkdirSync(join(cwd, '.git/pstack'))
-  writeFileSync(landing, '')
   const linked = store(home, 'linked')
   linked.begin({ cwd: tree, goal: 'test' })
   guard(linked, shell('node "' + landing + '" check', tree))
@@ -257,6 +257,7 @@ test('ordinary operations pass through active main hooks on all providers', (t) 
 
 test('landing commands remain available while the gate and forwarded hooks are protected', t => {
   const { s, cwd } = fixture(t)
+  execFileSync('git', ['init', '-q'], { cwd })
   const dir = join(cwd, '.git/pstack')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ previousHooksPath: '.husky/_' }))
@@ -268,7 +269,7 @@ test('landing commands remain available while the gate and forwarded hooks are p
     for (const verb of ['check', 'ready .audit/ready', 'show topic', 'verdict .audit/verdict', 'land topic', 'decide topic "Keep the original default"'])
       run(written + verb)
     run(written + 'layout')
-    assert.throws(() => run(written + 'override topic "not mine to do"'), /landing commands/)
+    assert.throws(() => run(written + 'override topic "not mine to do"'), /Only the user.*own terminal/)
     for (const cmd of ['git config --local core.hooksPath other', 'git -c core.hooksPath=off commit',
       'GIT_CONFIG_COUNT=1 git commit', '$env:GIT_CONFIG_KEY_0="core.hooksPath"',
       'echo bad > .git/hooks/reference-transaction', 'echo bad > .husky/_/pre-commit',

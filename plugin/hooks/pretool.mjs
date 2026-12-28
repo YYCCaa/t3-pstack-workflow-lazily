@@ -11,22 +11,23 @@ export async function pretool(provider, body) {
       const s = session(thread)
       const task = s.read()
       const delegation = assigned(thread)
-      if (desktopEnabled && !task && !delegation) {
+      const { codexCalls } = await import('./writes.mjs')
+      const calls = provider === 'codex' ? codexCalls(input) : [input]
+      if (!task && !delegation) {
         const { checkDelegation, delegationInput, userOnly } = await import('./guard.mjs')
-        userOnly(input)
+        for (const call of calls) userOnly(call)
+        if (!desktopEnabled) return {}
         const request = delegationInput(input.tool_name ?? input.toolCall?.name,
           input.tool_input ?? input.toolCall?.args ?? {})
         if (request && !request.target?.environmentId) {
           if (nested || mismatch) throw Error('Unverified T3 parent')
           checkDelegation(request, thread)
         }
-      }
-      if (delegation || task) {
+      } else {
         if ((nested || mismatch) && (task?.kind === 'worker' || delegation && !delegation.takeover))
           throw Error('Worker revoked or unverified T3 worker session')
         const { guard } = await import('./guard.mjs')
-        const { codexCalls } = await import('./writes.mjs')
-        for (const call of provider === 'codex' ? codexCalls(input) : [input])
+        for (const call of calls)
           guard(s, call, { assigned: delegation, nested })
       }
     }

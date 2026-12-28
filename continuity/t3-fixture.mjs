@@ -43,7 +43,7 @@ export function t3Fixture(home) {
       `INSERT INTO ${prefix}messages VALUES (?,?,?)`,
       'm' + id,
       thread,
-      JSON.stringify({ role: 'user', createdBy: author, text }),
+      JSON.stringify({ role: 'user', createdBy: author, text, createdAt: now() }),
     )
     run(
       `INSERT INTO ${prefix}runs VALUES (?,?,?,'running',?,NULL,?)`,
@@ -74,6 +74,27 @@ export function t3Fixture(home) {
         contextUsage: { usedTokens, maxTokens: 100 },
       }),
     )
+  }
+
+  function assistant(thread, text) {
+    run(`INSERT INTO ${prefix}messages VALUES (?,?,?)`, 'm' + ++serial, thread,
+      JSON.stringify({ role: 'assistant', createdBy: 'agent', text, createdAt: now() }))
+  }
+
+  function question(thread, provider, answer = 'main', labels = ['main', 'feature'], question = 'Which branch?', status = 'completed') {
+    const driver = provider === 'claude' ? 'claudeAgent' : provider
+    run(`UPDATE ${prefix}provider_threads SET payload_json=json_set(payload_json,'$.driver',?) WHERE thread_id=?`, driver, thread)
+    if (driver === 'antigravity') {
+      assistant(thread, question + ' ' + labels.join(', '))
+      if (answer) turn(thread, 'user', answer)
+      return
+    }
+    const id = provider === 'claude' ? question : 'branch'
+    const options = labels.map(label => ({ label, description: 'branch' }))
+    run(`INSERT INTO ${prefix}turn_items VALUES (?,?,'user_input_request',?,?,?)`, thread, 'r' + serial, status, JSON.stringify({
+      nativeItemRef: { driver }, completedAt: now(), questions: [{ id, question, options }],
+      questionAnswer: { questionTextById: { [id]: question }, answers: { [id]: answer } },
+    }), ++serial)
   }
 
   function project(thread, cwd) {
@@ -138,5 +159,5 @@ export function t3Fixture(home) {
       thread,
     )
   }
-  return { file, run, open, project, message, turn, delegate, desktop, end }
+  return { file, run, open, project, message, turn, assistant, question, delegate, desktop, end }
 }

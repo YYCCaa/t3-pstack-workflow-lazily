@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { pretool } from './pretool.mjs'
+import { pickSource } from './homes.mjs'
 import { store } from './store.mjs'
 import { writes } from './writes.mjs'
 
@@ -32,6 +33,7 @@ test('provider tools and shells respect the destination of each write', async t 
   git('-C', bare, 'worktree', 'add', '-b', 'feature', tree)
   const state = join(home, '.local/state/t3-pstack/continuity')
   const task = store(state, 'parent').begin({ goal: 'test', cwd: repo })
+  pickSource(repo, { thread: 'parent', branch: 'base' })
   const notes = join(repo, '.audit/poteto', task.id)
   mkdirSync(notes, { recursive: true })
   symlinkSync(tree, join(notes, 'link'), 'junction')

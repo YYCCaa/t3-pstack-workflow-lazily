@@ -114,7 +114,7 @@ export function preparePlaybooks(dir) {
   edit('README.md', [
     [/panels, schedules, and PR watches/, 'panels, and schedules'],
     [/watching pull requests, checking/, 'landing reviewed branches, checking'],
-    [/ Scripts run locally, and PR tools use your GitHub CLI login\./, ' Scripts run locally. Landing backs up the source branch with your Git login. It uses the same name on the upstream remote or origin unless Git is set to push to another name.'],
+    [/ Scripts run locally, and PR tools use your GitHub CLI login\./, ' Scripts run locally. Landing backs up the source branch with your Git login. Picks pull from a same-name upstream or the backup branch, and backups go to `BRANCH@{push}` or the same branch on the push remote or `origin`.'],
   ], '.')
   edit('playbooks/autopilot-full.md', [
     [/PRs outside the queue stop at merge-ready\./, 'branches outside the queue stop after their review.'],

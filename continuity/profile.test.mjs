@@ -17,6 +17,8 @@ function checkMainWorkflow(dir) {
   const book = (name) => mode('playbooks/' + name)
   const root = '.audit/poteto/<active-main-record-id>/'
   const parent = mode('dispatch')
+  assert.ok(parent.split('`begin`')[0].includes('node "<plugin root>/hooks/continuity.mjs"'))
+  assert.ok(book('landing').includes('git diff refs/heads/SOURCE...HEAD'))
   assert.ok(parent.includes(root))
   assert.equal(book('landing'), readFileSync(new URL('landing.md', import.meta.url), 'utf8'))
   assert.deepEqual(readFileSync(join(dir, 'hooks/landing.mjs')), readFileSync(new URL('landing.mjs', import.meta.url)))

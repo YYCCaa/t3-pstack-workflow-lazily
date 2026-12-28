@@ -181,7 +181,7 @@ After `begin`, run `source` to check this chat's pick. If a pick is missing or t
 
 Ask even if the user named the branch. Offer exact branch names with the recommendation first. On Antigravity, end the turn with the question and wait for the user's reply. The model interprets typed answers. For a new branch, name START in the question and add `--from START`. Keep the pick across goals unless the user names another branch. Workers cannot pick. Outside Poteto, only implementation delegations need a pick. Non-Git projects and empty repositories need none.
 
-The pick and backup use the same branch name on the upstream remote or origin unless Git selects a different push destination, for example with `push.default=upstream`. If the remote is ahead, the pick fast-forwards. If both sides have new commits, have a worker merge the remote through Landing. Report warnings about missing branches or unreachable remotes. A previously fetched branch remains available offline.
+Picks pull from a same-name upstream or the backup branch, and backups go to `BRANCH@{push}` or the same branch on the push remote or `origin`. If the remote is ahead, the pick fast-forwards. If both sides have new commits, have a worker merge the remote through Landing. Report warnings about missing branches or unreachable remotes. A previously fetched branch remains available offline.
 
 Each protected branch has a locked checkout under `branches/<name>/` in a bare project. Run `landing layout` to move an existing checkout or an old `main/` there. Rerun it after a crash. It preserves staged, untracked and ignored files and stops if a Git setting makes the move unsafe. Existing single-branch gates keep their history.
 

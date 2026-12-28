@@ -76,14 +76,14 @@ function branchName(git, requested) {
   return [...names][0]
 }
 
-function fetchBranch(repo, { remote, name: destination, upstream }, name, notes) {
-  const label = remote + '/' + name.slice('refs/heads/'.length), ref = 'refs/remotes/' + label
+function fetchBranch(repo, { remote, name, label }, { backup, upstream }, notes) {
+  const ref = 'refs/remotes/' + label
   try {
     repo.git('fetch', '--no-write-fetch-head', '--no-tags', remote, '+' + name + ':' + ref)
   } catch (error) {
     if (/couldn't find remote ref/i.test(said(error))) {
-      if (name === upstream || exists(repo, ref))
-        notes.push(label + ' is missing.' + (name === destination ? ' The next backup will recreate it.' : ''))
+      if (label === upstream?.label || exists(repo, ref))
+        notes.push(label + ' is missing.' + (label === backup?.label ? ' The next backup will recreate it.' : ''))
       return
     }
     notes.push('Could not reach ' + remote + ', so newer commits there are unknown: ' + said(error))
@@ -132,8 +132,9 @@ export function pickSource(project, { thread, branch, from }, confirm) {
     const previous = repo.installed && picks(open(project))[thread]
     confirm?.(branch, previous?.at ?? '')
     exclude(common)
-    const backup = counterpart(git, branch)
-    const other = backup && fetchBranch(repo, backup, backup.name, notes)
+    const destinations = counterpart(git, branch)
+    const { incoming, upstream, backup } = destinations
+    const other = incoming && fetchBranch(repo, incoming, destinations, notes)
     if (exists(repo, local)) {
       if (from) throw Error(branch + ' already exists. Leave out --from to work on it')
     } else if (from) {
@@ -154,16 +155,14 @@ export function pickSource(project, { thread, branch, from }, confirm) {
       notes.push('Brought in ' + behind + ' newer commits from ' + other.label + '.')
     }
     if (behind && ahead) notes.push(branch + ' and ' + other.label + ' both have commits the other lacks (' + ahead + ' here, ' + behind + ' there). Tell the user. Make the first task merging ' + other.label + ' into ' + branch + ' through a worker and Landing.')
-    if (backup?.upstream && backup.upstream !== backup.name) {
-      const { remote, name, upstream } = backup
-      const label = remote + '/' + upstream.slice('refs/heads/'.length)
-      const tracked = fetchBranch(repo, backup, upstream, notes)
+    if (upstream && incoming && upstream.label !== incoming.label) {
+      const tracked = fetchBranch(repo, upstream, destinations, notes)
       let distance = 'distance unknown'
       if (tracked) {
         const { ahead, behind } = count(repo, local, tracked.ref)
         distance = ahead + ' ahead, ' + behind + ' behind at last fetch'
       }
-      notes.push(branch + ' tracks ' + label + ' (' + distance + '). Incoming commits and backups use ' + remote + '/' + name.slice('refs/heads/'.length) + '.')
+      notes.push(branch + ' tracks ' + upstream.label + ' (' + distance + '). Incoming commits and backups use ' + backup.label + '.')
     }
     install(project, branch)
     const at = aim(open(project), branch), tip = git('rev-parse', local)

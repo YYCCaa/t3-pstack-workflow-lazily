@@ -13,6 +13,7 @@ import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks
 const destructive =
   /(?:^|[\s;|&("'/\\])(?:remove-itemproperty|format-volume|dropdb|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete|replace)|(?:npm|pnpm|yarn|cargo|dotnet)\s+publish|(?:vercel|netlify|wrangler|flyctl|fly)\s+(?:deploy|publish)|deploy|git(?:\.exe)?\s+(?:clean|reset\s+--hard|branch\s+-(?:d|D)|checkout\s+-f|restore)|gh\s+(?:repo|release|branch)\s+delete|drop\s+(?:database|table)|delete\s+from)\b/i
 const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file)$/i
+const nativeDelegation = /^(?:Agent|Task|spawn_agent|invoke_subagent|run_workflow|swarm)$/i
 
 const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?t3_submit_output$/i
 
@@ -239,7 +240,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   const inspect = task.kind === 'main' ? (file, paths) => checkScript(project, file, paths) : undefined
   const targets = writes(tool, args, cmd, cwd, task.kind === 'worker', inspect).map(realTarget)
   const delegation = delegationInput(tool, args)
-  if (task.kind === 'main' && (targets.length || delegation || /^(Agent|Task|spawn_agent)$/.test(tool) || /landing\.mjs\s+(check|show|land|ready|verdict|decide|layout)\b/i.test(plain)))
+  if (task.kind === 'main' && (targets.length || delegation || nativeDelegation.test(tool) || /landing\.mjs\s+(check|show|land|ready|verdict|decide|layout)\b/i.test(plain)))
     requirePick(project, s.thread)
   if (targets.length) {
     const folders = protectedFolders(project, task.cwd)
@@ -248,7 +249,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   if (!assigned?.desktop && (task.readOnly || (task.kind === 'worker' && verificationRole(task.role))) &&
       !readTool.test(tool) && !replyTool.test(tool))
     throw Error('This worker is read-only. Use native reads and reporting.')
-  if (task.kind === 'worker' && /^(?:Agent|Task|spawn_agent|call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool))
+  if (task.kind === 'worker' && (nativeDelegation.test(tool) || /^(?:call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool)))
     throw Error('Return delegation to the Poteto parent')
   if (delegation) {
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')

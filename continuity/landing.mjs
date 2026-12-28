@@ -1048,8 +1048,9 @@ export const choose = (repo, thread, source) => locked(repo, () => writeJson(joi
 export function release(repo) {
   const file = join(repo.dir, 'config.json'), config = settings(file)
   locked(repo, () => {
-    const chats = Object.entries(picks(repo)).filter(([, pick]) => pick.source !== repo.source)
-    writeJson(join(repo.dir, 'picks.json'), Object.fromEntries(chats))
+    const chats = picks(repo)
+    for (const pick of Object.values(chats)) if (pick.source === repo.source) delete pick.source
+    writeJson(join(repo.dir, 'picks.json'), chats)
   })
   writeJson(file, { ...config, sources: config.sources.filter(source => source !== repo.source) })
   install(repo.cwd)
@@ -1074,20 +1075,23 @@ export function override(repo, commit, reason) {
   return { source: repo.source, main: to, from, next: 'This commit had no review. Every branch must run check again.' }
 }
 
-// Picking and landing use the same remote branch. An upstream alone does not authorize pushing to a different name.
+// A fork can pull from the upstream and push to a different remote.
 export function counterpart(git, branch) {
   const remotes = lines(git('remote'))
-  if (!remotes.length) return
+  if (!remotes.length) return {}
   const local = 'refs/heads/' + branch
   const format = '%(refname) %(upstream:remotename) %(upstream:remoteref) %(push:remotename) %(push:remoteref) %(upstream) %(push)'
   const row = lines(git('for-each-ref', '--format=' + format, local)).find(line => line.startsWith(local + ' '))
   const [, from, merge, pushTo, target, tracking, push] = row?.split(' ') ?? []
-  const remote = remotes.includes(from) ? from : 'origin'
-  if (!remotes.includes(remote)) return
-  const upstream = remote === from && merge?.startsWith('refs/heads/') ? merge : undefined
-  const destination = pushTo === remote && target?.startsWith('refs/heads/') ? target :
-    push && push === tracking ? upstream : undefined
-  return { remote, name: destination || local, upstream }
+  const endpoint = (remote, name) => {
+    if (remotes.includes(remote) && name?.startsWith('refs/heads/'))
+      return { remote, name, label: remote + '/' + name.slice('refs/heads/'.length) }
+  }
+  const upstream = endpoint(from, merge)
+  const remote = remotes.includes(pushTo) ? pushTo : 'origin'
+  const destination = target || (push && push === tracking && remote === from ? merge : local)
+  const backup = endpoint(remote, destination)
+  return { backup, upstream, incoming: upstream?.name === local ? upstream : backup }
 }
 
 function land(repo, branch) {
@@ -1119,7 +1123,7 @@ function land(repo, branch) {
   })
   prune(repo)
   let backup = 'no origin'
-  const { remote, name } = counterpart(git.bind(null, repo.cwd), repo.source) ?? {}
+  const { remote, name } = counterpart(git.bind(null, repo.cwd), repo.source).backup ?? {}
   if (remote) {
     // In a project folder that is not a checkout, project hooks need the branch folder. But a relative address starts from the folder.
     const project = dirname(repo.common), root = basename(repo.common) === '.git' && git(project, 'rev-parse', '--is-bare-repository') === 'true' && holder(repo)

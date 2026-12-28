@@ -135,7 +135,7 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     const main = (...args) => JSON.parse(execFileSync(plugins.node,
       [join(plugins[host], 'hooks/continuity.mjs'), ...args],
       { cwd: repo, env: { ...env, T3CODE_THREAD_ID: parent }, windowsHide: true, stdio: 'pipe' }))
-    const { active } = ordinary ? main('status') : main('begin', 'Inspect sources')
+    const { active, offCommand } = ordinary ? main('status') : main('begin', 'Inspect sources')
     const guide = join(plugins[host], 'skills/poteto-mode/worker.md')
     const thread = t3.desktop(parent, key, role, 'Read ' + guide, host)
     const { hook, check, prefix, run } = worker(provider, plugins, thread, repo, env)
@@ -197,7 +197,12 @@ for (const bundled of [false, true]) test((bundled ? 'Bundled Node' : 'Node on P
     assert.equal(JSON.parse(run(['finish', record.id])).finished, true)
     assert.match(check(prefix + 'artifact other.txt "blocked"'), /Register/)
     t3.end(thread)
-    if (!ordinary) assert.equal(main('finish', active.id).finished, true)
+    if (!ordinary) {
+      if (!bundled && role === 'review')
+        assert.throws(() => main('finish', active.id), /The user must send .*poteto-mode off/)
+      t3.message(parent, offCommand)
+      assert.equal(main('finish', active.id).finished, true)
+    }
     t3.end(parent)
   })
 })

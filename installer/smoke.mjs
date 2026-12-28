@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { t3Fixture } from '../continuity/t3-fixture.mjs'
 
 const exe = resolve(process.argv[2] || join(tmpdir(), 'T3-Pstack-Setup.exe'))
 const repo = dirname(import.meta.dirname)
@@ -179,7 +180,10 @@ try {
   const hooks = join(home, '.codex/plugins/cache/t3-pstack/t3-pstack', version, 'hooks/codex-hooks.json')
   const command = json(hooks).hooks.PreToolUse[0].hooks[0].commandWindows
   assert.ok(command.startsWith('"' + node.replaceAll('\\', '/') + '" '))
-  const probe = { cwd: home, env: { ...env, T3CODE_THREAD_ID: 'smoke' }, windowsHide: true }
+  const probe = { cwd: home, env: { ...env, T3CODE_HOME: dirname(desktop), T3CODE_THREAD_ID: 'smoke' }, windowsHide: true }
+  const t3 = t3Fixture(probe.env.T3CODE_HOME)
+  t3.open('smoke')
+  t3.turn('smoke')
   execFileSync(node, [join(dirname(hooks), 'continuity.mjs'), 'begin', 'Check hooks'], probe)
   const check = cmd => JSON.parse(execFileSync(node, [join(dirname(hooks), 'pretool.mjs'), 'codex'], {
     ...probe, input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'exec_command', tool_input: { cmd } }),

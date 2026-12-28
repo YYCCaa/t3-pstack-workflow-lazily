@@ -10,7 +10,7 @@ Before you delegate implementation, record this chat's source branch with the co
 
 Run `source BRANCH "their exact words"`. Quote a message or question answer from this chat that names the branch. For a new branch, append `--from START`. Report the pick and any remote warning. If the branches diverged, have a worker merge the remote through [Landing](playbooks/landing.md) first.
 
-The project folder holds these directories.
+The project folder is not a Git checkout. It holds these directories.
 
 | Folder | Holds |
 |---|---|

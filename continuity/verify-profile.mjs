@@ -71,7 +71,7 @@ export async function verifyProfile(host, dir, manifest) {
     const t3 = t3Fixture(home)
     t3.open(env.T3CODE_THREAD_ID)
     t3.project(env.T3CODE_THREAD_ID, repo)
-    t3.turn(env.T3CODE_THREAD_ID)
+    t3.turn(env.T3CODE_THREAD_ID, 'user', 'work on main')
     const main = session.begin({ goal: 'check', cwd: repo })
     assert.deepEqual(run('git status'), {})
     assert.match(denied('git push --force'), /explicit branch/)
@@ -90,7 +90,12 @@ export async function verifyProfile(host, dir, manifest) {
     }
     assert.match(denied('git status', child), /Register/)
     assert.deepEqual(session.workers(main.id), [])
+    const pick = execFileSync(process.execPath, [cli, 'source', 'main', 'work on main'], {
+      cwd: repo, env, windowsHide: true, encoding: 'utf8',
+    })
+    assert.equal(JSON.parse(pick).source, 'main')
     const worker = register(child, repo)
+    assert.equal(git('-C', tree, 'rev-parse', '--symbolic-full-name', '@{upstream}').toString().trim(), 'refs/heads/main')
     const [first] = session.workers(main.id)
     assert.equal(first.id, worker.id)
     assert.equal(first.assignmentId, child.replace('thread:', 'node:'))

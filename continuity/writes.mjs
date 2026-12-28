@@ -239,8 +239,11 @@ const wrappers = new Map([
   ['nohup', []], ['command', []], ['call', []], ['start-process', []],
 ])
 
+const scriptExtension = /\.(?:[cm]?[jt]sx?|pyw?|rb|pl|php|ps1|bat|cmd|vbs|(?:ba|da|z|k)?sh)$/i
+const nodeInline = /^(?:--eval|--print|-[pe]{1,2})$/
+
 function scriptFiles(first, exe, args, inputFile, check) {
-  if (/\.(?:[cm]?[jt]s|pyw?|rb|pl|ps1|bat|cmd|vbs|(?:ba|da|z|k)?sh)$/i.test(first) ||
+  if (scriptExtension.test(first) ||
       (/[\\/]/.test(first) && !/\.(?:exe|com)$/i.test(first))) check(first)
   if (exe === '.' || exe === 'source') return check(args[0])
   if (exe === 'cmd') {
@@ -250,28 +253,33 @@ function scriptFiles(first, exe, args, inputFile, check) {
   }
   if (/^(?:invoke-expression|iex)$/.test(exe)) return check(inputFile)
   if (!/^(?:node(?:js)?|python[\d.]*|py|ruby|perl|php|pwsh|powershell|(?:ba|da|z|k)?sh|bun|deno)$/.test(exe)) return
-  const tests = /^node(?:js)?$/.test(exe) && args.includes('--test')
+  let found = false, options = true
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i]
-    if (arg === '-') return check(inputFile)
-    if (/^(?:-c|--eval|--print|-command|-lc|-encodedcommand)$/i.test(arg)) return
-    if (/^-(?:e|p)$/.test(arg) && /^(?:node(?:js)?|ruby|perl|bun|deno)$/.test(exe)) return
-    if (arg === '--' || /^-f(?:ile)?$/i.test(arg)) return check(args[i + 1])
-    if (/^(?:-r|--require|--import|--loader|--experimental-loader)(?:=|$)/.test(arg)) {
-      check(arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i])
-    } else if (arg === '-m' && /^(?:python[\d.]*|py)$/.test(exe)) {
-      const name = args[i + 1]?.replaceAll('.', '/')
-      if (name) {
-        check(name + '.py')
-        check(name + '/__main__.py')
+    let file = args[i]
+    if (options && file.startsWith('-')) {
+      if (file === '--') {
+        options = false
+        continue
       }
-      return
-    } else if (arg === '-X' || arg === '-W' ||
-        /^(?:-executionpolicy|-ep|-workingdirectory|-inputformat|-outputformat|--input-type|--conditions)$/i.test(arg)) i++
-    else if (arg === 'run' && /^(?:bun|deno)$/.test(exe)) continue
-    else if (!arg.startsWith('-') && check(arg) && !tests) return
+      if (file === '-') continue
+      if (/^(?:node(?:js)?|bun|deno)$/.test(exe) && nodeInline.test(file)) return
+      if (/^(?:perl|ruby)$/.test(exe) && /^-[anplw]*[eE]$/.test(file)) return
+      if (/^(?:pwsh|powershell)$/.test(exe) && /^-(?:c|command|encodedcommand)$/i.test(file)) return
+      if (/^(?:(?:ba|da|z|k)?sh|python[\d.]*|py)$/.test(exe) && /^-l?c$/.test(file)) return
+      if (file === '-m' && /^(?:python[\d.]*|py)$/.test(exe)) {
+        const name = args[i + 1]?.replaceAll('.', '/')
+        if (name) {
+          check(name + '.py')
+          check(name + '/__main__.py')
+        }
+        continue
+      }
+      if (!file.includes('=')) continue
+      file = file.slice(file.indexOf('=') + 1)
+    }
+    if ((!found || scriptExtension.test(file)) && check(file)) found = true
   }
-  check(inputFile)
+  if (!found) check(inputFile)
 }
 
 function shellWrites(command, cwd, worker, dialect, checkScript, paths = []) {
@@ -347,8 +355,8 @@ function shellWrites(command, cwd, worker, dialect, checkScript, paths = []) {
       if (output) add(output)
     } else if (/^(?:sed|perl)$/.test(exe)) {
       inPlaceFiles(exe, args).forEach(add)
-    } else if (/^(?:node|python[\d.]*|py|ruby)$/.test(exe) && args[0] !== '-m') {
-      const code = option(/^(?:-c|-e|--eval)$/) ?? (stdin === '-' && input)
+    } else if (/^(?:node(?:js)?|python[\d.]*|py|ruby)$/.test(exe) && args[0] !== '-m') {
+      const code = option(/^node/.test(exe) ? nodeInline : /^(?:-c|-e|--eval)$/) ?? (stdin === '-' && input)
       if (code) scriptWrites(code, add)
     } else if (/^\[(?:system\.)?io\./i.test(first)) {
       scriptWrites(first, add)

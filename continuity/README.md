@@ -22,6 +22,8 @@ During Poteto the main chat uses the session task tool for todos. Its only proje
 
 Give script probes and edits to a worker. The main chat can run read-only inline code, scripts tracked by Git in their own checkout, the installed plugin and the shared Git directory's `pstack/` tools. The hook refuses recognized commands that run untracked scripts, including in `scratch/`, `node_modules/` or a temporary folder. This includes a script that the same command writes and then runs, even if the file does not exist yet.
 
+For interpreters the hook checks the first file and every argument with a script extension. It can refuse an untracked script passed as data and miss an extensionless script after a tracked option value.
+
 The hook checks literal commands, common wrappers, redirects and file writes. It can miss computed paths, commands built at runtime, unfamiliar wrappers and writes inside a tracked script or child process. It checks Git tracking only. A tracked file may have local edits.
 
 The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.

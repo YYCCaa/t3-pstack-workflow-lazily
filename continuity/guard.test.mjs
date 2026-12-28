@@ -114,15 +114,32 @@ test('main refuses scripts created earlier in the same Bash or PowerShell comman
   run('echo x > ../other.mjs; node ../absent.mjs')
 })
 
-test('interpreters stop at the first script except for node --test', t => {
+test('interpreters check the first file and every script even after a tracked option value', t => {
   const { s, cwd } = fixture(t)
   execFileSync('git', ['init', '-q', cwd])
-  for (const file of ['tracked.mjs', 'notes.md', 'x.mjs']) writeFileSync(join(cwd, file), '')
-  execFileSync('git', ['add', 'tracked.mjs'], { cwd })
-  const run = cmd => guard(s, shell(cmd, cwd))
+  const tracked = ['tracked.mjs', 'package.json', 'tool.py']
+  for (const file of [...tracked, 'notes.md', 'x.mjs', 'x.sh', 'x.ps1']) writeFileSync(join(cwd, file), '')
+  execFileSync('git', ['add', ...tracked], { cwd })
+  const run = (command, tool = 'Bash') => guard(s, { ...shell(command, cwd), tool_name: tool })
   run('node --no-warnings tracked.mjs notes.md')
-  assert.throws(() => run('node --foo bar baz x.mjs'), /untracked script/)
-  assert.throws(() => run('node --test tracked.mjs x.mjs'), /untracked script/)
+  for (const cmd of [
+    'node --foo bar baz x.mjs', 'node --test tracked.mjs x.mjs', 'node -- tracked.mjs x.mjs',
+    'node --env-file package.json x.mjs', 'bash --rcfile tool.py x.sh', 'node missing.mjs notes.md',
+    'timeout 10 node --env-file package.json x.mjs', 'node tracked.mjs x.sh',
+    "cat > ../p.mjs <<'EOF'\nx\nEOF\nnode --env-file package.json ../p.mjs",
+  ]) assert.throws(() => run(cmd), /untracked script/, cmd)
+  for (const cmd of ['pwsh -NoProfile -SettingsFile package.json x.ps1',
+    "Set-Content ../s.mjs 'x'; node --env-file package.json ../s.mjs"])
+    assert.throws(() => run(cmd, 'PowerShell'), /untracked script/, cmd)
+})
+
+test('combined inline flags allow input data and still check writes', t => {
+  const { s, cwd } = fixture(t)
+  execFileSync('git', ['init', '-q', cwd])
+  writeFileSync(join(cwd, 'notes.md'), '')
+  const run = cmd => guard(s, shell(cmd, cwd))
+  for (const cmd of ['node -pe "1" < notes.md', "perl -ne 'print' notes.md", "perl -lne 'print' notes.md"]) run(cmd)
+  assert.throws(() => run(`node -pe "require('fs').writeFileSync('file', 'x')"`), /production code/)
 })
 
 test('interpreter option values cannot hide untracked scripts', t => {
@@ -138,7 +155,7 @@ test('interpreter option values cannot hide untracked scripts', t => {
   ]) assert.throws(() => run(cmd), /untracked script/, cmd)
   execFileSync('git', ['init', '-q', cwd])
   execFileSync('git', ['add', 'x.mjs'], { cwd })
-  for (const cmd of ['node --test --test-reporter spec x.mjs', 'node x.mjs x.sh', 'npm test', 'npm run build',
+  for (const cmd of ['node --test --test-reporter spec x.mjs', 'npm test', 'npm run build',
     'git log --oneline', 'rg x.sh', 'node -e "console.log(1)" x.sh']) run(cmd)
 })
 

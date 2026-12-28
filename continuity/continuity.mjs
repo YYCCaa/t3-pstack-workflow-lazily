@@ -156,6 +156,7 @@ export function lifecycle(s, event, input, info) {
   ) {
     if (r.reason === 'parked' || r.reason === 'compacting') s.patch(r.id, { reason: 'resuming' })
     recovery = recover(r)
+    if (r.kind === 'main' && needsPick(r.cwd, s.thread)) recovery += ' ' + unpicked
   }
   if (!['PostToolUse', 'PreInvocation'].includes(event) || !Number.isFinite(info.fraction))
     return recovery

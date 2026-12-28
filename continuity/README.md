@@ -12,7 +12,9 @@ This local customization targets the three pstack 3.1.2 installations on this Wi
 
 Include the goal after the command. The main chat reads `skills/poteto-mode/SKILL.md` and `dispatch.md` to start or resume a record and pin the model sheet. The hooks never create tasks from prompt text.
 
-The first reply includes `/t3-pstack:poteto-mode off THREAD_ID` with this chat's ID. Send that command as your entire message to turn off Poteto in the named chat. Omit the ID for the current chat. The provider spellings above also work with `off`. The hook closes the main record and revokes its workers. Ordinary requests to stop work leave the mode on.
+In a Git project with commits, the main chat asks you to confirm the [source branch](#local-landing) before work starts. Your pick stays with this chat across goals and restarts unless you choose another branch.
+
+The first reply includes `/t3-pstack:poteto-mode off THREAD_ID` with this chat's ID. Send that command as your entire message to turn off Poteto in the named chat, even before you pick a branch. Omit the ID for the current chat. The provider spellings above also work with `off`. The hook closes the main record and revokes its workers. Ordinary requests to stop work leave the mode on.
 
 Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. Only a brief that explicitly names agents the worker may start sends it to `dispatch.md`. Its own checkpoints still follow `worker.md`.
 
@@ -59,11 +61,13 @@ Every tool call in a Poteto thread passes one check in the pre-tool hook. It che
 ```text
 tool call -> T3 thread
    |
-   |-- no record, not a local T3 child ------> pass, unrelated chat
+   |-- user-only override or release -------> stop
+   |-- ordinary chat -----------------------> check pick for implementers
    |-- delegated local T3 child ------------> verify assignment and require registration
-   |-- status save park handoff finish ----> pass, if it is the whole command
+   |-- continuity command -----------------> check identity and arguments
    |-- cancelled, handed off, orphaned ----> stop
    |-- main runs an untracked script ------> delegate
+   |-- main needs a source pick -----------> ask before writes, delegation or Landing
    |-- orchestrator writes production -----> delegate
    |-- worker edits outside its home ------> stop
    |-- deletes or reconfigures the remote -> stop
@@ -173,7 +177,7 @@ A worker runs `handoff ID DONE NEXT EVIDENCE` to freeze its checkpoint. In the p
 
 ### Local landing
 
-After `begin`, run `source`, infer the branch from the user's messages and ask with the question tool. Wait for confirmation, then run `source BRANCH` before any delegation, write or Landing command.
+After `begin`, run `source` to check this chat's pick. If a pick is missing or the user names a different branch, infer the branch from their messages and ask with the question tool. Wait for confirmation, then run `source BRANCH` before any delegation, file write or Landing command.
 
 Ask even if the user named the branch. Offer exact branch names with the recommendation first. On Antigravity, end the turn with the question and wait for the user's reply. The model interprets typed answers. For a new branch, name START in the question and add `--from START`. Keep the pick across goals unless the user names another branch. Workers cannot pick. Outside Poteto, only implementation delegations need a pick. Non-Git projects and empty repositories need none.
 

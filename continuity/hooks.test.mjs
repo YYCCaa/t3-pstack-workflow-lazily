@@ -89,8 +89,16 @@ function fixture(t) {
     t3.open('p')
     t3.project('p', repo)
     t3.turn('p', 'user', 'work on main')
+    const event = name => {
+      const payload = provider === 'antigravity'
+        ? { hookEventName: name, conversationId: 'native:p', invocationNum: 0 }
+        : { hook_event_name: name, session_id: 'native:p' }
+      return execFileSync(process.execPath, [cli, 'hook', provider], {
+        env, cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', windowsHide: true,
+      })
+    }
     const main = agent(provider, 'p', repo)
-    const { active, message } = await main.run('begin', 'ship it')
+    const { active, message, offCommand } = await main.run('begin', 'ship it')
     function child(thread, cwd = repo, role = 'feature', parentId = active.id) {
       t3.delegate('p', thread, `Act as a worker.\nCONTINUITY p ${parentId} ${role}\nGoal: build`)
       const worker = agent(provider, thread, cwd)
@@ -98,7 +106,7 @@ function fixture(t) {
         (await worker.run('worker', 'p', parentId, role, 'build', cwd, ...access)).active
       return worker
     }
-    return { main, id: active.id, child, message }
+    return { main, id: active.id, child, message, offCommand, event }
   }
   const record = (thread) => store(state, thread).read()
   return { t3, home, repo, tree, state, agent, parent, record, env }
@@ -173,16 +181,8 @@ test('Codex functions.exec refuses release and override in ordinary and active c
 
 for (const provider of providers) {
   test(provider + ' keeps the main guard and status across turns until the user exits', async t => {
-    const { parent, t3, env, repo, record } = fixture(t)
-    const { main, id, child } = await parent(provider)
-    const event = name => {
-      const payload = provider === 'antigravity'
-        ? { hookEventName: name, conversationId: 'native:p', invocationNum: 0 }
-        : { hook_event_name: name, session_id: 'native:p' }
-      return execFileSync(process.execPath, [cli, 'hook', provider], {
-        env, cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', windowsHide: true,
-      })
-    }
+    const { parent, t3, repo, record } = fixture(t)
+    const { main, id, child, event } = await parent(provider)
     event('Stop')
     if (provider === 'codex') event('Interrupt')
     assert.match(event(provider === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit'), /current user request/)
@@ -287,10 +287,52 @@ for (const provider of providers) {
     assert.equal(record('p').id, id)
   })
 
+  test(provider + ' recovers without a pick and can turn off before confirmation', async t => {
+    const { repo, parent, t3, record } = fixture(t)
+    init(repo)
+    const { main, message, offCommand, event } = await parent(provider)
+    assert.equal(offCommand, '/t3-pstack:poteto-mode off p')
+    assert.match(message, /question tool.*source BRANCH/)
+    const prompt = () => event(provider === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit')
+    event('PreCompact')
+    assert.match(prompt(), /question tool.*source BRANCH/)
+    t3.message('p', offCommand)
+    assert.match(prompt(), /off.*thread p.*Do not run begin/)
+    assert.equal(record('p'), null)
+    await assert.rejects(main.run('begin', 'wrong'), /off command/)
+  })
+
+  test(provider + ' keeps the confirmed source across goals, finish and off', async t => {
+    const { repo, parent, t3 } = fixture(t)
+    init(repo)('branch', 'feature')
+    const { main, offCommand, event } = await parent(provider)
+    t3.question('p', provider, 'feature')
+    assert.equal((await main.run('source', 'feature')).source, 'feature')
+    const resume = async goal => {
+      const next = await main.run('begin', goal)
+      assert.equal(next.message, undefined)
+      assert.equal(next.offCommand, offCommand)
+      assert.equal((await main.run('source')).source, 'feature')
+      return next.active.id
+    }
+    const id = await resume('new goal')
+    t3.message('p', offCommand)
+    assert.equal((await main.run('finish', id)).finished, true)
+    t3.message('p', '/poteto-mode another task')
+    await resume('after finish')
+    assert.doesNotMatch(event('SessionStart'), /question tool/)
+    t3.message('p', offCommand)
+    assert.match(event(provider === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit'), /off.*thread p/)
+    t3.message('p', '/poteto-mode resume')
+    await resume('after off')
+  })
+
   test(provider + ' waits for confirmation before writes, landing and all delegation', async t => {
     const { repo, parent } = fixture(t)
     init(repo)
     const { main, message, id } = await parent(provider)
+    writeFileSync(join(repo, 'probe.mjs'), '')
+    assert.match(await main.check('node probe.mjs'), /untracked script/)
     const refused = /question tool.*source BRANCH/
     assert.match(message, refused)
     assert.equal(await main.read(), null)
@@ -305,6 +347,9 @@ for (const provider of providers) {
     assert.match(await main.check('node landing.mjs check'), refused)
     await main.confirm()
     assert.equal(await main.check('node landing.mjs check'), null)
+    assert.equal(await main.check('node "' + join(repo, '.git/pstack/landing.mjs') + '" check'), null)
+    assert.equal(await main.check('node "' + cli + '" status'), null)
+    assert.match(await main.check('node probe.mjs'), /untracked script/)
     assert.equal((await main.run('begin', 'another goal')).message, undefined)
     assert.equal(await main.dispatch(), null)
   })

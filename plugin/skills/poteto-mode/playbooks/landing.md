@@ -67,7 +67,7 @@ Never review work you wrote. Use a detached checkout of the branch, `git -C PROJ
 
 ## Main chat
 
-1. Right after `begin`, run `source`, infer the branch and ask with the question tool. Wait for confirmation, then run `source BRANCH`. Keep the pick across goals unless the user names another branch. Include the source in each brief. Compare the briefs with each other and with the source branch before you start workers. When two of them cannot both be true for a user, ask the user at once. Start only the workers whose work does not depend on the answer, and put the answer in the other briefs.
+1. After `begin`, run `source`. Keep the pick across goals and restarts unless the user names another branch. For a missing or changed pick, follow [Project layout](../dispatch.md#project-layout). Wait for confirmation and run `source BRANCH` before using Landing. Include the source in each brief. Compare the briefs with each other and with the source branch before you start workers. When two of them cannot both be true for a user, ask the user at once. Start only the workers whose work does not depend on the answer, and put the answer in the other briefs.
 2. Write the goal and acceptance checks into the task itself. Some models refuse a task that only says to follow a file. Give the reviewer the same brief and the branch name. Never summarise one to the other. They read the records.
 3. When a worker finishes, run `landing show BRANCH`. If it finds no ready record, or calls it older, and the worker reported no clash, the work is not done, whatever the reply says. Give the branch to a new worker on a stronger model.
 4. When a worker reports a clash, settle it, or ask the user when it changes what they get. Save the answer with `landing decide BRANCH "..."`.

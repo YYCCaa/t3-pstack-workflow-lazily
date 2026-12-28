@@ -218,8 +218,10 @@ function source(values, thread, dir, file) {
   const [branch, flag, from] = values
   if (!branch || values.length !== 1 && (values.length !== 3 || flag !== '--from' || !from))
     throw Error('Expected source BRANCH [--from START]')
+  const task = session(thread, dir, file).read()
+  const modeStart = task?.kind === 'main' ? task.modeStartedAt ?? task.createdAt : undefined
   return pickSource(realpathSync.native(project), { thread, branch, from }, (name, since) => {
-    if (!confirmed(thread, name, from, since, file)) throw Error('No confirmed choice of ' + name + '. ' + unpicked)
+    if (!confirmed(thread, name, from, since, file, modeStart)) throw Error('No confirmed choice of ' + name + '. ' + unpicked)
   })
 }
 const plain = (...fields) => fields.map((value) => (value ?? '').trim().replace(/\s+/g, ' ')).join('\n')

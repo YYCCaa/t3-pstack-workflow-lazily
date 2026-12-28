@@ -150,7 +150,7 @@ function mentions(text, branch) {
 
 const label = text => text.replace(/\s+\(Recommended\)\s*$/i, '')
 
-export function confirmed(thread, branch, from, since, file = dbFile) {
+export function confirmed(thread, branch, from, since, file = dbFile, modeStart) {
   return query(file, all => {
     const [provider] = all(`SELECT json_extract(p.payload_json,'$.driver') AS driver
       FROM ${table}threads t JOIN ${table}provider_threads p ON p.provider_thread_id=t.active_provider_thread_id
@@ -158,14 +158,18 @@ export function confirmed(thread, branch, from, since, file = dbFile) {
     if (provider?.driver === 'antigravity') {
       const messages = all(`SELECT json_extract(payload_json,'$.role') AS role,
           json_extract(payload_json,'$.createdBy') AS author,
-          CASE WHEN json_extract(payload_json,'$.role')='assistant' THEN json_extract(payload_json,'$.text') END AS text
-        FROM ${table}messages WHERE thread_id=? AND json_extract(payload_json,'$.createdAt')>? ORDER BY json_extract(payload_json,'$.createdAt')`,
-        thread, since)
-      return messages.some((reply, index) => {
-        const question = messages[index - 1]
-        return reply.role === 'user' && reply.author === 'user' && question?.role === 'assistant' &&
-          mentions(question.text, branch) && (!from || mentions(question.text, from))
-      })
+          json_extract(payload_json,'$.text') AS text
+        FROM ${table}messages WHERE thread_id=? AND json_extract(payload_json,'$.createdAt')>? ORDER BY json_extract(payload_json,'$.createdAt'), rowid`,
+        thread, since || (modeStart ? new Date(modeStart).toISOString() : ''))
+      let question = ''
+      for (const { role, author, text } of messages) {
+        if (role === 'assistant' && text) question += '\n' + text
+        if (role !== 'user') continue
+        if (author === 'user' && !/^\s*[/$](?:t3-pstack:)?poteto-mode(?:\s|$)/.test(text) &&
+            mentions(question, branch) && (!from || mentions(question, from))) return true
+        question = ''
+      }
+      return false
     }
     const cards = all(`SELECT payload_json FROM ${table}turn_items
       WHERE thread_id=? AND type='user_input_request' AND status='completed'

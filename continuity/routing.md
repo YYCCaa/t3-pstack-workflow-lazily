@@ -1,3 +1,5 @@
+With the `off` argument, start nothing. Do not run `begin`. Only confirm the hook's result in one sentence. On activation, include the exact `offCommand` from `begin` in your first reply.
+
 ## Choose your role
 
 - **Main chat.** On explicit invocation or recovery, read [dispatch.md](dispatch.md) in full before starting or resuming work. Follow its main write boundary and continuity instructions across all routed skills. Delegate all production changes, however small.

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopRoleAllowed, verificationRole } from './t3.mjs'
@@ -28,6 +29,7 @@ export const modules = [
   'git-checks.mjs',
 ]
 const hooks = dirname(fileURLToPath(import.meta.url))
+const plugin = basename(hooks) === 'hooks' ? dirname(hooks) : hooks
 
 // One word that Bash, PowerShell and cmd all read as literal text. Quotes may hold prose, but no
 // expansion, no early closing quote (including PowerShell's curly ones) and no line break.
@@ -129,7 +131,7 @@ export function checkDelegation(delegation) {
 
 const gateMessage = 'Use the landing commands. Do not edit landing records, hooks or core.hooksPath.'
 
-function protectedFolders(project, home) {
+function sharedGitDir(project) {
   const pointer = join(project, '.git')
   let common = pointer
   if (statSync(pointer, { throwIfNoEntry: false })?.isFile()) {
@@ -137,6 +139,25 @@ function protectedFolders(project, home) {
     const file = join(admin, 'commondir')
     common = existsSync(file) ? resolve(admin, readFileSync(file, 'utf8').trim()) : admin
   }
+  return common
+}
+
+function checkScript(project, file, writes) {
+  const stat = statSync(file, { throwIfNoEntry: false })
+  if (stat && !stat.isFile()) return
+  const path = realTarget(file)
+  if (!stat && !writes.some(target => sameCheckout(realTarget(target), path))) return
+  if (within(plugin, path) || within(join(sharedGitDir(project), 'pstack'), path)) return
+  const git = spawnSync('git', ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', basename(path)], {
+    cwd: dirname(path), windowsHide: true, stdio: 'ignore', timeout: 2000,
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+  })
+  if (git.status !== 0)
+    throw Error('The main chat cannot run an untracked script at ' + path + '. Give the probe or edit to a worker.')
+}
+
+function protectedFolders(project, home) {
+  const common = sharedGitDir(project)
   const folders = [join(common, 'hooks'), join(common, 'pstack')]
   const config = join(common, 'pstack/config.json')
   if (existsSync(config)) {
@@ -197,7 +218,8 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   if (/\bGIT_CONFIG_\w+|core\.hooksPath\b|landing\.mjs\s+(?:gate|install|override)\b/i.test(plain) &&
       !/^git config (?:--get |get )?core\.hooksPath$/i.test(cmd.trim())) throw Error(gateMessage)
   if (task.kind === 'worker' && /landing\.mjs\s+(?:layout|land)\b/i.test(plain)) throw Error('Only the main chat lands branches or changes the project layout. Report to it instead')
-  const targets = writes(tool, args, cmd, cwd, task.kind === 'worker').map(realTarget)
+  const inspect = task.kind === 'main' ? (file, paths) => checkScript(project, file, paths) : undefined
+  const targets = writes(tool, args, cmd, cwd, task.kind === 'worker', inspect).map(realTarget)
   if (targets.length) {
     const folders = protectedFolders(project, task.cwd)
     if (targets.some(path => folders.some(folder => within(folder, path)))) throw Error(gateMessage)

@@ -81,6 +81,7 @@ export async function verifyProfile(host, dir, manifest) {
 
     const child = t3.desktop(env.T3CODE_THREAD_ID, 'probe', 'implementation', 'check', host)
     const cli = join(dir, 'hooks/continuity.mjs')
+    assert.equal(denied('node "' + cli + '" begin "another goal"'), undefined)
     const register = (thread, cwd) => {
       assert.equal(denied(`node "${cli}" worker`, thread, cwd), undefined)
       return JSON.parse(execFileSync(process.execPath, [cli, 'worker'], {

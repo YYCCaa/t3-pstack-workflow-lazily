@@ -2,6 +2,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { commands } from './shell-commands.mjs'
 
 export function realTarget(path) {
@@ -34,12 +35,12 @@ export function production(path) {
 const fileEdit = /^(?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|(?:multi_)?replace_file_content|write_to_file)$/i
 export const shellTool = /^(?:Bash|PowerShell|exec_command|run_command|shell_command)$/i
 
-export function writes(tool, args, cmd, cwd, worker) {
+export function writes(tool, args, cmd, cwd, worker, checkScript) {
   if (shellTool.test(tool)) {
     const shell = args.shell || tool
     const dialect = /bash|\bsh\b/i.test(shell) ? 'bash' : /\bcmd\b/i.test(shell) ? 'cmd' :
       /powershell|pwsh/i.test(shell) || process.platform === 'win32' ? 'powershell' : 'bash'
-    return shellWrites(cmd, resolve(cwd), worker, dialect)
+    return shellWrites(cmd, resolve(cwd), worker, dialect, checkScript)
   }
   if (tool === 'apply_patch') {
     const patch = typeof args === 'string' ? args : args.command ?? args.patch ?? args.input
@@ -231,8 +232,53 @@ function inPlaceFiles(exe, args) {
   return files.length ? files : [undefined]
 }
 
-function shellWrites(command, cwd, worker, dialect) {
-  const paths = []
+const wrappers = new Map([
+  ['env', ['-u', '--unset']], ['timeout', ['-s', '-k', '--signal', '--kill-after']],
+  ['time', ['-f', '-o']], ['nice', ['-n', '--adjustment']], ['sudo', ['-u', '-g', '--user', '--group']],
+  ['exec', ['-a']], ['xargs', ['-a', '-d', '-I', '-L', '-n', '-P', '-s']],
+  ['nohup', []], ['command', []], ['call', []], ['start-process', []],
+])
+
+function scriptFiles(first, exe, args, inputFile, check) {
+  if (/\.(?:[cm]?[jt]s|pyw?|rb|pl|ps1|bat|cmd|vbs|(?:ba|da|z|k)?sh)$/i.test(first) ||
+      (/[\\/]/.test(first) && !/\.(?:exe|com)$/i.test(first))) check(first)
+  if (exe === '.' || exe === 'source') return check(args[0])
+  if (exe === 'cmd') {
+    const i = args.findIndex(arg => /^\/[ck]$/i.test(arg))
+    if (i >= 0 && /\.(?:cmd|bat)$/i.test(args[i + 1])) check(args[i + 1])
+    return
+  }
+  if (/^(?:invoke-expression|iex)$/.test(exe)) return check(inputFile)
+  if (!/^(?:node(?:js)?|python[\d.]*|py|ruby|perl|php|pwsh|powershell|(?:ba|da|z|k)?sh|bun|deno)$/.test(exe)) return
+  const tests = /^node(?:js)?$/.test(exe) && args.includes('--test')
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '-') return check(inputFile)
+    if (/^(?:-c|--eval|--print|-command|-lc|-encodedcommand)$/i.test(arg)) return
+    if (/^-(?:e|p)$/.test(arg) && /^(?:node(?:js)?|ruby|perl|bun|deno)$/.test(exe)) return
+    if (arg === '--' || /^-f(?:ile)?$/i.test(arg)) return check(args[i + 1])
+    if (/^(?:-r|--require|--import|--loader|--experimental-loader)(?:=|$)/.test(arg)) {
+      check(arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i])
+    } else if (arg === '-m' && /^(?:python[\d.]*|py)$/.test(exe)) {
+      const name = args[i + 1]?.replaceAll('.', '/')
+      if (name) {
+        check(name + '.py')
+        check(name + '/__main__.py')
+      }
+      return
+    } else if (arg === '-X' || arg === '-W' ||
+        /^(?:-executionpolicy|-ep|-workingdirectory|-inputformat|-outputformat|--input-type|--conditions)$/i.test(arg)) i++
+    else if (arg === 'run' && /^(?:bun|deno)$/.test(exe)) continue
+    else if (!arg.startsWith('-')) {
+      check(arg)
+      // The word after an unfamiliar flag could be its value or the script.
+      if (!tests && !/^-[^=]+$/.test(args[i - 1])) return
+    }
+  }
+  check(inputFile)
+}
+
+function shellWrites(command, cwd, worker, dialect, checkScript, paths = []) {
   const powershell = dialect === 'powershell'
   let variables = new Map()
   const key = name => powershell ? name.toLowerCase() : name
@@ -241,28 +287,41 @@ function shellWrites(command, cwd, worker, dialect) {
   const add = file => {
     if (!/^(?:nul|\/dev\/null|\$null)$/i.test(file)) paths.push(path(file))
   }
-  function inspect(words, input) {
+  function inspect(words, input, inputFile) {
     let start = 0
     while (/^(?:do|then|else|!)$/.test(words[start])) start++
-    while (/^[a-z_]\w*=/i.test(words[start])) start++
-    if (words[start] === 'env') {
+    for (;;) {
+      while (/^[a-z_]\w*=/i.test(words[start])) start++
+      const wrapper = words[start]?.split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase()
+      const values = wrappers.get(wrapper)
+      if (!values) break
       start++
-      while (/^(?:-|[a-z_]\w*=)/i.test(words[start])) start++
+      while (words[start]?.startsWith('-')) {
+        const flag = words[start++]
+        if (flag === '--') break
+        if (values.includes(flag)) start++
+      }
+      if (wrapper === 'timeout') start++
     }
     const [first, ...args] = words.slice(start)
     if (!first) return
     const exe = first.split(/[\\/]/).pop().replace(/\.(exe|cmd)$/i, '').toLowerCase()
+    if (checkScript) scriptFiles(first, exe, args, inputFile, file => {
+      if (file) checkScript(/^file:\/\//i.test(file) ? fileURLToPath(file) : path(file), paths)
+    })
     const option = pattern => {
       const i = args.findIndex(arg => pattern.test(arg))
       if (i >= 0) return args[i + 1]
     }
     const spec = commandsByName.get(exe)
     const stdin = args.find(arg => !arg.startsWith('-') || arg === '-') ?? '-'
-    if (/^(?:cmd|pwsh|powershell|bash|sh)$/.test(exe)) {
+    if (/^(?:invoke-expression|iex)$/.test(exe)) {
+      shellWrites(args[0] ?? input ?? '', cwd, worker, 'powershell', checkScript, paths)
+    } else if (/^(?:cmd|pwsh|powershell|bash|sh)$/.test(exe)) {
       const shell = /^(?:pwsh|powershell)$/.test(exe) ? 'powershell' : exe === 'cmd' ? 'cmd' : 'bash'
       const i = args.findIndex(arg => /^[-/](?:c|command|lc)$/i.test(arg))
       const inner = i >= 0 && args[i + 1] !== '-' ? args.slice(i + 1).join(' ') : stdin === '-' && input
-      if (inner) paths.push(...shellWrites(inner, cwd, worker, shell))
+      if (inner) shellWrites(inner, cwd, worker, shell, checkScript, paths)
     } else if (spec) {
       const ps = exe.includes('-') || (dialect === 'powershell' && !spec.native)
       const files = fileOperands(spec, args, ps)
@@ -303,13 +362,13 @@ function shellWrites(command, cwd, worker, dialect) {
     } else formatFiles(exe, args).forEach(add)
   }
   const scopes = []
-  for (const { words, outputs, input, op, assignment } of commands(command, powershell, lookup)) {
+  for (const { words, outputs, input, inputFile, op, assignment } of commands(command, powershell, lookup)) {
     outputs.forEach(add)
     if (assignment) {
       let value
       if (assignment.literal && words.length === 1) value = words[0]
       else if (/^join-path$/i.test(words[0]) && words.length === 3) value = words[1] + '/' + words[2]
-      else if (!assignment.literal) inspect(words, input)
+      else if (!assignment.literal) inspect(words, input, inputFile)
       variables.set(key(assignment.name), op === '|' ? undefined : value)
     } else {
       if (dialect === 'bash') {
@@ -322,7 +381,7 @@ function shellWrites(command, cwd, worker, dialect) {
         }
         if (words[0] === 'for') variables.delete(words[1])
       }
-      inspect(words, input)
+      inspect(words, input, inputFile)
     }
     if (op === '(') {
       scopes.push({ cwd, variables })

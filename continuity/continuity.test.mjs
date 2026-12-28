@@ -45,12 +45,12 @@ test('only explicit activation creates state, isolated by thread and run', (t) =
   assert.equal(fire('a', 'SessionStart', { source: 'fork' }), '')
   assert.match(fire('a', 'SessionStart', { source: 'resume' }), new RegExp(id))
   fire('a', 'SessionStart', { source: 'clear' })
-  assert.equal(run('a', 'status').active, null)
+  assert.equal(run('a', 'status').active.id, id)
   const next = run('a', 'begin', 'next').active
   assert.throws(() => run('a', 'save', id, 'old', 'ignore'))
   assert.equal(run('a', 'status').active.id, next.id)
   fire('a', 'Interrupt')
-  assert.equal(run('a', 'status').active, null)
+  assert.equal(run('a', 'status').active.id, next.id)
 })
 
 test('same thread recovers verified checkpoint and pinned models across compaction and a parked turn', (t) => {
@@ -78,8 +78,75 @@ test('same thread recovers verified checkpoint and pinned models across compacti
   fire('a', 'Stop')
   assert.ok(run('a', 'status').active)
   fire('a', 'Stop', {}, { pending: false })
-  assert.equal(fire('a', 'UserPromptSubmit'), '')
-  assert.equal(run('a', 'status').active, null)
+  assert.match(fire('a', 'UserPromptSubmit'), /current user request under the same rules/)
+  assert.equal(run('a', 'status').active.id, id)
+})
+
+test('Stop preserves main status with or without pending children while idle workers close', t => {
+  const { run, fire, work } = fixture(t)
+  const main = run('p', 'begin', 'first').active
+  for (const pending of [false, true, undefined]) {
+    fire('p', 'Stop', {}, { pending })
+    assert.deepEqual(run('p', 'status').active, main)
+  }
+  const worker = work('w', 'p', main.id, 'feature', 'build')
+  fire('w', 'Stop', {}, { pending: true })
+  assert.equal(run('w', 'status').active.id, worker.id)
+  fire('w', 'Stop', {}, { pending: false })
+  assert.equal(run('w', 'status').active, null)
+})
+
+test('begin replaces a goal atomically once workers and handoffs are resolved', t => {
+  const { run, work } = fixture(t)
+  const first = run('p', 'begin', 'first').active
+  run('p', 'save', first.id, 'done', 'next')
+  const w = work('w', 'p', first.id, 'feature', 'build')
+  assert.equal(run('p', 'begin', 'first').active.id, first.id)
+  assert.throws(() => run('p', 'begin', 'second'), /unfinished workers/)
+  run('w', 'handoff', w.id, 'built', 'test')
+  assert.throws(() => run('p', 'begin', 'second'), /handoffs/)
+  run('p', 'ack', first.id, 'w', w.id)
+  assert.throws(() => run('p', 'begin', 'x'.repeat(20000)), TypeError)
+  assert.equal(run('p', 'status').active.done, 'done')
+  const next = run('p', 'begin', 'second').active
+  assert.notEqual(next.id, first.id)
+  assert.equal(next.goal, 'second')
+  assert.equal(next.done, '')
+  assert.equal(run('p', 'finish', first.id).finished, false)
+  assert.deepEqual(run('p', 'status').active, next)
+})
+
+test('begin and status print the exact off command and finish only accepts a recent user command', t => {
+  const { run, t3, root, path } = fixture(t)
+  const thread = '30c02594-1a6f-46bd-8119-fca546569f8d'
+  const command = '/t3-pstack:poteto-mode off ' + thread
+  const { active, offCommand } = run(thread, 'begin', 'first')
+  assert.equal(offCommand, command)
+  assert.equal(run(thread, 'status').offCommand, command)
+  const finish = (...args) => run(thread, 'finish', active.id, ...args)
+  const refusal = error => error.message.includes(command)
+  assert.throws(() => finish(), refusal)
+  assert.throws(() => cli(['finish', active.id], thread, root, path, join(root, 'missing')), refusal)
+  assert.throws(() => cli(['begin', 'replace'], thread, root, path, join(root, 'missing')), /Cannot read/)
+  t3.message(thread, command, { createdAt: new Date(active.createdAt).toISOString() })
+  assert.throws(() => finish(), refusal)
+  t3.message('another', command)
+  t3.message(thread, command, { createdBy: 'agent' })
+  t3.message(thread, command, { role: 'assistant' })
+  assert.throws(() => finish(), refusal)
+  for (const text of ['stop Poteto mode', 'exit poteto', 'turn poteto mode off', 'end pstack mode',
+    '"/poteto-mode off"', 'explain ' + command, command + ' now', '/poteto-mode off please',
+    '/poteto-mode off not-an-id', '/poteto-mode off 30c02594-1a6f-46bd-8119-fca546569f8e']) {
+    t3.message(thread, text)
+    assert.throws(() => finish(), refusal, text)
+  }
+  t3.message(thread, command)
+  assert.throws(() => finish(command), refusal)
+  assert.ok(finish().finished)
+  assert.throws(() => run(thread, 'begin', 'restart'), /off command/)
+  assert.equal(run(thread, 'status').active, null)
+  t3.message(thread, '/poteto-mode more work')
+  assert.ok(run(thread, 'begin', 'restart').active)
 })
 
 test('workers require live parent, inherit a snapshot and rotate without mutating parent', (t) => {
@@ -110,6 +177,7 @@ test('workers require live parent, inherit a snapshot and rotate without mutatin
   assert.equal(fire('new', 'PostToolUse'), '')
   assert.deepEqual(run('new', 'save', replacement.id, 'built', 'test'), { saved: replacement.id })
   assert.equal(run('main', 'status').active.steps, 0)
+  t3.message('main', '/poteto-mode off')
   assert.ok(run('main', 'finish', id).finished)
   assert.throws(() => work('late', 'main', id, 'execute', 'build'))
 })
@@ -263,8 +331,14 @@ test('registration binds the checkout and parent interruption revokes recovery a
   fire('p', 'Interrupt')
   assert.doesNotMatch(fire('one', 'SessionStart'), /Resume/)
   assert.throws(() => run('one', 'save', w.id, 'bad', 'bad'))
-  run('p', 'begin', 'replacement')
-  assert.throws(() => run('one', 'save', w.id, 'bad', 'bad'))
+  assert.equal(run('p', 'status').active.id, p.id)
+  assert.equal(run('one', 'status').revoked, true)
+  assert.throws(() => register('one', root))
+  assert.throws(() => run('p', 'begin', 'replacement'), /unfinished workers/)
+  run('one', 'finish', w.id)
+  assert.throws(() => register('one', root))
+  const next = work('two', 'p', p.id, 'feature', 'build', root)
+  assert.ok(run('two', 'save', next.id, 'new', 'test').saved)
 })
 
 test('registration must match the parent, task and role that T3 recorded', (t) => {

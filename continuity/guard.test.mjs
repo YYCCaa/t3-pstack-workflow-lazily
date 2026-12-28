@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { writeFileSync, mkdtempSync, rmSync, realpathSync, mkdirSync } from 'node:fs'
 import { store } from './store.mjs'
 import { guard, protectSandboxCommand } from './guard.mjs'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const shell = (command, cwd) => ({ tool_name: 'Bash', tool_input: { command }, cwd })
 
@@ -51,6 +51,103 @@ test('force pushes require a pinned lease for the destination branch', (t) => {
   assert.throws(() => run('git worktree remove --force fake'), /absolute_path/i)
 })
 
+test('main checks script files in their own checkout across shell forms and directory changes', t => {
+  const { s, cwd, home } = fixture(t)
+  const git = (...args) => execFileSync('git', args, { cwd, windowsHide: true, stdio: 'pipe' })
+  git('init', '-b', 'main')
+  const dir = join(cwd, 'scratch space')
+  mkdirSync(dir)
+  for (const file of ['x.mjs', 'x.py', 'x.sh', 'x.ps1', 'x.cmd', 'probe']) writeFileSync(join(dir, file), '')
+  writeFileSync(join(home, 'outside.mjs'), '')
+  writeFileSync(join(cwd, 'tracked.mjs'), '')
+  git('add', 'tracked.mjs')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-m', 'base')
+  const tree = join(home, 'tree')
+  git('worktree', 'add', '--detach', tree)
+  writeFileSync(join(tree, 'new.mjs'), '')
+  const run = (command, tool = 'Bash') => guard(s, { ...shell(command, dir), tool_name: tool })
+  const refusal = /untracked script.*probe or edit to a worker/
+  for (const cmd of [
+    'node x.mjs', 'python x.py', 'python3 -m x', 'bash x.sh', 'bash -e x.sh', 'bash -x x.sh', './x.sh', './probe', '. x.sh', 'source x.sh',
+    'env A=1 node --import x.mjs', 'A=1 node --import=./x.mjs -e "1"', 'node --require x.mjs',
+    'node --import ' + pathToFileURL(join(dir, 'x.mjs')).href,
+    'bash -lc "node x.mjs"', 'node ../../outside.mjs', 'node ../../tree/new.mjs',
+    'cd .. && cd "scratch space" && node x.mjs', 'cd ..; node "scratch space/x.mjs"',
+    'node "' + join(dir, 'x.mjs').replaceAll('\\', '/').replace(/^([a-z]):/i, '/$1') + '"',
+  ]) assert.throws(() => run(cmd), refusal, cmd)
+  for (const cmd of [
+    'pwsh -File x.ps1', 'powershell.exe -ExecutionPolicy Bypass -File x.ps1', '& x.ps1', '.\\x.ps1',
+    '$p = ".\\x.ps1"; & $p', 'cmd /c x.cmd', 'Set-Location ..; & ".\\scratch space\\x.ps1"', '$a = "x.mjs"; node $a',
+    '& "' + process.execPath + '" "' + join(dir, 'x.mjs') + '"',
+  ]) assert.throws(() => run(cmd, 'PowerShell'), refusal, cmd)
+  for (const cmd of ['node absent.mjs', 'node -e "console.log(1)"', 'node ../tracked.mjs',
+    'node ../../tree/tracked.mjs', 'cat x.py', 'python -c "print(1)"', 'echo node x.mjs']) run(cmd)
+  assert.throws(() => run(`node -e "require('fs').writeFileSync('file', 'x')"`), /production code/)
+  const landing = join(cwd, '.git/pstack/landing.mjs')
+  mkdirSync(join(cwd, '.git/pstack'))
+  writeFileSync(landing, '')
+  const linked = store(home, 'linked')
+  linked.begin({ cwd: tree, goal: 'test' })
+  guard(linked, shell('node "' + landing + '" check', tree))
+  assert.throws(() => run('node x.mjs; node ../tracked.mjs'), refusal)
+})
+
+test('main refuses scripts created earlier in the same Bash or PowerShell command', t => {
+  const { s, cwd, main } = fixture(t)
+  execFileSync('git', ['init', '-q', cwd])
+  const audit = '.audit/poteto/' + main.id + '/scratch'
+  const run = (command, tool = 'Bash') => guard(s, { ...shell(command, cwd), tool_name: tool })
+  for (const cmd of [
+    "mkdir -p " + audit + " && cat > " + audit + "/p.mjs <<'EOF'\nconsole.log(1)\nEOF\nnode " + audit + "/p.mjs",
+    "cd .. && cat > q.mjs <<'EOF'\nx\nEOF\nnode q.mjs",
+    'echo x > ../p.py && python ../p.py', 'cp tracked.mjs ../c.mjs && node ../c.mjs',
+    'cd ..; mv x.sh z.sh; bash z.sh', 'tee ../t.sh <<< x; . ../t.sh',
+    'printf x > ../a.sh; bash -c "bash ../a.sh"',
+  ]) assert.throws(() => run(cmd), /untracked script/, cmd)
+  for (const cmd of [
+    "Set-Content ../n.ps1 'x'; & ../n.ps1", "'x' | Out-File ../n.mjs; node ../n.mjs",
+    'Copy-Item tracked.mjs ../c.mjs; node ../c.mjs', 'cd ..; Move-Item x.mjs m.mjs; node m.mjs',
+    "@'\nx\n'@ | Set-Content " + audit + '/h.py; python ' + audit + '/h.py',
+    "'x' > ../r.mjs; node ../r.mjs",
+  ]) assert.throws(() => run(cmd, 'PowerShell'), /untracked script/, cmd)
+  run('node ../absent.mjs; echo x > ../absent.mjs')
+  run('echo x > ../other.mjs; node ../absent.mjs')
+})
+
+test('interpreter option values cannot hide untracked scripts', t => {
+  const { s, cwd } = fixture(t)
+  mkdirSync(join(cwd, 'node_modules/.bin'), { recursive: true })
+  for (const file of ['x.sh', 'x.mjs', 'node_modules/.bin/tsc']) writeFileSync(join(cwd, file), '')
+  const run = cmd => guard(s, shell(cmd, cwd))
+  for (const cmd of [
+    'bash -o pipefail x.sh', 'bash -euo pipefail x.sh', 'node --stack-size 100 x.mjs',
+    'node --test-reporter spec x.mjs', 'node --test-name-pattern foo x.mjs',
+    'node --test --test-reporter spec x.mjs', 'node --test --test-reporter spec one.mjs x.mjs',
+    './node_modules/.bin/tsc --noEmit',
+  ]) assert.throws(() => run(cmd), /untracked script/, cmd)
+  execFileSync('git', ['init', '-q', cwd])
+  execFileSync('git', ['add', 'x.mjs'], { cwd })
+  for (const cmd of ['node --test --test-reporter spec x.mjs', 'node x.mjs x.sh', 'npm test', 'npm run build',
+    'git log --oneline', 'rg x.sh', 'node -e "console.log(1)" x.sh']) run(cmd)
+})
+
+test('main checks scripts and writes through wrappers and script input redirects', t => {
+  const { s, cwd } = fixture(t)
+  execFileSync('git', ['init', '-q', cwd])
+  for (const file of ['x.sh', 'x.cmd', 'x.mjs']) writeFileSync(join(cwd, file), '')
+  const run = cmd => guard(s, shell(cmd, cwd))
+  for (const prefix of ['timeout 10', 'nohup', 'time', 'nice', 'command', 'exec', 'sudo', 'xargs', 'time nice -n 5', 'sudo -n']) {
+    assert.throws(() => run(prefix + ' node x.mjs'), /untracked script/, prefix)
+    assert.throws(() => run(prefix + ' rm tracked.mjs'), /production code/, prefix)
+  }
+  for (const cmd of ['cmd /c call x.cmd', 'bash < x.sh', 'cat x.sh | bash', 'node < x.mjs', 'cat x.mjs | node'])
+    assert.throws(() => run(cmd), /untracked script/, cmd)
+  for (const command of ['Start-Process -Wait node x.mjs', 'Start-Process node -ArgumentList x.mjs',
+    "Invoke-Expression 'node x.mjs'", 'Get-Content x.mjs | node', 'Get-Content x.sh | iex'])
+    assert.throws(() => guard(s, { tool_name: 'PowerShell', tool_input: { command }, cwd }), /untracked script/, command)
+  for (const cmd of ['cat x.sh | rg foo', 'cat x.sh | node -e "console.log(1)"', 'time git status']) run(cmd)
+})
+
 test('worker edits stay in the assigned checkout and stop on parent interruption', (t) => {
   const { s, cwd, dir, main } = fixture(t)
   const child = store(dir, 'child')
@@ -67,6 +164,9 @@ test('worker edits stay in the assigned checkout and stop on parent interruption
   const assigned = { parent: 'parent', task: main, brief: { id: main.id, role: 'feature' }, worktreePath: null }
   const check = (input) => guard(child, input, { assigned })
   check(edit)
+  writeFileSync(join(cwd, 'probe.mjs'), '')
+  check(shell('node probe.mjs', cwd))
+  check(shell('echo x > new.mjs && timeout 10 node new.mjs', cwd))
   check(shell('terraform destroy', cwd))
   check({ tool_name: 'apply_patch', tool_input: { patch: '*** Delete File: file' }, cwd })
   for (const tool_name of ['send_message', 'deploy']) check({ tool_name, cwd })
@@ -90,8 +190,9 @@ test('worker edits stay in the assigned checkout and stop on parent interruption
       }),
     /outside/,
   )
-  s.finish(main.id)
-  assert.throws(() => guard(child, edit), /revoked/)
+  s.interrupt(main.id)
+  assert.equal(s.read().id, main.id)
+  assert.throws(() => check(edit), /revoked/)
 })
 
 test('ordinary operations pass through active main hooks on all providers', (t) => {

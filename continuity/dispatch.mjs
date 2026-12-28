@@ -68,6 +68,8 @@ export function prepareDispatch(dir) {
   assert.match(original, setup)
   assert.match(original, kickoff)
   const common = (original.slice(0, subagents) + original.slice(reply, models))
+    .replace('Apply this routing only to the requested task and its follow-ups.',
+      'In the main chat, follow the current request under these rules until the user ends Poteto mode with the off command.')
     .replace(setup, () => template('routing.md'))
     .replace(kickoff, '')
     .replace(

@@ -26,6 +26,15 @@ function checkMainWorkflow(dir) {
   for (const doc of [parent, mode('worker'), skill('automate-me'), skill('poteto-help')]) assert.match(doc, /Landing/)
   for (const path of ['plan.md', 'decisions.tsv', 'resume.md', 'evidence/', 'scratch/'])
     assert.ok(parent.includes('`' + path + '`'), path)
+  assert.match(skill('poteto-mode'), /until the user ends Poteto mode/)
+  for (const doc of [parent, skill('poteto-mode')]) {
+    assert.match(doc.slice(0, 1000), /off` argument.*Do not run `begin`.*one sentence/)
+    assert.match(doc, /exact `offCommand`.*first reply/)
+  }
+  assert.match(parent, /\/t3-pstack:poteto-mode off THREAD_ID/)
+  assert.match(parent, /For a new goal, resolve unfinished workers/)
+  assert.match(book('prototype'), /Delegate script probes/)
+  assert.doesNotMatch(parent, /finish its ID|before replying|disposable probes/)
   assert.match(parent, /even a one-line review fix/)
   assert.match(parent, /only for orchestration/)
   assert.match(parent, /phases and the progress tracker/)

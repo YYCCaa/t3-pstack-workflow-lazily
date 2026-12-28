@@ -87,11 +87,11 @@ function fixture(t) {
     t3.turn('p')
     const main = agent(provider, 'p', repo)
     const { active } = await main.run('begin', 'ship it')
-    function child(thread, cwd = repo, role = 'feature') {
-      t3.delegate('p', thread, `Act as a worker.\nCONTINUITY p ${active.id} ${role}\nGoal: build`)
+    function child(thread, cwd = repo, role = 'feature', parentId = active.id) {
+      t3.delegate('p', thread, `Act as a worker.\nCONTINUITY p ${parentId} ${role}\nGoal: build`)
       const worker = agent(provider, thread, cwd)
       worker.register = async (...access) =>
-        (await worker.run('worker', 'p', active.id, role, 'build', cwd, ...access)).active
+        (await worker.run('worker', 'p', parentId, role, 'build', cwd, ...access)).active
       return worker
     }
     return { main, id: active.id, child }
@@ -108,6 +108,106 @@ function init(cwd) {
 }
 
 for (const provider of providers) {
+  test(provider + ' keeps the main guard and status across turns until the user exits', async t => {
+    const { parent, t3, env, repo, record } = fixture(t)
+    const { main, id, child } = await parent(provider)
+    const event = name => {
+      const payload = provider === 'antigravity'
+        ? { hookEventName: name, conversationId: 'native:p', invocationNum: 0 }
+        : { hook_event_name: name, session_id: 'native:p' }
+      return execFileSync(process.execPath, [cli, 'hook', provider], {
+        env, cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', windowsHide: true,
+      })
+    }
+    event('Stop')
+    if (provider === 'codex') event('Interrupt')
+    assert.match(event(provider === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit'), /current user request/)
+    assert.equal((await main.run('status')).active.id, id)
+    writeFileSync(join(repo, 'probe.mjs'), '')
+    const probe = () => provider === 'codex'
+      ? main.call('functions.exec', { code: 'await tools.exec_command({cmd:"node probe.mjs"})' })
+      : main.check('node probe.mjs')
+    assert.match(await probe(), /Give the probe or edit to a worker/)
+    assert.equal(await main.check('node -e "console.log(1)"'), null)
+    const next = (await main.run('begin', 'another goal')).active
+    assert.equal(next.goal, 'another goal')
+    assert.match(await probe(), /untracked script/)
+    const worker = child(randomUUID(), repo, 'feature', next.id)
+    const active = await worker.register()
+    t3.message('p', '/poteto-mode off ' + active.thread)
+    assert.match(event(provider === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit'), /no active/i)
+    assert.equal(record(active.thread).id, active.id)
+    assert.equal(await worker.read(), null)
+    t3.message('p', '/poteto-mode off')
+    assert.match(event(provider === 'antigravity' ? 'PreInvocation' : 'UserPromptSubmit'), /off.*thread p/)
+    assert.match(await worker.read(), /revoked|cancelled or replaced/i)
+    assert.equal(await probe(), null)
+  })
+
+  test(provider + ' applies only the newest user off command to the named main thread', async t => {
+    const { t3, env, repo, state, record, agent } = fixture(t)
+    const thread = randomUUID(), other = randomUUID()
+    t3.open(thread)
+    t3.open(other)
+    const main = agent(provider, thread, repo)
+    const { active, offCommand } = await main.run('begin', 'first')
+    const command = provider === 'antigravity' ? '/poteto-mode off' :
+      provider === 'codex' ? '$t3-pstack:poteto-mode off' : '/t3-pstack:poteto-mode off'
+    const submit = (invocationNum = 0) => {
+      const payload = provider === 'antigravity'
+        ? { hookEventName: 'PreInvocation', conversationId: 'native:' + thread, invocationNum }
+        : { hook_event_name: 'UserPromptSubmit', session_id: 'native:' + thread, prompt: offCommand }
+      const output = execFileSync(process.execPath, [cli, 'hook', provider], {
+        env, cwd: repo, input: JSON.stringify(payload), encoding: 'utf8', windowsHide: true,
+      })
+      const reply = JSON.parse(output || '{}')
+      return reply.injectSteps?.[0].systemMessage.systemMessage ?? reply.hookSpecificOutput?.additionalContext
+    }
+    t3.message(thread, offCommand, { createdAt: new Date(active.createdAt - 1).toISOString() })
+    assert.match(submit(), /stays on/)
+    t3.message(thread, command, { createdBy: 'agent' })
+    assert.match(submit(), /current user request/)
+    t3.message(thread, command)
+    for (const text of ['stop Poteto mode', '"' + offCommand + '"', command + ' please', command + ' bad-id', offCommand + ' now']) {
+      t3.message(thread, text)
+      assert.match(submit(), /current user request/, text)
+    }
+    t3.message(thread, '  ' + command + ' ' + thread + '  ')
+    if (provider === 'antigravity') {
+      submit(1)
+      assert.equal(record(thread).id, active.id)
+    }
+    assert.match(submit(), new RegExp('off.*' + thread + '.*do not run begin.*one sentence', 'i'))
+    assert.equal(record(thread), null)
+    assert.match(submit(), /no active/i)
+    await assert.rejects(main.run('begin', 'wrong'), /off command/)
+    store(state, other).begin({ goal: 'other', cwd: repo })
+    t3.message(thread, command + ' ' + other)
+    assert.match(submit(), new RegExp('off.*' + other))
+    assert.equal(record(other), null)
+    await assert.rejects(main.run('begin', 'wrong'), /off command/)
+    t3.message(thread, '/poteto-mode resume')
+    const next = await main.run('begin', 'again')
+    assert.notEqual(next.active.id, active.id)
+    assert.equal(next.offCommand, offCommand)
+    t3.message(thread, command + ' ' + other)
+    assert.match(submit(), /no active/i)
+    assert.equal(record(thread).id, next.active.id)
+  })
+
+  test(provider + ' leaves the mode on when the T3 database is unreadable', async t => {
+    const { env, repo, state, record } = fixture(t)
+    const { id } = store(state, 'p').begin({ goal: 'first', cwd: repo })
+    const input = provider === 'antigravity'
+      ? { hookEventName: 'PreInvocation', conversationId: 'native:p', invocationNum: 0 }
+      : { hook_event_name: 'UserPromptSubmit', session_id: 'native:p', prompt: '/poteto-mode off' }
+    const output = execFileSync(process.execPath, [cli, 'hook', provider], {
+      env: { ...env, T3CODE_HOME: repo }, cwd: repo, input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
+    })
+    assert.match(output, /database.*stays on/)
+    assert.equal(record('p').id, id)
+  })
+
   test(provider + ' requires explicit registration and confines verification roles', async t => {
     const { t3, repo, state, agent, parent, record, env } = fixture(t)
     const git = init(repo)
@@ -285,6 +385,7 @@ test('an agent-created parent needs an active main record to dispatch desktop wo
   assert.equal(active.parentId, id)
   assert.equal(active.cwd, join(repo, '.audit/research/fixture-active'))
   t3.end(child)
+  t3.message('p', '/poteto-mode off')
   await main.run('finish', id)
   const ordinary = t3.desktop('p', 'ordinary', 'research')
   assert.match(await agent('codex', ordinary, repo).read(), /Inactive/)
@@ -867,9 +968,11 @@ test('a cancelled or orphaned worker stops, then the user may reuse its chat', a
   assert.match(await cancelled.edit(), /cancelled or replaced/)
 
   const orphan = child('b')
+  t3.message('p', '/poteto-mode off')
   await main.run('finish', id)
   assert.match(await orphan.read(), /cancelled or replaced/)
   assert.match(await orphan.edit(), /cancelled or replaced/)
+  t3.message('p', '/poteto-mode another task')
   await main.run('begin', 'another task')
   assert.match(await orphan.edit(), /cancelled or replaced/)
   await assert.rejects(orphan.register(), /cancelled or replaced/)
@@ -984,7 +1087,7 @@ test('old leases, generations and pending approvals do not block ordinary tasks'
   assert.equal(await main.edit(), null)
   assert.equal(await worker.edit(), null)
   await worker.run('finish', record.id)
-  assert.equal(session.finish(id, true), true)
+  assert.equal(session.finish(id, true), false)
 })
 
 test('a live assignment binds the checkout and role until the user takes over', async (t) => {

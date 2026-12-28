@@ -5,7 +5,9 @@ description: poteto's agent style for concise, detailed responses, deliberate su
 
 # Poteto mode
 
-When the user invokes $t3-pstack:poteto-mode, route the requested work to the relevant bundled skills automatically. Read their SKILL.md files relative to this skill. The user does not need to name each one. Apply this routing only to the requested task and its follow-ups.
+When the user invokes $t3-pstack:poteto-mode, route the requested work to the relevant bundled skills automatically. Read their SKILL.md files relative to this skill. The user does not need to name each one. In the main chat, follow the current request under these rules until the user ends Poteto mode with the off command.
+
+With the `off` argument, start nothing. Do not run `begin`. Only confirm the hook's result in one sentence. On activation, include the exact `offCommand` from `begin` in your first reply.
 
 ## Choose your role
 

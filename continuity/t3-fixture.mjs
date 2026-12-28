@@ -32,6 +32,11 @@ export function t3Fixture(home) {
   const now = () => new Date((last = Math.max(last + 1, Date.now()))).toISOString()
   let serial = 0
 
+  function message(thread, text, { createdBy = 'user', role = 'user', createdAt = now() } = {}) {
+    run(`INSERT INTO ${prefix}messages VALUES (?,?,?)`, 'm' + ++serial, thread,
+      JSON.stringify({ createdBy, role, createdAt, text }))
+  }
+
   function turn(thread, author = 'user') {
     const id = ++serial
     run(
@@ -133,5 +138,5 @@ export function t3Fixture(home) {
       thread,
     )
   }
-  return { file, run, open, project, turn, delegate, desktop, end }
+  return { file, run, open, project, message, turn, delegate, desktop, end }
 }

@@ -58,7 +58,7 @@ export function identify(input, thread = process.env.T3CODE_THREAD_ID, file = db
       return result
     })
   } catch {
-    return { thread }
+    return { thread, unavailable: true }
   }
 }
 
@@ -120,6 +120,26 @@ function desktopRole(all, row) {
     return
   if (row.prompt?.split(/\r?\n/, 1)[0] !== 'Act as the ' + input.role + ' sub-agent for this task.') return
   return roles.get(input.role)
+}
+
+export function offRequest(thread, file = dbFile) {
+  try {
+    return query(file, all => {
+      const [row] = all(`SELECT json_extract(payload_json,'$.text') AS text,
+          json_extract(payload_json,'$.createdAt') AS at, json_extract(payload_json,'$.createdBy') AS author
+        FROM ${table}messages WHERE thread_id=? AND json_extract(payload_json,'$.role')='user'
+        ORDER BY at DESC, rowid DESC LIMIT 1`, thread)
+      if (row?.author !== 'user' || typeof row.text !== 'string') return
+      const match = /^[/$](?:t3-pstack:)?poteto-mode off(?: (\S+))?$/.exec(row.text.trim())
+      if (!match) return
+      const target = match[1] ?? thread
+      if (target !== thread && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(target) &&
+          !all(`SELECT 1 FROM ${table}threads WHERE thread_id=?`, target).length) return
+      return { thread: target, at: Date.parse(row.at) }
+    })
+  } catch {
+    return null
+  }
 }
 
 export function desktopProject(thread, file = dbFile, activeMain = false) {

@@ -127,9 +127,9 @@ const edits = {
   [book('prototype')]: [
     [
       /Build throwaway in an isolated scratch dir/,
-      'Keep disposable main probes under `' +
+      'Keep draft notes under `' +
         audit +
-        'scratch/`. Delegate any deliverable or build that writes elsewhere to a worker in its own checkout',
+        'scratch/`. Delegate script probes and prototypes to a worker in its own checkout',
     ],
   ],
   [book('multi-phase-plan')]: [

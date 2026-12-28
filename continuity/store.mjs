@@ -125,7 +125,7 @@ function readRecord(file) {
     if (!valid(record)) return null
     delete record.sinceSave
     delete record.rotationRequested
-    if (record.reason !== 'handoff' && Date.now() - record.updatedAt >= lifetime) return null
+    if (record.kind === 'worker' && record.reason !== 'handoff' && Date.now() - record.updatedAt >= lifetime) return null
     return record
   } catch (error) {
     if (error.code === 'ENOENT' || error instanceof SyntaxError) return null
@@ -212,8 +212,9 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
     if (r.plain) return desktopLive(r)
     seen.add(r.parentThread)
     const parent = store(root, r.parentThread).read()
-    return parent?.id === r.parentId && (parent.kind === 'main' ||
-      (!!r.sandbox && parent.sandbox?.status === 'active' && parent.sandbox.canDelegate && live(parent, seen)))
+    if (parent?.id !== r.parentId) return false
+    if (parent.kind === 'main') return !parent.interruptedAt || r.createdAt > parent.interruptedAt
+    return !!r.sandbox && parent.sandbox?.status === 'active' && parent.sandbox.canDelegate && live(parent, seen)
   }
 
   function ownedBy(lease, record) {
@@ -451,6 +452,7 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
       assignmentId,
       readOnly = false,
       plain = false,
+      startedAt,
     }) {
       return change((current) => {
         if (current?.sandbox) throw Error('Sandbox admission pending')
@@ -466,7 +468,7 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
           ? { thread: threadId, parentThread, parentId, readOnly, assignmentId, ...(plain ? { plain } : {}) }
           : {}
         if (parentThread) {
-          if (!live({ kind, ...binding })) throw Error('Inactive parent')
+          if (!live({ kind, ...binding, createdAt: startedAt ?? Date.now() })) throw Error('Inactive parent')
           if (
             current &&
             (!!current.plain !== plain || current.parentId !== parentId ||
@@ -480,7 +482,11 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
           )
             throw Error('Worker assignment changed')
         }
-        if (current) return current
+        if (current) {
+          if (current.kind !== 'main' || kind !== 'main' || current.goal === goal) return current
+          if (records().some(r => r.parentId === current.id))
+            throw Error('Resolve unfinished workers and handoffs before changing the goal')
+        }
         const now = Date.now()
         const record = {
           id: randomUUID(),
@@ -491,6 +497,7 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
           cwd,
           ...binding,
           createdAt: now,
+          ...(current && { modeStartedAt: current.modeStartedAt ?? current.createdAt }),
           updatedAt: now,
           ...progress,
         }
@@ -511,16 +518,18 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         return save(current)
       })
     },
+    interrupt(id) {
+      return change(current => {
+        if (current?.id !== id || current.kind !== 'main') return
+        const now = Date.now()
+        save({ ...current, interruptedAt: now, updatedAt: now })
+      })
+    },
     finish(id, automatic = false) {
       return change((current) => {
         if (!current || current.id !== id) return false
         if (current.reason === 'handoff') throw Error('Parent acknowledgement required')
-        if (
-          automatic &&
-          (current.reason === 'parked' ||
-            (current.kind === 'main' && records().some((r) => r.parentId === id)))
-        )
-          return false
+        if (automatic && (current.kind === 'main' || current.reason === 'parked')) return false
         unlinkSync(file)
         return true
       })

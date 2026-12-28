@@ -102,8 +102,10 @@ test('corrupt records are ignored and can be replaced', (t) => {
   assert.notEqual(run.begin(input).id, first.id)
 })
 
-test('expiry counts seven days from the last update', (t) => {
-  const { run } = fixture(t)
+test('only workers expire seven days from the last update', (t) => {
+  const { run, root } = fixture(t)
+  const main = store(root, 'p')
+  const active = main.begin({ goal: 'plan' })
   const day = 86400000
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
@@ -113,6 +115,7 @@ test('expiry counts seven days from the last update', (t) => {
   now += 7 * day - 1
   assert.equal(run.read().id, id)
   now++
+  assert.deepEqual(main.read(), active)
   assert.equal(run.read(), null)
   assert.equal(run.patch(id, {}), null)
   assert.notEqual(run.begin(input).id, id)
@@ -148,7 +151,7 @@ test('concurrent processes share one run and retain independent patches', async 
       import { store } from '${new URL('./store.mjs', import.meta.url)}'
       const run = store(process.argv[1], 'thread')
       const key = process.argv[2]
-      const { id } = run.begin({ goal: key })
+      const { id } = run.begin({ goal: 'shared' })
       run.patch(id, { [key]: key })
       console.log(id)
     `,

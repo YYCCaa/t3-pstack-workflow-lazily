@@ -60,7 +60,7 @@ export function* commands(source, powershell, lookup) {
     i = start
   }
 
-  let words = [], outputs = [], input, assignment, skip = 0
+  let words = [], outputs = [], input, inputFile, assignment, skip = 0, invoke = false
   while (i < source.length) {
     if (/[^\S\n]/.test(source[i])) { i++; continue }
     if (source[i] === '#') {
@@ -95,13 +95,13 @@ export function* commands(source, powershell, lookup) {
       if (source[i] === '<') {
         i++
         while (/[ \t]/.test(source[i])) i++
-        word()
+        inputFile = word()
         continue
       }
       dotnet.lastIndex = i
       const call = dotnet.exec(source)
       if (call) i = dotnet.lastIndex
-      words.push(call?.[0] ?? word(words.length > 0 || !!assignment))
+      words.push(call?.[0] ?? word(words.length > 0 || !!assignment || invoke))
       continue
     }
     i += op.length
@@ -125,13 +125,15 @@ export function* commands(source, powershell, lookup) {
         outputs.push(joinedPath() ?? word())
       }
     } else {
-      yield { words, outputs, input, op, assignment }
+      yield { words, outputs, input, inputFile, op, assignment }
+      inputFile = op === '|' && /^(?:cat|get-content)$/i.test(words[0]) ? words.slice(1).at(-1) ?? inputFile : undefined
       if (op === '\n' && skip) { i = skip; skip = 0 }
       if (op !== '|' || (words.length && words.join(' ') !== 'cat')) input = undefined
+      invoke = powershell && op === '&'
       words = []
       outputs = []
       assignment = undefined
     }
   }
-  yield { words, outputs, input, assignment }
+  yield { words, outputs, input, inputFile, assignment }
 }

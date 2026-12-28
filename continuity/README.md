@@ -10,7 +10,9 @@ This local customization targets the three pstack 3.1.2 installations on this Wi
 | Claude Code | `/t3-pstack:poteto-mode` |
 | Gemini via Antigravity | `/poteto-mode` |
 
-Include the goal after the command. The main chat reads `skills/poteto-mode/SKILL.md` and `dispatch.md` to start or resume a record and pin the model sheet. The hooks never create tasks from prompt text. An ordinary chat with no active record gets no continuity instructions.
+Include the goal after the command. The main chat reads `skills/poteto-mode/SKILL.md` and `dispatch.md` to start or resume a record and pin the model sheet. The hooks never create tasks from prompt text.
+
+The first reply includes `/t3-pstack:poteto-mode off THREAD_ID` with this chat's ID. Send that command as your entire message to turn off Poteto in the named chat. Omit the ID for the current chat. The provider spellings above also work with `off`. The hook closes the main record and revokes its workers. Ordinary requests to stop work leave the mode on.
 
 Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. Only a brief that explicitly names agents the worker may start sends it to `dispatch.md`. Its own checkpoints still follow `worker.md`.
 
@@ -18,7 +20,11 @@ Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. O
 
 During Poteto the main chat uses the session task tool for todos. Its only project writes go under `.audit/poteto/<active-main-record-id>/`. Keep `plan.md`, `decisions.tsv`, `resume.md`, `evidence/` and `scratch/` there. Ignore `/.audit/poteto/` before use and keep it out of the index. The host stores continuity records separately. Workers handle production edits, reviewer copies, builds that write elsewhere and deliverables outside the audit directory. Use controlled Git operations and follow [Landing](landing.md) for verification.
 
-Provider hooks refuse common orchestrator writes in Git worktrees. They cannot contain arbitrary scripts. The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.
+Give script probes and edits to a worker. The main chat can run read-only inline code, scripts tracked by Git in their own checkout, the installed plugin and the shared Git directory's `pstack/` tools. The hook refuses recognized commands that run untracked scripts, including in `scratch/`, `node_modules/` or a temporary folder. This includes a script that the same command writes and then runs, even if the file does not exist yet.
+
+The hook checks literal commands, common wrappers, redirects and file writes. It can miss computed paths, commands built at runtime, unfamiliar wrappers and writes inside a tracked script or child process. It checks Git tracking only. A tracked file may have local edits.
+
+The separate [sandbox](../sandbox/README.md#project-checkpoints) is opt-in. Every enrolled session uses `checkpoint` to save progress in the original project's ignored `.audit/poteto/<record-id>/checkpoint.json`. Even workers in separate worktrees use the original project, each with a distinct record ID. The private registry retains recovery and ownership state. Enrolled sessions cannot use the ordinary CLI lifecycle or publish from the main chat.
 
 ## What carries over
 
@@ -40,7 +46,9 @@ Codex and Claude Code search only the last 1 MiB of the session transcript. A co
 
 A worker returns a HANDOFF report with the remaining work. The parent verifies the checkout and dispatches a fresh worker with that report after the old writer stops. This requires the agents to follow the installed instructions. A hook cannot start a T3 worker itself. A sudden crash can lose progress since the last save.
 
-The agent parks an unfinished task before yielding. Recovery hooks prompt it to read the checkpoint, check the latest user request and resume with the saved model sheet. Completion closes the record. Stop closes a record only when T3 confirms there are no pending children, the record is unparked and no child registration or handoff is outstanding. A failed database lookup keeps the checkpoint. Codex interrupts and explicit clear events reset activation. Ordinary records expire after seven days without an update. Pending handoffs remain available until acknowledgement. Expiry makes the record inactive. It does not erase the stored data.
+The agent parks an unfinished task before yielding. Recovery hooks prompt it to read the checkpoint, check the latest user request and resume with the saved model sheet. Poteto mode stays on in the main chat until you send the off command. The main record never expires. `Stop` leaves it active even with no workers. A Codex interrupt or chat clear revokes existing workers and keeps the main checkpoint. For a new request, the main chat follows the same rules. After it resolves unfinished workers and handoffs, `begin "new goal"` replaces the old goal without disabling the guard.
+
+Workers still use `finish ID`. `Stop` closes an unparked worker when T3 confirms it has no pending children. Interrupting a worker closes its record. Worker records expire after seven days without an update. Pending handoffs remain available until acknowledgement.
 
 ## The gate
 
@@ -53,6 +61,7 @@ tool call -> T3 thread
    |-- delegated local T3 child ------------> verify assignment and require registration
    |-- status save park handoff finish ----> pass, if it is the whole command
    |-- cancelled, handed off, orphaned ----> stop
+   |-- main runs an untracked script ------> delegate
    |-- orchestrator writes production -----> delegate
    |-- worker edits outside its home ------> stop
    |-- deletes or reconfigures the remote -> stop
@@ -183,7 +192,7 @@ node continuity/install.mjs check
 
 To restore the previous manual-only plugins, run `node continuity/install.mjs restore`. To reapply this version to the known originals, run `node continuity/install.mjs install`. Neither command changes the model sheet. The backup path is in `~/.config/t3-pstack/continuity-install.json`.
 
-## Inspect or close a stale checkpoint
+## Check status or end Poteto mode
 
 Checkpoints live under `~/.local/state/t3-pstack/continuity`. Keep secrets out of them. In the relevant T3 thread's shell, use the Codex copy of the shared CLI.
 
@@ -191,4 +200,6 @@ Checkpoints live under `~/.local/state/t3-pstack/continuity`. Keep secrets out o
 node "C:/Users/Administrator/.codex/plugins/cache/t3-pstack/t3-pstack/3.1.2/hooks/continuity.mjs" status
 ```
 
-To close a stale task, replace `status` with `finish <record-id>` using the ID from status. If the shell lacks a thread ID, put `--thread <T3-thread-id>` before the command. A record ID and a T3 thread ID are different.
+`begin` and `status` show the exact command in `offCommand`. The hook checks the newest user message in the sending chat against T3's database. You must have sent the command after the target mode started. Quoted commands and agent messages do not count. If the hook missed the command, `finish ID` in the target chat checks that chat's latest message again. `begin` refuses to start a task while the latest user message is an off command. If T3 is unavailable, the mode stays on and `begin` waits for a readable database.
+
+If the shell lacks a thread ID, put `--thread <T3-thread-id>` before the command. A record ID and a T3 thread ID are different.

@@ -144,16 +144,17 @@ function sharedGitDir(project) {
 
 function checkScript(project, file, writes) {
   const stat = statSync(file, { throwIfNoEntry: false })
-  if (stat && !stat.isFile()) return
+  if (stat && !stat.isFile()) return false
   const path = realTarget(file)
-  if (!stat && !writes.some(target => sameCheckout(realTarget(target), path))) return
-  if (within(plugin, path) || within(join(sharedGitDir(project), 'pstack'), path)) return
+  if (!stat && !writes.some(target => sameCheckout(realTarget(target), path))) return false
+  if (within(plugin, path) || within(join(sharedGitDir(project), 'pstack'), path)) return true
   const git = spawnSync('git', ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', basename(path)], {
     cwd: dirname(path), windowsHide: true, stdio: 'ignore', timeout: 2000,
     env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
   })
   if (git.status !== 0)
     throw Error('The main chat cannot run an untracked script at ' + path + '. Give the probe or edit to a worker.')
+  return true
 }
 
 function protectedFolders(project, home) {

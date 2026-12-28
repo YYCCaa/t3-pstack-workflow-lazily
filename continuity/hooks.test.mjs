@@ -195,6 +195,21 @@ for (const provider of providers) {
     assert.equal(record(thread).id, next.active.id)
   })
 
+  test(provider + ' stays silent without a database or a main record for this chat', t => {
+    const { env, repo, state } = fixture(t)
+    const input = provider === 'antigravity'
+      ? { hookEventName: 'PreInvocation', conversationId: 'native:p', invocationNum: 0 }
+      : { hook_event_name: 'UserPromptSubmit', session_id: 'native:p', prompt: 'hello' }
+    const submit = () => execFileSync(process.execPath, [cli, 'hook', provider], {
+      env: { ...env, T3CODE_HOME: repo }, cwd: repo, input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
+    }).trim()
+    const silent = provider === 'antigravity' ? '{}' : ''
+    assert.equal(submit(), silent)
+    store(state, 'other').begin({ goal: 'other', cwd: repo })
+    env.T3CODE_THREAD_ID = 'p'
+    assert.equal(submit(), silent)
+  })
+
   test(provider + ' leaves the mode on when the T3 database is unreadable', async t => {
     const { env, repo, state, record } = fixture(t)
     const { id } = store(state, 'p').begin({ goal: 'first', cwd: repo })
@@ -202,7 +217,7 @@ for (const provider of providers) {
       ? { hookEventName: 'PreInvocation', conversationId: 'native:p', invocationNum: 0 }
       : { hook_event_name: 'UserPromptSubmit', session_id: 'native:p', prompt: '/poteto-mode off' }
     const output = execFileSync(process.execPath, [cli, 'hook', provider], {
-      env: { ...env, T3CODE_HOME: repo }, cwd: repo, input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
+      env: { ...env, T3CODE_HOME: repo, T3CODE_THREAD_ID: 'p' }, cwd: repo, input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
     })
     assert.match(output, /database.*stays on/)
     assert.equal(record('p').id, id)

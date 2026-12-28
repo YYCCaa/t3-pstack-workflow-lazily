@@ -114,6 +114,17 @@ test('main refuses scripts created earlier in the same Bash or PowerShell comman
   run('echo x > ../other.mjs; node ../absent.mjs')
 })
 
+test('interpreters stop at the first script except for node --test', t => {
+  const { s, cwd } = fixture(t)
+  execFileSync('git', ['init', '-q', cwd])
+  for (const file of ['tracked.mjs', 'notes.md', 'x.mjs']) writeFileSync(join(cwd, file), '')
+  execFileSync('git', ['add', 'tracked.mjs'], { cwd })
+  const run = cmd => guard(s, shell(cmd, cwd))
+  run('node --no-warnings tracked.mjs notes.md')
+  assert.throws(() => run('node --foo bar baz x.mjs'), /untracked script/)
+  assert.throws(() => run('node --test tracked.mjs x.mjs'), /untracked script/)
+})
+
 test('interpreter option values cannot hide untracked scripts', t => {
   const { s, cwd } = fixture(t)
   mkdirSync(join(cwd, 'node_modules/.bin'), { recursive: true })

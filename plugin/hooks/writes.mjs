@@ -269,11 +269,7 @@ function scriptFiles(first, exe, args, inputFile, check) {
     } else if (arg === '-X' || arg === '-W' ||
         /^(?:-executionpolicy|-ep|-workingdirectory|-inputformat|-outputformat|--input-type|--conditions)$/i.test(arg)) i++
     else if (arg === 'run' && /^(?:bun|deno)$/.test(exe)) continue
-    else if (!arg.startsWith('-')) {
-      check(arg)
-      // The word after an unfamiliar flag could be its value or the script.
-      if (!tests && !/^-[^=]+$/.test(args[i - 1])) return
-    }
+    else if (!arg.startsWith('-') && check(arg) && !tests) return
   }
   check(inputFile)
 }
@@ -307,7 +303,7 @@ function shellWrites(command, cwd, worker, dialect, checkScript, paths = []) {
     if (!first) return
     const exe = first.split(/[\\/]/).pop().replace(/\.(exe|cmd)$/i, '').toLowerCase()
     if (checkScript) scriptFiles(first, exe, args, inputFile, file => {
-      if (file) checkScript(/^file:\/\//i.test(file) ? fileURLToPath(file) : path(file), paths)
+      if (file) return checkScript(/^file:\/\//i.test(file) ? fileURLToPath(file) : path(file), paths)
     })
     const option = pattern => {
       const i = args.findIndex(arg => pattern.test(arg))

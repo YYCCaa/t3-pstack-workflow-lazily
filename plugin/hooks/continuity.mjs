@@ -172,9 +172,10 @@ export function lifecycle(s, event, input, info) {
 const offCommand = thread => '/t3-pstack:poteto-mode off ' + thread
 const afterStart = (request, record) => request.at > (record.modeStartedAt ?? record.createdAt)
 
-function turnOff(info) {
+function turnOff(info, task) {
   const request = info.unavailable ? null : info.thread && offRequest(info.thread)
-  if (request === null) return 'Cannot read the T3 database. Poteto mode stays on. Do not run begin.'
+  if (request === null && task?.kind === 'main')
+    return 'Cannot read the T3 database. Poteto mode stays on. Do not run begin.'
   if (!request) return
   const target = session(request.thread)
   const record = target.read()
@@ -197,7 +198,7 @@ export function hook(provider, input) {
     return provider === 'antigravity' ? {} : undefined
   if (task && !task.sandbox && ['PostToolUse', 'PreInvocation'].includes(event))
     info.fraction = nativeFraction(provider, input)
-  const off = prompt && !task?.sandbox && turnOff(info)
+  const off = prompt && !task?.sandbox && turnOff(info, task)
   const message = off || (s && lifecycle(s, event, input, info))
   if (provider === 'antigravity')
     return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {}

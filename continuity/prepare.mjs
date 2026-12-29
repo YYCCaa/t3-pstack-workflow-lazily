@@ -12,7 +12,31 @@ export const manifests = {
   claude: 'hooks/hooks.json',
   antigravity: 'hooks.json',
 }
+const modelFiles = [
+  'models.json',
+  'skills/arena/SKILL.md',
+  'skills/interrogate/SKILL.md',
+  'skills/swarm/SKILL.md',
+  'skills/poteto-mode/dispatch.md',
+  'skills/poteto-mode/playbooks/eval.md',
+  'skills/setup-pstack/SKILL.md',
+]
+
+function prepareModels(dir) {
+  for (const name of modelFiles) {
+    const path = join(dir, name)
+    const text = readFileSync(path, 'utf8')
+      .replaceAll('claudeAgent/claude-opus-5-5 effort=', 'claudeAgent/claude-opus-5-6 effort=')
+      .replace('two Opus 5.5 xhigh runs', 'two Opus 5.6 xhigh runs')
+      .replace(/Opus 5\.5 runs at standard speed, so never write .*?priced fast mode\. Claude lists no `fastMode` for Fable/, 'Claude lists no `fastMode` for Opus 5.6 or Fable')
+      .replace(/Opus 5\.5 runs at standard speed, so leave out .*?priced fast mode\./, 'Claude lists no `fastMode` for Opus 5.6, so never write one.')
+      .replace(/^Every other value is the user/m, 'After those checks, apply this rule to every sheet. If `orchestrator_capabilities` with `search: "claude-opus-5-6"` lists `claudeAgent/claude-opus-5-6`, replace each remaining `claudeAgent/claude-opus-5-5` entry in any role with that model. Keep its effort and drop `fastMode`. Keep Opus 5.5 on other provider instances.\n\n$&')
+    writeFileSync(path, text)
+  }
+}
+
 export const files = new Set([
+  ...modelFiles,
   ...mainWriteFiles,
   ...dispatchFiles,
   ...modules.map((name) => 'hooks/' + name),
@@ -42,6 +66,7 @@ export function prepare(host, dir) {
   preparePlaybooks(dir)
   prepareDispatch(dir)
   prepareMainWrites(dir)
+  prepareModels(dir)
   for (const file of modules) copyFileSync(new URL(file, import.meta.url), join(dir, 'hooks', file))
   const path = join(dir, manifests[host])
   const json = JSON.parse(readFileSync(path, 'utf8'))

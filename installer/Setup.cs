@@ -47,7 +47,7 @@ class Setup {
             bool created;
             using (var mutex = new Mutex(true, @"Local\T3PstackSetup", out created)) {
                 if (!created) throw new Exception("Another installer is running.");
-                Console.WriteLine("Verifying and unpacking T3 pstack and the Windows worker sandbox...");
+                Console.WriteLine("Verifying and unpacking T3 pstack...");
                 Directory.CreateDirectory(stage);
                 Extract(stage);
                 var node = Path.Combine(stage, "node.exe");

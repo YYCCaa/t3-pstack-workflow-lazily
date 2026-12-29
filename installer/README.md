@@ -1,163 +1,81 @@
-# Install T3 pstack and the protected Windows backend
+# Install T3 pstack on Windows
 
-Use `T3-Pstack-Setup.exe` for a first install or an upgrade. Run it under
-the account that runs T3 Code 0.1.16 on Windows x64.
-Setup uses existing subscriptions for GPT through Codex, Claude through
-Claude Agent, and Gemini through Antigravity. The installer includes
-pstack, the provider profiles, Node 26, the protected T3 server and web client,
-and the MXC SDK. It needs no previous pstack install.
+Use `T3-Pstack-Setup.exe` for a first install or upgrade on Windows x64.
+Run it under the account that runs T3 Code 0.1.16. Setup installs the
+plugin and provider hooks for Codex, Claude Agent, and Antigravity.
+It uses your existing GPT, Claude, and Gemini subscriptions.
 
 ## Prepare the account
 
-1. Use local NTFS storage with Windows MXC ProcessContainer support. Keep the
-   temporary directory, profile and local application data on the same drive.
-2. Install Git for Windows in `C:\Program Files\Git` and PowerShell 7.5 or newer.
-   Make `pwsh.exe` available on PATH.
-3. Open T3 Code once to set up its desktop handler and `~/.t3/bin/t3.cmd`.
-   Sign in to the providers you use. Setup uses an existing Codex CLI with
-   app-server hook support, Claude Agent, and Antigravity. Keep the Codex
-   executable or its npm installation on PATH. Setup does not include provider
-   accounts, API keys, T3 desktop or provider CLIs.
-4. Finish active assignments and close T3 Code before replacing provider hooks.
+1. Use local NTFS storage. Keep the temporary directory, profile, and local
+   application data on the same drive.
+2. Put Git for Windows on PATH.
+3. Open T3 Code once to set up `~/.t3/bin/t3.cmd`. Sign in to the providers
+   you use. Setup needs a Codex CLI with app-server hook support. Keep the
+   executable or its npm installation on PATH, or set the instance's
+   `binaryPath`. Setup does not include T3 Code or provider CLIs.
+4. Finish active assignments and close T3 Code before replacing hooks.
 
-## Install once
+## Install or upgrade
 
-Double-click **T3-Pstack-Setup.exe** as your usual Windows user. The executable
-is unsigned. Compare its SHA-256 with the supplied checksum before running it.
-Setup installs the hooks, provider profiles, local MXC runtime and optional
-backend, then closes on success. Errors stay visible.
+Compare the unsigned executable's SHA-256 with the supplied checksum.
+Double-click **T3-Pstack-Setup.exe** as your usual Windows user. Setup closes
+on success and leaves errors visible. Reopen T3 Code from your usual shortcut.
 
-Open **T3 Code** from your usual shortcut. Use your existing local Git projects
-and subscription models. There is no Pair step, backend selection or project
-import for local worker registration, verification commands or reports.
-The hooks load on subsequent launches, including after a reboot. The desktop
-does not need the separate server online to run these checks.
+Setup merges provider settings in `~/.t3/userdata/settings.json`. It enables
+the Codex plugin through launch arguments, verifies hook trust with Codex,
+and appends the Claude plugin directory to each enabled Claude instance.
+Antigravity gets a plugin in each enabled instance's profile.
 
-Setup recognizes an existing login task by its account, command, recorded
-process and loopback listener. It leaves that server running with its current
-profile. The desktop uses the new runtime immediately. The separate backend
-uses the new release at its next login start. An unknown task or listener
-blocks installation before publication.
+For Codex and Claude, check the named instance if Setup reports a conflict.
+Its `homePath` and its `CODEX_HOME` or `CLAUDE_CONFIG_DIR` must agree when both
+are set. Without either, Setup uses the account environment or the default
+home. Setup preserves an existing model sheet. A new sheet inherits the
+parent model and keeps the automatic session hook off.
 
-### Optional separate backend
-
-For host-managed sessions and arbitrary sandbox commands, choose
-**Windows Worker Sandbox**. If that connection is missing, use
-**T3 Worker Sandbox - Pair** once and confirm `http://127.0.0.1:37731` in T3 Code. The app remembers
-the connection. Pair again only if you remove or revoke it or the credential
-expires. Add the project to that environment. The sandbox adds `/.audit/poteto/` to the local `.git/info/exclude` when needed. It leaves `.gitignore` unchanged.
-Existing desktop threads stay on their original backend.
-
-## Register workers and find reports
-
-In **Windows Worker Sandbox**, the host automatically registers each worker
-before launch. Reviewers and testers can run commands with read-only access
-to the checkout. Use the [artifact tool](../sandbox/README.md#save-verification-artifacts)
-to save a report.
-
-Give desktop workers a named role and a unique request ID. Omit `isolation`.
-First run `node "<absolute plugin root>/hooks/continuity.mjs" worker` alone
-with the worker's provider plugin. If Node is off PATH, use the hook's
-[registration command](../continuity/README.md#registration).
-Registration creates a worktree for implementers and a folder for other roles.
-Use native reads and commands. Write in the home returned by registration.
-
-Desktop verifiers can also [submit reports](../continuity/README.md#desktop-verification-artifacts)
-or [run checks](../continuity/README.md#desktop-checks) through MXC.
-
-Both report commands use MXC to create a new file in the original repository.
-The returned path is relative to that root.
-
-```text
-<auditor-or-tester>/<worker-UUID>/<task-summary>/<UTC-registration-time>/<filename>
-```
-
-Reports may appear as untracked files. Keep secrets out of titles and reports.
-Choose a new filename for corrections. MXC refuses to replace existing files.
-If registration or MXC fails, report the failure. There is no unsandboxed
-write fallback.
-
-## Check provider accounts
-
-The protected profile uses `~/.t3-mxc`. Antigravity shares its T3 sign-in through
-a junction per instance. Never recursively clean through these junctions.
-You can start and pair the backend while Antigravity is signed out.
-For a new backend, setup uses each Codex or Claude instance's `homePath`, `CODEX_HOME` or
-`CLAUDE_CONFIG_DIR` to select the same account in both environments. It does
-not copy API keys or tokens into the protected settings. If setup reports a
-conflict, check the named instance in both profiles' `userdata/settings.json`.
-
-Setup enables the T3 Codex plugin through launch arguments and appends the
-Claude plugin directory to the T3 instance environment. It leaves an existing
-model sheet in place. A new sheet inherits the parent model and keeps automatic
-session routing off. The policy enrolls enabled instances without a model list
-and retains existing restrictions. Check the available models and startup state
-with the [sandbox commands](../sandbox/README.md#use-the-windows-deployment).
+Setup stores releases under `%LOCALAPPDATA%\Programs\T3Pstack`. If Node 22
+or later is unavailable on PATH, the hooks use the release's `bin\node.exe`.
+An upgrade replaces older provider hooks and leaves the old installation
+and its login task alone. See [worker registration](../continuity/README.md#registration)
+for the command to run with either Node installation.
 
 ## Recover a previous install
 
-Setup reverses its file changes on a handled failure. It keeps versioned
-releases and private backups in `%LOCALAPPDATA%\Programs\T3WorkerSandbox`.
-Keep the backups private. They can contain your previous provider settings.
-If startup fails, check the private logs in `~/.t3-mxc`. Setup restores the
-previous task state when possible. If it warns that the task is still active,
-check **T3 Worker Sandbox** in Task Scheduler before retrying.
+Setup reverses its file changes on a handled failure. Keep backups private.
+They can contain provider settings.
 
-1. Close T3 Code. Set `$ops = "$env:LOCALAPPDATA\Programs\T3WorkerSandbox\ops"` and run `pwsh -NoProfile -File "$ops\serve.ps1" Stop`. To undo a first installation,
-   also run `pwsh -NoProfile -File "$ops\login-task.ps1" Remove` after it stops.
-2. Open the relevant `backups\<run>\changes.json`. Work backward through the
-   entries. For each changed path, save the current file or folder elsewhere.
-   Restore the corresponding numbered `old` item to `path`. A null `old` means
-   setup created the item. Move a junction itself, never its target. Check for
-   later edits before replacing settings.
-3. For an upgrade, restore the previous launchers and `ops\pstack-release.txt`
-   together. Use **T3 Worker Sandbox - Start** after recovery.
+1. Close T3 Code. Open the relevant `backups\<run>\changes.json` under
+   `%LOCALAPPDATA%\Programs\T3Pstack`.
+2. Work backward through the entries. Check for later edits and save each
+   current file or folder elsewhere before replacing it.
+3. Restore each numbered `old` item to `path`. A null `old` means Setup
+   created that item. Keep the versioned releases used by restored hooks.
 
 ## Build and test the executable
 
-Use Node 22.24, Git, Windows .NET Framework 4.8 and the .NET 10 SDK. The
-build reads the reviewed `0.1.16-r5` release from the default releases folder.
-Pass its directory as the second argument to use a relocated copy with its
-dependency junctions reconstructed. The builder checks a pinned digest of all
-included runtime files and relative junctions. It skips source maps, the old
-absolute-path manifest, old project modules and host operations data.
-The builder updates the protected main idle timeout in the packaged server.
-The release manifest includes the updated file's hash. The source release stays unchanged.
+Use Node 22.24 or later for Windows x64, Git, Windows .NET Framework 4.8,
+and the .NET 10 SDK. The builder bundles the exact Node executable running
+the build, so use a trusted Node installation. It records the SHA-256 of
+`bin/node.exe` and each packaged file in `manifest.json`. The first 16
+hexadecimal digits of the manifest hash name `releases\pstack-<id>`.
+Setup publishes this ID in `pstack-release.txt`.
 
-Run these commands in order from the repository root after staging any new
-modules. Use a fresh output directory. The catalog check needs both backends
-running with signed-in models for all three providers. For an offline smoke
-test, omit `--catalog`.
+Stage new files first. The builder reads tracked plugin, profile, and license
+files from the working tree. Identical input bytes and build tools produce
+the same executable.
 
 ```powershell
 $out = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
 $exe = Join-Path $out.FullName 'T3-Pstack-Setup.exe'
 node installer/build.mjs $exe
-node installer/smoke.mjs $exe --catalog
+node installer/smoke.mjs $exe
 node installer/desktop.test.mjs $exe
 Get-FileHash $exe -Algorithm SHA256
 ```
 
-The builder takes tracked files from the working tree, including the current
-preload import graph and the three provider profiles. Rebuild after integrating
-changes. Identical input bytes and build tools produce the same executable.
-The 16-character release ID names `releases\pstack-<id>`. Setup publishes it
-atomically in `ops\pstack-release.txt`.
-
-Both tests run the same executable in temporary homes. They use the local
-Codex CLI and real MXC. They skip live task installation, backend startup,
-desktop pairing, and model requests.
-
-The smoke test checks the installed files, Codex trust, account selection,
-protected registration, repeat installation, upgrade backups, and rollback.
-It simulates task startup, including startup while Antigravity is signed out.
-With `--catalog`, it compares the signed-in desktop and protected catalogs
-and checks the isolated policy for every instance and model. Scripted tester
-and auditor sessions verify the path and contents of each report.
-
-The desktop test runs both `review` and `test` workers for each provider
-with Node on PATH and with bundled Node, both with and without a Poteto main
-record. Ordinary projects also run Git and an attempted write inside MXC.
-Each case checks registration and
-retries, guide and checkout reads, rejected edits, and create-only reports
-in the parent repository.
+Both tests run Setup with `--isolated` in temporary homes and use the local
+Codex CLI. The smoke test checks installed files, Codex trust, account
+selection, repeat installation, upgrades, backups, and rollback.
+The desktop test runs review and test workers for all three providers with
+system and bundled Node, with and without a Poteto main record. It checks
+registration, retries, guide and checkout reads, and rejected edits.

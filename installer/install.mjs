@@ -1,24 +1,19 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
-  renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
+  renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { launch, trust } from './codex.mjs'
 
 const isolated = process.argv[3] === '--isolated'
 const id = process.argv[2]
 const home = resolve(homedir())
 const local = process.env.LOCALAPPDATA
-const root = join(local, 'Programs/T3WorkerSandbox')
+const root = join(local, 'Programs/T3Pstack')
 const stage = resolve('release')
 const release = join(root, 'releases', 'pstack-' + id)
-const ops = join(root, 'ops')
 const desktop = join(home, '.t3/userdata')
-const sandbox = join(home, '.t3-mxc/userdata')
-const policyDir = join(sandbox, 'poteto-mxc')
-const programs = join(process.env.APPDATA, 'Microsoft/Windows/Start Menu/Programs')
 const backup = join(root, 'backups', randomUUID())
 const changes = []
 const stat = path => lstatSync(path, { throwIfNoEntry: false })
@@ -67,26 +62,13 @@ function write(path, bytes) {
   renameSync(temp, path)
 }
 
-function link(path, target) {
-  guard(dirname(path))
-  guard(target)
-  if (stat(path)) {
-    if (!stat(path).isSymbolicLink() || realpathSync.native(path) !== target)
-      throw Error('Conflicting provider or dependency at ' + path)
-    return
-  }
-  if (path.startsWith(release + sep)) mkdir(dirname(path))
-  else record(path)
-  symlinkSync(target, path, 'junction')
-}
-
-function sameTree(source, target, links = {}) {
+function sameTree(source, target) {
   if (!stat(target)) return false
   const pending = ['']
   while (pending.length) {
     const dir = pending.pop()
     const entries = new Set(readdirSync(join(target, dir)))
-    const items = existsSync(join(source, dir)) ? readdirSync(join(source, dir), { withFileTypes: true }) : []
+    const items = readdirSync(join(source, dir), { withFileTypes: true })
     for (const item of items) {
       const name = join(dir, item.name)
       const dest = join(target, name)
@@ -94,34 +76,18 @@ function sameTree(source, target, links = {}) {
       if (item.isDirectory()) pending.push(name)
       else if (!readFileSync(join(source, name)).equals(readFileSync(dest))) return false
     }
-    for (const name of entries) {
-      const extra = join(dir, name).replaceAll('\\', '/')
-      if (!links[extra] && !Object.keys(links).some(k => k.startsWith(extra + '/'))) return false
-      if (!links[extra]) {
-        const subdir = join(dir, name)
-        if (!stat(join(target, subdir)).isDirectory()) return false
-        pending.push(subdir)
-      }
-    }
+    if (entries.size) return false
   }
   return true
 }
 
 function publishRelease() {
-  const { links } = JSON.parse(readFileSync(join(stage, 'manifest.json')))
   if (existsSync(guard(release))) {
-    if (!sameTree(stage, release, links)) throw Error('Unexpected files in ' + release)
+    if (!sameTree(stage, release)) throw Error('Unexpected files in ' + release)
   } else {
     mkdir(dirname(release))
     renameSync(stage, release)
   }
-  for (const [path, target] of Object.entries(links)) link(join(release, path), join(release, target))
-  const preload = pathToFileURL(join(release, 'sandbox/preload.mjs')).href
-  execFileSync(join(release, 'bin/node.exe'), ['--import', preload, '-e',
-    'if (!globalThis.t3WorkerSandbox?.prepare) process.exit(1)'], {
-    env: { SystemRoot: process.env.SystemRoot, USERPROFILE: home, T3CODE_HOME: join(home, '.t3-mxc'),
-      T3_MXC_SERVER_ROOT: join(release, 'server') }, windowsHide: true,
-  })
 }
 
 const node = join(release, 'bin/node.exe')
@@ -158,14 +124,11 @@ function variable(instance, name) {
   return field
 }
 
-function accountHome(key, instance, adapter) {
+function accountHome(key, instance) {
   const codex = instance.driver === 'codex'
   const name = codex ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'
   const source = variable(instance, name)
-  const target = variable(adapter, name)
-  for (const field of [source, target]) {
-    if (field && !field.value?.trim()) throw Error('Missing ' + name + ' for ' + key)
-  }
+  if (source && !source.value?.trim()) throw Error('Missing ' + name + ' for ' + key)
   function directory(value) {
     const path = value.trim().replace(/^~(?=[\\/]|$)/, () => home)
     if (!isAbsolute(path)) throw Error('Expected an absolute path for ' + name + ' in ' + key)
@@ -174,27 +137,14 @@ function accountHome(key, instance, adapter) {
   const configured = instance.config?.homePath?.trim()
   const selected = source?.value ?? (configured ? undefined : process.env[name])
   const dir = directory(configured || selected || join(home, codex ? '.codex' : '.claude'))
-  for (const value of [source?.value, adapter.config?.homePath, target?.value]) {
-    if (value && relative(dir, directory(value))) throw Error('Conflicting ' + name + ' for ' + key)
-  }
-  if (configured) (adapter.config ??= {}).homePath = dir
-  if (selected && !target) (adapter.environment ??= []).push({ name, value: dir, sensitive: false })
+  if (source && relative(dir, directory(source.value))) throw Error('Conflicting ' + name + ' for ' + key)
   return dir
 }
 
-async function providers(stageOnLogin) {
+async function providers() {
   const settingsPath = join(desktop, 'settings.json')
   const settings = config(settingsPath)
   const instances = settings.providerInstances ??= {}
-  const protectedPath = join(sandbox, 'settings.json')
-  const protectedSettings = config(protectedPath)
-  protectedSettings.environmentName ??= 'Windows Worker Sandbox'
-  const protectedInstances = protectedSettings.providerInstances ??= {}
-  const policyPath = join(policyDir, 'policy.json')
-  const policy = config(policyPath)
-  policy.enabled ??= true
-  if (policy.enabled !== true) throw Error('Worker policy is disabled. Review ' + policyPath)
-  const enrolled = policy.providers ??= {}
   const drivers = ['codex', 'claudeAgent', 'antigravity']
   for (const driver of drivers) instances[driver] ??= { driver }
   const claude = join(home, '.local/share/t3-pstack/plugin')
@@ -203,13 +153,8 @@ async function providers(stageOnLogin) {
     const { driver } = instance
     if (!drivers.includes(driver) || instance.enabled === false) continue
     const options = instance.config || {}
-    const adapter = protectedInstances[key] ??= { driver }
-    if (adapter.driver !== driver) throw Error('Different protected driver for ' + key)
-    if (options.binaryPath) (adapter.config ??= {}).binaryPath ??= options.binaryPath
-    enrolled[key] ??= { driver, verified: true }
-    if (enrolled[key].driver !== driver || !enrolled[key].verified) throw Error('Check enrollment for ' + key)
     if (driver === 'claudeAgent') {
-      accountHome(key, instance, adapter)
+      accountHome(key, instance)
       const name = 'CLAUDE_CODE_PLUGIN_DIRS'
       const env = variable(instance, name)
       const dirs = (env?.value || process.env[name] || '').split(';').filter(Boolean)
@@ -218,11 +163,8 @@ async function providers(stageOnLogin) {
       else (instance.environment ??= []).push({ name, value: dirs.join(';'), sensitive: false })
     }
     if (driver === 'antigravity') {
-      if (options.homePath) (adapter.config ??= {}).homePath ??= options.homePath
       instance.enabled = true
-      adapter.enabled ??= true
-      const dir = join('providers/antigravity', hash(key))
-      const profileDir = join(desktop, dir)
+      const profileDir = join(desktop, 'providers/antigravity', hash(key))
       const path = join(profileDir, 'config/config.json')
       const prefs = config(path)
       if (prefs.plugins?.['t3-pstack']?.enabled === false) {
@@ -232,13 +174,9 @@ async function providers(stageOnLogin) {
       const source = resolve(hash(key))
       profile(driver, source)
       plugin(source, join(profileDir, 'config/plugins/t3-pstack'))
-      if (!stageOnLogin) link(join(sandbox, dir), profileDir)
     }
     if (driver === 'codex') {
-      const dir = accountHome(key, instance, adapter)
-      adapter.config ??= {}
-      if (adapter.config.setupMode === 'managed') throw Error('Check protected Codex setup mode for ' + key)
-      adapter.config.setupMode = 'existing'
+      const dir = accountHome(key, instance)
       const override = variable(instance, 'T3CODE_CODEX_LAUNCH_ARGS')
       const args = override?.value?.trim() ? override : options
       const field = args === override ? 'value' : 'launchArgs'
@@ -268,38 +206,12 @@ async function providers(stageOnLogin) {
   profile('claude', source)
   plugin(source, claude)
   write(settingsPath, json(settings))
-  if (!stageOnLogin) {
-    write(protectedPath, json(protectedSettings))
-    write(policyPath, json(policy))
-  }
   write(join(home, '.local/state/t3-pstack/continuity/desktop-workers'), '1\n')
-  const marker = join(policyDir, 'protected-only')
-  if (!existsSync(guard(marker))) write(marker, '')
   const sheet = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 't3-pstack/models.md')
   if (!existsSync(guard(sheet))) {
     const roles = config(join(release, 'plugin/models.json')).roles
     write(sheet, ['# defaults: 3', 'session hook: off', ...roles.map(r => r.role + ': inherit-parent'), ''].join('\n'))
   }
-}
-
-function powershell(file, ...args) {
-  const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', file, ...args],
-    { windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
-  if (result.error) throw Error('Install PowerShell 7.5 or newer and put pwsh.exe on PATH. ' + result.error.message)
-  if (result.status !== 0) throw Error('Setup failed in ' + file)
-  return result.stdout.trim()
-}
-
-function launchers() {
-  const shortcuts = resolve('shortcuts')
-  mkdir(shortcuts)
-  powershell(join(release, 'installer/shortcuts.ps1'), ops, shortcuts)
-  for (const name of ['serve.ps1', 'catalog.ps1', 'login-task.ps1']) {
-    const script = readFileSync(join(release, 'ops', name), 'utf8')
-      .replace(/releases\\0\.1\.16-r\d+/, () => 'releases\\pstack-' + id)
-    write(join(ops, name), script)
-  }
-  for (const name of readdirSync(shortcuts)) write(join(programs, name), readFileSync(join(shortcuts, name)))
 }
 
 try {
@@ -308,19 +220,13 @@ try {
   if (!isolated && !existsSync(join(home, '.t3/bin/t3.cmd'))) throw Error('Install and open T3 Code before setup.')
   if (!/^[0-9a-f]{16}$/.test(id)) throw Error('Invalid release')
   guard(root)
-  guard(policyDir)
-  guard(join(home, '.t3-mxc/worker-service.json'))
-  const stageOnLogin = powershell(join(stage, 'installer/backend.ps1'), isolated ? 'Isolated' : 'Preflight') === 'StageOnLogin'
   console.log('Configuring T3 pstack ' + id)
   publishRelease()
-  await providers(stageOnLogin)
-  launchers()
-  write(join(ops, 'pstack-release.txt'), id + '\n')
-  if (stageOnLogin) console.log('The separate backend stays online and will use the new release at next sign-in.')
-  else if (!isolated) powershell(join(release, 'installer/backend.ps1'), 'Start')
+  await providers()
+  write(join(root, 'pstack-release.txt'), id + '\n')
   console.log('Setup complete.')
   if (changes.length) console.log('Backups:', backup)
-  console.log('Open T3 Code normally. Local worker registration and MXC verification need no pairing.')
+  console.log('Open T3 Code normally.')
 } catch (error) {
   console.error(error.message)
   for (const { path, old } of changes.reverse()) {

@@ -4,8 +4,8 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
 import { sameCheckout, store } from './store.mjs'
 import { assignment, confirmed, dbFile, desktopProject, identify, offRequest, stopped, verificationRole } from './t3.mjs'
 import { createHome, listSources, needsPick, pickSource, unpicked, workerHome } from './homes.mjs'
@@ -44,7 +44,7 @@ export function assigned(thread, dir = root, file = dbFile) {
   if (task?.interruptedAt && a.startedAt <= task.interruptedAt) return { ...a, stale: true }
   if (a.desktop && (parent || desktopEnabled)) {
     const root = a.active && desktopProject(a.parent, file, !!task)
-    if (!root || !isAbsolute(root) || !a.dispatchRun || (parent && (!task || task.sandbox || a.startedAt < task.createdAt)))
+    if (!root || !isAbsolute(root) || !a.dispatchRun || (parent && (!task || a.startedAt < task.createdAt)))
       return { ...a, stale: true }
     const project = realpathSync.native(root)
     return { ...a, project, home: workerHome(project, a.role, thread),
@@ -77,16 +77,6 @@ export function matchesAssignment(a, worker) {
   } catch {
     return false
   }
-}
-
-function gitDirectories(cwd) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)))
-  const paths = execFileSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel',
-    '--git-common-dir', '--absolute-git-dir'], {
-    cwd, env, windowsHide: true, encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'],
-  }).trimEnd().split(/\r?\n/)
-  if (paths.length !== 3) throw Error('Unexpected Git worktree metadata')
-  return paths.map(path => realpathSync.native(path))
 }
 
 function checkoutRoot(cwd) {
@@ -131,7 +121,7 @@ function recover(r) {
 
 export function lifecycle(s, event, input, info) {
   const r = s.read()
-  if (!r || r.sandbox || r.reason === 'handoff') return ''
+  if (!r || r.reason === 'handoff') return ''
   if (event === 'SessionStart' && input.source === 'fork') return ''
   if ((event === 'SessionStart' && input.source === 'clear') || event === 'Interrupt') {
     if (r.kind === 'main') s.interrupt(r.id)
@@ -181,7 +171,7 @@ function turnOff(info, task) {
   const target = session(request.thread)
   const record = target.read()
   const instruction = ' Do not run begin. Only confirm this in one sentence.'
-  if (record?.kind !== 'main' || record.sandbox)
+  if (record?.kind !== 'main')
     return 'No active Poteto mode in thread ' + request.thread + '.' + instruction
   if (!afterStart(request, record) || !target.finish(record.id))
     return 'Poteto mode stays on in thread ' + request.thread + '.' + instruction
@@ -197,9 +187,9 @@ export function hook(provider, input) {
   const task = s && s.read()
   if (task?.kind === 'worker' && assignment(info.thread)?.takeover)
     return provider === 'antigravity' ? {} : undefined
-  if (task && !task.sandbox && ['PostToolUse', 'PreInvocation'].includes(event))
+  if (task && ['PostToolUse', 'PreInvocation'].includes(event))
     info.fraction = nativeFraction(provider, input)
-  const off = prompt && !task?.sandbox && turnOff(info, task)
+  const off = prompt && turnOff(info, task)
   const message = off || (s && lifecycle(s, event, input, info))
   if (provider === 'antigravity')
     return message ? { injectSteps: [{ systemMessage: { systemMessage: message } }] } : {}
@@ -340,50 +330,16 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
   return { saved: id }
 }
 
-export function artifactInput([name, text, ...extra]) {
-  if (extra.length || !/^[a-z0-9][a-z0-9_-]{0,63}\.[a-z0-9]{1,10}$/i.test(name) ||
-      /^(?:con|prn|aux|nul|com\d|lpt\d)\./i.test(name) ||
-      !text?.trim() || Buffer.byteLength(text) > 4096 ||
-      /[\x00-\x1f"'$`!%;&|<>^\u2018-\u201f]/.test(text)) return
-  return { name, text }
-}
-
-export function verificationInput([exe, command, ...args]) {
-  if (!command || args.length > 64 || !args.every(value => /^[a-zA-Z0-9_./=+, -]{1,256}$/.test(value))) return false
-  if (exe === 'node') return command === '--test' && args.every(path => !path.startsWith('-') && readInput([path]))
-  return exe === 'git' && ['diff', 'status', 'log', 'show', 'rev-parse', 'ls-files'].includes(command)
-}
-
-function verificationRuntime(action) {
-  const local = process.env.LOCALAPPDATA
-  const unavailable = Error('Install the Windows Worker Sandbox runtime for verification')
-  if (!local || !isAbsolute(local) || local.startsWith('\\\\')) throw unavailable
-  const install = join(local, 'Programs/T3WorkerSandbox')
-  function installed(path) {
-    if (!existsSync(path) || !lstatSync(path).isFile() || !sameCheckout(realpathSync.native(path), path))
-      throw unavailable
-    return path
-  }
-  const marker = installed(join(install, 'ops/pstack-release.txt'))
-  const id = readFileSync(marker, 'utf8').trim()
-  if (!/^[0-9a-f]{16}$/.test(id)) throw unavailable
-  const root = join(install, 'releases/pstack-' + id)
-  return {
-    node: installed(join(root, 'bin/node.exe')),
-    module: installed(join(root, action === 'verify' ? 'sandbox/desktop.mjs' : 'sandbox/artifacts.mjs')),
-  }
-}
-
 function desktopVerifier(thread) {
   if (!thread) throw Error('Missing T3 thread ID')
   const s = session(thread)
   const record = s.read()
   const a = assigned(thread)
-  if (!a?.desktop || record?.kind !== 'worker' || record.sandbox || record.thread !== thread ||
+  if (!a?.desktop || record?.kind !== 'worker' || record.thread !== thread ||
       !verificationRole(record.role) || record.reason === 'handoff' ||
       record.goal !== a.goal || !s.live(record) || !matchesAssignment(a, record))
     throw Error('Active desktop review or test registration required')
-  return { record, project: a.project }
+  return record
 }
 
 export function readInput([path, ...extra]) {
@@ -395,7 +351,7 @@ export function readInput([path, ...extra]) {
 }
 
 function desktopRead(thread, action, values) {
-  const { record } = desktopVerifier(thread)
+  const record = desktopVerifier(thread)
   if (action === 'guide') {
     if (values.length !== 1 || !guides.has(values[0])) throw Error('Expected guide worker, agent or skill')
     return process.stdout.write(readFileSync(guides.get(values[0])))
@@ -421,43 +377,6 @@ function desktopRead(thread, action, values) {
   }
 }
 
-async function desktopVerification(thread, action, values) {
-  const input = action === 'artifact' ? artifactInput(values) : verificationInput(values)
-  if (!input) throw Error(action === 'artifact' ? 'Expected artifact NAME.EXT "short literal text" in a T3 worker' :
-    'Expected verify git diff or verify node --test with literal arguments')
-  const { record, project } = desktopVerifier(thread)
-
-  const runtime = verificationRuntime(action)
-  if (!sameCheckout(process.execPath, runtime.node)) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^NODE_/i.test(key)))
-    const child = spawnSync(runtime.node, [fileURLToPath(import.meta.url), '--thread', thread, action, ...values],
-      { env, stdio: 'inherit', windowsHide: true })
-    if (child.error) throw child.error
-    process.exitCode = child.status ?? 1
-    return
-  }
-  if (action === 'verify') {
-    const { verify } = await import(pathToFileURL(runtime.module))
-    const [cwd, commonDir, gitDir] = gitDirectories(record.cwd)
-    if (!sameCheckout(record.cwd, cwd)) throw Error('Add a detached checkout in your home before verification')
-    const result = await verify({ cwd, commonDir, gitDir }, values)
-    process.stdout.write(result.stdout)
-    process.stderr.write(result.stderr)
-    process.exitCode = result.exitCode
-    return
-  }
-  const { openDesktopArtifacts } = await import(pathToFileURL(runtime.module))
-  const { id, goal, createdAt } = record
-  const role = record.role === 'verifier' ? 'auditor' : record.role
-  const output = await openDesktopArtifacts(realpathSync.native(project), { role, id, goal, createdAt })
-  try {
-    const { path } = await output.add(input)
-    console.log(JSON.stringify({ path }))
-  } finally {
-    output.release()
-  }
-}
-
 async function main() {
   const args = process.argv.slice(2)
   if (args[0] === 'hook') {
@@ -476,7 +395,6 @@ async function main() {
   const thread = args[0] === '--thread' ? args.splice(0, 2)[1] : current
   if (current && thread !== current) throw Error('Mismatched T3 thread')
   if (args[0] === 'read' || args[0] === 'guide') return desktopRead(thread, args[0], args.slice(1))
-  if (args[0] === 'artifact' || args[0] === 'verify') return desktopVerification(thread, args[0], args.slice(1))
   console.log(JSON.stringify(cli(args, thread), null, 2))
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

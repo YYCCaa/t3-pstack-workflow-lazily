@@ -9,7 +9,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   cpSync,
-  copyFileSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -536,7 +535,7 @@ for (const provider of providers) {
       const id = t3.desktop('parent', role, role, 'Verify', provider)
       const worker = agent(provider, id, repo)
       assert.match(await worker.edit(), /Register/)
-      assert.match(await worker.check('node "' + cli + '" verify git status'), /Register/)
+      assert.match(await worker.check('node "' + cli + '" guide worker'), /Register/)
       const { active } = await worker.run('worker')
       assert.equal(active.plain, true)
       assert.equal((await worker.run('worker')).active.id, active.id)
@@ -768,53 +767,6 @@ test('desktop reads require a live verifier in the assigned checkout and a regul
     await assert.rejects(read(file), /regular file/)
   t3.end(thread, 'cancelled')
   await assert.rejects(read(path), /Active desktop/)
-})
-
-test('only an active desktop verifier can use the installed artifact writer', async t => {
-  const { t3, repo, tree, home, agent, parent, env } = fixture(t)
-  init(repo)
-  await parent()
-  const thread = t3.desktop('p', 'report', 'verifier')
-  const worker = agent('codex', thread, tree)
-  const call = (cwd = tree) => promisify(execFile)(process.execPath, [cli, 'artifact', 'report.txt', 'All passed'], {
-    cwd, env: { ...env, T3CODE_THREAD_ID: thread }, windowsHide: true,
-  })
-  await assert.rejects(call(), /Active desktop/)
-  const { id, role, goal, createdAt } = (await worker.run('worker')).active
-  assert.equal(role, 'verifier')
-  await assert.rejects(call(), /Windows Worker Sandbox/)
-  const install = join(home, 'Programs/T3WorkerSandbox')
-  const marker = join(install, 'ops/pstack-release.txt')
-  mkdirSync(dirname(marker), { recursive: true })
-  writeFileSync(marker, '../untrusted')
-  await assert.rejects(call(), /Windows Worker Sandbox/)
-  const version = '0123456789abcdef'
-  writeFileSync(marker, version + '\r\n')
-  const release = join(install, 'releases/pstack-' + version)
-  mkdirSync(join(release, 'bin'), { recursive: true })
-  mkdirSync(join(release, 'sandbox'))
-  const node = join(release, 'bin/node.exe')
-  copyFileSync(process.execPath, node)
-  writeFileSync(join(release, 'sandbox/artifacts.mjs'), `
-    import assert from 'node:assert/strict'
-    export function openDesktopArtifacts(project, record) {
-      assert.equal(process.execPath, ${JSON.stringify(node)})
-      assert.equal(project, ${JSON.stringify(repo)})
-      assert.deepEqual(record, ${JSON.stringify({ role: 'auditor', id, goal, createdAt })})
-      let released = false
-      process.on('exit', () => assert.ok(released))
-      return {
-        async add(input) {
-          assert.deepEqual(input, { name: 'report.txt', text: 'All passed' })
-          return { path: 'created' }
-        },
-        release() { released = true },
-      }
-    }
-  `)
-  assert.deepEqual(JSON.parse((await call()).stdout), { path: 'created' })
-  t3.end(thread, 'cancelled')
-  await assert.rejects(call(), /Active desktop/)
 })
 
 for (const provider of providers) {

@@ -9,10 +9,6 @@ You are working for the operator. The operator is the person this whole run work
 
 ## Delegated task continuity
 
-Only in an enrolled sandbox worker session, the host registers and manages the worker. Use only the advertised tools and checkout-relative paths. Use `checkpoint` with done and next at milestones instead of the CLI below. Only an implementation worker may request `commit` at the expected tip. List the paths to include on your worker branch. Report blocked operations to the parent. Never write the main audit directory.
-
-The enrolled worker's `checkpoint` tool saves `.audit/poteto/<worker-record-id>/checkpoint.json` in the original project. Use `read` with the exact project path shown by the tool to check it. The host resolves this path even from a separate worktree. Keep secrets and raw tool output out of checkpoints. Never use a shell or file edit to save one.
-
 Respect hook denials. Refer blocked or irreversible operations to the parent with the exact operation and target. A verifier's verdict applies only to the head and base it checked.
 
 For a desktop T3 delegation, first run `node "<absolute CLI path>" worker` alone with no extra arguments. Use the local provider's `hooks/continuity.mjs` two directories above this worker folder. Follow any hook correction. If Node is off PATH, use the quoted executable from the hook. Prefix it with `&` in PowerShell. If T3CODE_THREAD_ID is absent, insert `--thread "your child thread ID"` before the command.

@@ -42,10 +42,6 @@ const edits = {
         'decisions.tsv`. Workers return evidence. Never commit the audit directory. Delegate any requested published report separately.\n\nOutside Poteto, the log',
     ],
     [/Commit it only when/, 'Outside Poteto, commit it only when'],
-    [
-      /Read this run's thread/,
-      'In enrolled sessions use only available evidence and an authorized auditor for scoped transcripts. Report any missing coverage. Outside enrollment, read this run’s thread',
-    ],
   ],
   [skill('figure-it-out')]: [
     [

@@ -1,6 +1,6 @@
 # Poteto dispatch
 
-Outside enrolled sessions, run `node "<plugin root>/hooks/continuity.mjs" COMMAND` for `begin`, `status` and `source`. The plugin root is two directories above this skill folder.
+Run `node "<plugin root>/hooks/continuity.mjs" COMMAND` for `begin`, `status` and `source`. The plugin root is two directories above this skill folder.
 
 With the `off` argument, start nothing. Do not run `begin`. Only confirm the hook's result in one sentence. On activation, include the exact `offCommand` from `begin` in your first reply.
 
@@ -50,15 +50,7 @@ While Poteto is active, the main chat plans, delegates, reads and reviews. This 
 - Save captures, traces and verification results in `evidence/`.
 - Keep drafts in `scratch/`. Give script probes to a worker. Never run an untracked script, even from the audit folder. You may run read-only inline code, Git-tracked scripts, installed plugin commands and the shared landing tool.
 
-Delegate every production edit, even a one-line review fix, and every deliverable outside this directory to a separate worker. This includes docs, skills, generated files, reviewer worktree copies, integration, cleanup and builds or tests that write elsewhere, including caches and temporary files. This covers indirect writes through scripts, shell, tools and child processes. Use read-only inspection such as `git --no-optional-locks status`. Never mutate Git directly. Have the assigned worker use controlled Git operations for its own changes. For enrolled sessions or worktree administration, request the authorized host operation with all protected checks below. If unavailable, report the blocked operation. Never substitute a shell write or relax a safety check.
-
-## Enrolled sandbox sessions
-
-Save your own progress directly with `checkpoint`. Never delegate this save or edit the host registry. Supply fresh, nonempty `done` and `next` fields at milestones and before waiting. It saves `.audit/poteto/<active-main-record-id>/checkpoint.json` in the project. Use `read` with the path shown by the tool to check it. Each worker saves its own checkpoint under its own record ID. Keep secrets and raw tool output out of checkpoints.
-
-Only in an already enrolled main session, use the host-provided record and checkout-relative audit path. Use only the advertised sandbox tools. The host manages registration and lifecycle. Use `delegate_task` with task, clientRequestId and supported role (implementation, test or review). Omit `model` and `target` to use this session's provider instance and model. Set `model` for another model on this instance. Set `target` with both `providerInstanceId` and `model` for another instance. Never set both `model` and `target`. The host accepts only an enrolled instance and exact model. The host assigns separate worktrees. Use `task_status` and `task_cancel` for those tasks. Include the scope and constraints in the brief. Do not require inaccessible plugin paths or CLI registration. Only an implementation worker can request a controlled commit. Report missing tools, evidence, required models or approvals as blocked. Never switch to an unrestricted session.
-
-The ordinary dispatch defaults and CLI steps below apply only outside enrollment. In particular, an enrolled session never runs the plugin CLI or supplies unsupported task fields.
+Delegate every production edit, even a one-line review fix, and every deliverable outside this directory to a separate worker. This includes docs, skills, generated files, reviewer worktree copies, integration, cleanup and builds or tests that write elsewhere, including caches and temporary files. This covers indirect writes through scripts, shell, tools and child processes. Use read-only inspection such as `git --no-optional-locks status`. Never mutate Git directly. Have the assigned worker use controlled Git operations for its own changes. For worktree administration, request the authorized host operation with all protected checks below. If unavailable, report the blocked operation. Never substitute a shell write or relax a safety check.
 
 ## Task continuity
 

@@ -6,12 +6,10 @@ import { fileURLToPath } from 'node:url'
 import { sameCheckout, within } from './store.mjs'
 import { desktopProject, desktopRoleAllowed, verificationRole } from './t3.mjs'
 import { needsPick, unpicked } from './homes.mjs'
-import { artifactInput, guides, matchesAssignment, readInput, verificationInput } from './continuity.mjs'
+import { guides, matchesAssignment, readInput } from './continuity.mjs'
 import { production, realTarget, shellTool, writes } from './writes.mjs'
 import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks.mjs'
 
-const destructive =
-  /(?:^|[\s;|&("'/\\])(?:remove-itemproperty|format-volume|dropdb|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete|replace)|(?:npm|pnpm|yarn|cargo|dotnet)\s+publish|(?:vercel|netlify|wrangler|flyctl|fly)\s+(?:deploy|publish)|deploy|git(?:\.exe)?\s+(?:clean|reset\s+--hard|branch\s+-(?:d|D)|checkout\s+-f|restore)|gh\s+(?:repo|release|branch)\s+delete|drop\s+(?:database|table)|delete\s+from)\b/i
 const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file)$/i
 const nativeDelegation = /^(?:Agent|Task|spawn_agent|invoke_subagent|run_workflow|swarm)$/i
 
@@ -89,8 +87,6 @@ function continuityVerb(cmd, args, thread, task, assigned) {
       (rest.some(value => /[%;&|<>^]/.test(value)) || cmd.includes("'"))) return
   if (verb === 'worker' && (assigned?.desktop ? !values.length : [5, 6].includes(values.length))) return verb
   if (assigned?.desktop && verificationRole(task?.role)) {
-    if (verb === 'artifact' && artifactInput(values)) return verb
-    if (verb === 'verify' && verificationInput(values)) return verb
     if (verb === 'read' && readInput(values)) return verb
     if (verb === 'guide' && values.length === 1 && guides.has(values[0])) return verb
   }
@@ -187,7 +183,6 @@ export function userOnly(input) {
 
 export function guard(s, input, { assigned = null, nested: isNested = false } = {}) {
   const task = s.read()
-  if (task?.sandbox) throw Error('Sandbox admission pending')
   if (assigned?.takeover && task?.kind !== 'main') return
   if (!task && !assigned) return
   const tool = input.tool_name ?? input.toolCall?.name
@@ -222,7 +217,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     task.reason === 'handoff' ||
     (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
   if (['status', 'finish'].includes(verb) ||
-      (!revoked && ['save', 'park', 'handoff', 'worker', 'source', 'guide', 'read', 'artifact', 'verify'].includes(verb))) {
+      (!revoked && ['save', 'park', 'handoff', 'worker', 'source', 'guide', 'read'].includes(verb))) {
     if (!revoked && !isNested) s.admit(task.id)
     return
   }
@@ -270,11 +265,6 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   }
   protect(s, task, tool, cmd, wrappedTool(tool, args))
   if (!isNested) s.admit(task.id)
-}
-
-export function protectSandboxCommand(command) {
-  if (destructive.test(command) || /\bgit(?:\.exe)?\b.*\b(?:worktree(?!\s+list\b)|push|gc|maintenance|pack-refs)\b/i.test(command) ||
-      /\bpr\s+merge\b/i.test(command)) throw Error('Refer this operation to the parent for approval')
 }
 
 function protect(s, task, tool, cmd, wrapped) {

@@ -56,7 +56,7 @@ Outside Poteto, commit it only when the work is ambitious enough that a reviewer
 
 ## Audit the log against the transcript
 
-At the end of the run, before handing back, check the log told the truth. In enrolled sessions use only available evidence and an authorized auditor for scoped transcripts. Report any missing coverage. Outside enrollment, read this run’s thread with `t3_thread_read` (`t3_thread_configure` with no `threadId` returns its ID), and each child's thread by its `childThreadId`. Don't read other projects' threads. That reads unrelated private chats. Walk this run's rows against what actually happened. Each stretch of them begins at one of this run's `start` rows, or at the first row if this run created the log, and ends at the next `start` row of another run:
+At the end of the run, before handing back, check the log told the truth. Read this run's thread with `t3_thread_read` (`t3_thread_configure` with no `threadId` returns its ID), and each child's thread by its `childThreadId`. Don't read other projects' threads. That reads unrelated private chats. Walk this run's rows against what actually happened. Each stretch of them begins at one of this run's `start` rows, or at the first row if this run created the log, and ends at the next `start` row of another run:
 
 - Check that every row maps to a real decision or action.
 - Check that each row's evidence resolves and shows what the row claims.

@@ -3,8 +3,8 @@
 # edit-pstack
 
 [Install or upgrade T3 pstack on Windows](installer/README.md) with
-`T3-Pstack-Setup.exe`. The installer includes the protected Windows backend
-and uses your existing GPT, Claude, and Gemini sign-ins in T3 Code.
+`T3-Pstack-Setup.exe`. The installer sets up provider hooks and uses
+your existing GPT, Claude, and Gemini sign-ins in T3 Code.
 
 This repository tracks the t3-pstack 3.1.2 files. The separate
 [`continuity/`](continuity/) installer builds its overlay from the manual
@@ -16,27 +16,17 @@ installation. It does not deploy this snapshot. After changing the overlay, run
   `profiles/`. Both omit `skills/poteto-mode/agents/openai.yaml`.
 - `licenses/` contains the upstream licenses and notices.
 
-## Let agents test the sandbox
+## Remove an older Windows Worker Sandbox installation
 
-Agent-started threads are off by default. With the sandbox running, allow
-agents to start protected main sessions in registered local projects.
-Live tests use subscription quota and all sandbox limits still apply.
-
-```powershell
-$ops = "$env:LOCALAPPDATA\Programs\T3WorkerSandbox\ops"
-pwsh -NoProfile -File "$ops\serve.ps1" AgentsOn
-& "$HOME\.t3\bin\t3.cmd" thread start --base-dir "$HOME\.t3-mxc" --provider codex --model gpt-6.3-astra --wait --json "<project path>" "<message>"
-pwsh -NoProfile -File "$ops\serve.ps1" AgentsOff
-```
-
-AgentsOff also ends running sessions started by agents. T3 shows only a general “could not start” message for a refused thread. Find the reason in the newest `%USERPROFILE%\.t3-mxc\worker-*.log`.
+Upgrade the desktop hooks first. Setup leaves the old installation alone.
+From `%LOCALAPPDATA%\Programs\T3WorkerSandbox`, run
+`.\ops\serve.ps1 Stop`, then `.\ops\login-task.ps1 Remove` in PowerShell.
+Remove the old shortcuts and program folder after the service stops.
+**Never delete recursively through `~/.t3-mxc`.** It contains junctions to
+real Antigravity profiles. Remove the junctions as links before removing
+the remaining files.
 
 ## Worker registration
-
-In **Windows Worker Sandbox**, the host registers workers automatically
-before launch. MXC isolates their commands. Reviewers and testers can
-[create verification reports](sandbox/README.md#save-verification-artifacts)
-in the original project.
 
 A T3 project folder should contain a bare `.git`, worktrees created from remote
 main and `.audit/` for orchestration. Existing checkouts also work. See the

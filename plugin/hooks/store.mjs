@@ -4,11 +4,9 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -142,28 +140,6 @@ export function within(parent, path) {
   return !isAbsolute(diff) && diff !== '..' && !diff.startsWith('..' + sep)
 }
 
-const overlaps = (a, b) => within(a, b) || within(b, a)
-
-function sandboxBinding(assignment, thread) {
-  const { parentThread, parentId, assignmentId, role, goal, cwd, generation, policyVersion } =
-    assignment ?? {}
-  if (
-    ![thread, parentThread, parentId, assignmentId, goal, cwd, policyVersion].every(
-      (value) => validField('text', value) && value.trim(),
-    ) ||
-    thread === parentThread ||
-    !uuid.test(parentId) ||
-    !['implementation', 'tester', 'auditor'].includes(role) ||
-    !Number.isSafeInteger(generation) ||
-    generation < 1 ||
-    !isAbsolute(cwd) ||
-    !statSync(cwd, { throwIfNoEntry: false })?.isDirectory() ||
-    realpathSync.native(cwd) !== cwd
-  )
-    throw new TypeError('Invalid sandbox assignment')
-  return { thread, parentThread, parentId, assignmentId, role, goal, cwd, generation }
-}
-
 export function store(root, threadId, stopped = () => false, desktopLive = () => false) {
   if (!isAbsolute(root) || typeof threadId !== 'string' || !threadId.length) {
     throw new TypeError('Expected an absolute root and a nonempty thread ID')
@@ -173,32 +149,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
 
   const read = () => readRecord(file)
 
-  const leaseFile = (cwd) =>
-    join(
-      root,
-      createHash('sha256')
-        .update(process.platform === 'win32' ? cwd.toLowerCase() : cwd)
-        .digest('hex') + '.lease',
-    )
-
-  function readLease(path) {
-    let lease
-    try {
-      lease = JSON.parse(readFileSync(path, 'utf8'))
-    } catch (error) {
-      if (error.code === 'ENOENT') return null
-      if (!(error instanceof SyntaxError)) throw error
-    }
-    if (
-      !Number.isSafeInteger(lease?.generation) ||
-      lease.generation < 1 ||
-      lease.access !== 'write' ||
-      ![lease.cwd, lease.thread, lease.id].every((value) => typeof value === 'string' && value)
-    )
-      throw Error('Damaged checkout lease ' + path)
-    return lease
-  }
-
   function records() {
     return readdirSync(root)
       .filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
@@ -206,28 +156,13 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
       .filter(Boolean)
   }
 
-  function live(r, seen = new Set()) {
+  function live(r) {
     if (r.kind === 'main') return true
-    if (!r.parentThread || !r.parentId || seen.has(r.parentThread)) return false
+    if (!r.parentThread || !r.parentId) return false
     if (r.plain) return desktopLive(r)
-    seen.add(r.parentThread)
     const parent = store(root, r.parentThread).read()
-    if (parent?.id !== r.parentId) return false
-    if (parent.kind === 'main') return !parent.interruptedAt || r.createdAt > parent.interruptedAt
-    return !!r.sandbox && parent.sandbox?.status === 'active' && parent.sandbox.canDelegate && live(parent, seen)
-  }
-
-  function ownedBy(lease, record) {
-    return (
-      !!lease && lease.assignmentId === record.assignmentId &&
-      lease.thread === threadId &&
-      record.thread === threadId &&
-      lease.id === record.id &&
-      lease.generation === record.generation &&
-      lease.parentThread === record.parentThread &&
-      lease.parentId === record.parentId &&
-      sameCheckout(lease.cwd, record.cwd)
-    )
+    return parent?.kind === 'main' && parent.id === r.parentId &&
+      (!parent.interruptedAt || r.createdAt > parent.interruptedAt)
   }
 
   function inUse(cwd) {
@@ -235,34 +170,19 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
   }
 
   function canWrite(r) {
-    return !!r && !r.sandbox && !r.readOnly && r.reason !== 'handoff' && live(r)
-  }
-
-  function assertStopped(lease) {
-    if (!stopped(lease.thread, lease.parentThread))
-      throw Error('Sandbox checkout is still leased to thread ' + lease.thread)
-  }
-
-  function leases() {
-    return readdirSync(root)
-      .filter((name) => name.endsWith('.lease'))
-      .map((name) => readLease(join(root, name)))
+    return !!r && !r.readOnly && r.reason !== 'handoff' && live(r)
   }
 
   function save(record) {
     if (!valid(record)) throw new TypeError('Invalid continuity record')
-    return publish(file, record)
-  }
-
-  function publish(path, value) {
-    const temp = path + '.tmp'
+    const temp = file + '.tmp'
     // Windows may hold a file briefly after it is written. Only recursive removal retries.
     const clear = () => rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
     clear()
     try {
-      writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
-      replace(temp, path)
-      return value
+      writeFileSync(temp, JSON.stringify(record), { flag: 'wx', mode: 0o600 })
+      replace(temp, file)
+      return record
     } finally {
       clear()
     }
@@ -275,7 +195,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
   }
 
   function active(current, id) {
-    if (current?.sandbox) throw Error('Sandbox admission pending')
     if (!current || current.id !== id || current.reason === 'handoff' || !live(current))
       throw Error('Inactive task')
     return current
@@ -287,105 +206,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
     live,
     canWrite,
     inUse,
-    registerSandbox(assignment) {
-      return change((current) => {
-        const binding = sandboxBinding(assignment, threadId)
-        const { parentThread, parentId, assignmentId, cwd } = binding
-        const parent = store(root, parentThread)
-        const main = parent.read()
-        if (
-          !main ||
-          main.id !== parentId ||
-          !isAbsolute(main.cwd) ||
-          !(main.kind === 'main' ? parent.canWrite(main) :
-            main.sandbox?.status === 'active' && main.sandbox.canDelegate && live(main))
-        )
-          throw Error('Inactive parent')
-        if (overlaps(realpathSync.native(root), cwd)) throw Error('Sandbox overlaps registry')
-        const existing = readLease(leaseFile(cwd))
-        if (!current && existing?.assignmentId === assignmentId && existing.thread === threadId &&
-          existing.registering && valid(existing.registering)) current = existing.registering
-        for (const r of records()) {
-          if (current && r.id === current.id) continue
-          if (r.assignmentId === assignmentId) throw Error('Worker assignment already registered')
-          if (r.cwd && overlaps(r.cwd, cwd) && live(r)) throw Error('Sandbox overlaps checkout')
-        }
-        for (const lease of leases()) {
-          if (lease.assignmentId === assignmentId && lease.id !== current?.id)
-            throw Error('Worker assignment already leased')
-          if (!sameCheckout(lease.cwd, cwd) && overlaps(lease.cwd, cwd)) assertStopped(lease)
-        }
-        const { policyVersion } = assignment
-        if (current) {
-          if (
-            current.kind !== 'worker' ||
-            current.readOnly !== false ||
-            current.reason === 'handoff' ||
-            current.sandbox?.status !== 'pending' ||
-            current.sandbox.policyVersion !== policyVersion ||
-            !!current.sandbox.canDelegate !== (assignment.canDelegate === true) ||
-            Object.entries(binding).some(([key, value]) => current[key] !== value) ||
-            !ownedBy(existing, current)
-          )
-            throw Error('Sandbox assignment or ownership changed')
-          if (existing.registering) {
-            save(current)
-            delete existing.registering
-            publish(leaseFile(cwd), existing)
-          }
-          return current
-        }
-        if (existing && !sameCheckout(existing.cwd, cwd)) throw Error('Checkout lease path mismatch')
-        if (binding.generation !== (existing?.generation ?? 0) + 1)
-          throw Error('Unexpected checkout generation')
-        if (existing) assertStopped(existing)
-        const now = Date.now()
-        const record = {
-          ...binding,
-          id: randomUUID(),
-          kind: 'worker',
-          models: main.models,
-          readOnly: false,
-          sandbox: { status: 'pending', policyVersion, ...(assignment.canDelegate === true ? { canDelegate: true } : {}) },
-          createdAt: now,
-          updatedAt: now,
-          ...progress,
-        }
-        const lease = {
-          cwd, generation: record.generation, thread: threadId, id: record.id, access: 'write',
-          assignmentId, parentThread, parentId, claimedAt: now,
-        }
-        publish(leaseFile(cwd), { ...lease, registering: record })
-        save(record)
-        publish(leaseFile(cwd), lease)
-        return record
-      })
-    },
-    sandboxCall(binding, operation, progress) {
-      return change((r) => {
-        if (!r?.sandbox || !live(r) || r.id !== binding.recordId ||
-          r.assignmentId !== binding.assignmentId || r.generation !== binding.generation ||
-          r.sandbox.policyVersion !== binding.policyVersion || r.reason === 'handoff' ||
-          !ownedBy(readLease(leaseFile(r.cwd)), r))
-          throw Error('Stale sandbox ownership')
-        if (operation === 'activate') {
-          if (r.sandbox.status !== 'pending') throw Error('Sandbox already bound')
-          r.sandbox.status = 'active'
-        } else {
-          if (r.sandbox.status !== 'active') throw Error('Sandbox admission pending')
-          if (operation === 'verify') return r
-          if (operation === 'checkpoint') {
-            const { done, next } = progress
-            if (![done, next].every(v => validField('text', v) && v.trim()) ||
-              (done === r.done && next === r.next)) throw Error('Expected fresh progress')
-            Object.assign(r, { done, next })
-          } else if (operation === 'tool') {
-            r.steps++
-          } else throw Error('Unknown sandbox operation')
-        }
-        return save({ ...r, updatedAt: Date.now() })
-      })
-    },
     setHighContext(id, high, { branch, head }) {
       return change((current) => {
         active(current, id)
@@ -413,14 +233,13 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
     workers(parentId) {
       return records()
         .filter((r) => r.reason !== 'handoff' && r.parentThread === threadId && r.parentId === parentId)
-        .map(({ thread, id, role, cwd, readOnly, generation, assignmentId, sandbox }) => ({
+        .map(({ thread, id, role, cwd, readOnly, assignmentId }) => ({
           thread,
           id,
           role,
           cwd,
           readOnly,
           ...(assignmentId ? { assignmentId } : {}),
-          ...(sandbox ? { sandbox, generation } : {}),
         }))
     },
     acknowledge(parentId, childThread, childId) {
@@ -455,15 +274,6 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
       startedAt,
     }) {
       return change((current) => {
-        if (current?.sandbox) throw Error('Sandbox admission pending')
-        if (
-          !current &&
-          records().some(
-            (r) =>
-              r.sandbox && live(r) && (r.assignmentId === assignmentId || (cwd && overlaps(r.cwd, cwd))),
-          )
-        )
-          throw Error('Reserved sandbox assignment or checkout')
         const binding = parentThread
           ? { thread: threadId, parentThread, parentId, readOnly, assignmentId, ...(plain ? { plain } : {}) }
           : {}

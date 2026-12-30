@@ -6,6 +6,7 @@ const types = {
   design: ['judgment and prose'],
   execute: ['feature, refactoring', 'bug-fix', 'perf-issue', 'hillclimb', 'swarm workers'],
 }
+const levels = new Set(['low', 'medium', 'high', 'xhigh'])
 const providers = {
   claude: { instance: 'claudeAgent', option: 'effort', fallback: 'claude-opus-5-6' },
   codex: { instance: 'codex', option: 'reasoningEffort', fallback: 'gpt-6.3-astra' },
@@ -23,7 +24,7 @@ export function readModels(path) {
 function level(entry) {
   if (!entry) return
   const value = Object.values(providers).map(p => entry.options[p.option]).find(Boolean)
-  return value === 'max' ? 'xhigh' : value
+  if (value) return levels.has(value) ? value : 'xhigh'
 }
 
 function targets(entries, current) {

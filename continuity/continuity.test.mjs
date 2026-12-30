@@ -491,6 +491,19 @@ test('route outside Poteto preserves panels, accepts Setup inheritance and appen
   assert.equal(run('p', 'status').active, null)
 })
 
+for (const [level, entry] of [
+  ['ultra', codex.replace('medium', 'ultra')],
+  ['persistent', codex.replace('medium', 'persistent')],
+  ['ultrathink', claude.replace('high', 'ultrathink')],
+]) test('route caps ' + level + ' at xhigh', t => {
+  const { run, path } = fixture(t)
+  writeFileSync(path, 'bug-fix: ' + entry)
+  const preview = run('p', 'route').Execute['bug-fix']
+  assert.equal(preview.gemini, gemini.replace('medium', 'xhigh'))
+  run('p', 'route', 'execute', 'gemini')
+  assert.match(readFileSync(path, 'utf8'), /^bug-fix: antigravity\/gemini-4-neon thought_level=xhigh$/m)
+})
+
 test('route refuses invalid switches and sheets without edits', t => {
   const { run, path } = fixture(t)
   for (const [type, provider, sheet, fault] of [

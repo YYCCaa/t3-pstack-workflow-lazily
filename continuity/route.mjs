@@ -8,9 +8,9 @@ const types = {
 }
 const levels = new Set(['low', 'medium', 'high', 'xhigh'])
 const providers = {
-  claude: { instance: 'claudeAgent', option: 'effort', fallback: 'claude-opus-5-6' },
-  codex: { instance: 'codex', option: 'reasoningEffort', fallback: 'gpt-6.3-astra' },
-  gemini: { instance: 'antigravity', option: 'thought_level', fallback: 'gemini-4-neon' },
+  claude: { instance: 'claudeAgent', family: 'claude', option: 'effort', fallback: 'claude-opus-5-6' },
+  codex: { instance: 'codex', family: 'gpt', option: 'reasoningEffort', fallback: 'gpt-6.3-astra' },
+  gemini: { instance: 'antigravity', family: 'gemini', option: 'thought_level', fallback: 'gemini-4-neon' },
 }
 
 export function readModels(path) {
@@ -18,21 +18,13 @@ export function readModels(path) {
   const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf16le' : 'utf8'
   const raw = bytes.toString(encoding)
   const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : ''
-  return { text: raw.slice(bom.length), bom, encoding }
+  return { text: raw.slice(bom.length), bom, encoding, bytes }
 }
 
 function level(entry) {
   if (!entry) return
   const value = Object.values(providers).map(p => entry.options[p.option]).find(Boolean)
   if (value) return levels.has(value) ? value : 'xhigh'
-}
-
-function targets(entries, current) {
-  return Object.fromEntries(Object.entries(providers).map(([name, { instance, option, fallback }]) => {
-    const source = entries.find(e => e.providerInstanceId === instance && !/fable/i.test(e.model))
-    const model = source?.model ?? fallback
-    return [name, instance + '/' + model + ' ' + option + '=' + (level(current) ?? level(source) ?? 'high')]
-  }))
 }
 
 export function route(path, args, session, active) {
@@ -44,10 +36,12 @@ export function route(path, args, session, active) {
 
   const root = import.meta.url.endsWith('/hooks/route.mjs') ? '../' : '../plugin/'
   const plugin = createRequire(new URL(root, import.meta.url))
-  const { parseSheet, checkSheet, parseEntry } = plugin('./skills/setup-pstack/scripts/t3-sheet.mjs')
+  const { parseSheet, checkSheet, parseEntry, family } = plugin('./skills/setup-pstack/scripts/t3-sheet.mjs')
   const { roles, tiers, retired } = plugin('./models.json')
   const file = realpathSync(path)
-  const { text, bom, encoding } = readModels(file)
+  const { text, bom, encoding, bytes } = readModels(file)
+  if (!Buffer.from(bom + text, encoding).equals(bytes))
+    throw Error('Cannot read the model sheet without losing data. Save it as UTF-8 and retry.')
   const rows = parseSheet(text)
   const defaults = new Map(roles.map(r => [r.role, tiers[r.tier]]))
   const panels = roles.map(r => r.role).filter(role => Array.isArray(defaults.get(role)))
@@ -61,7 +55,18 @@ export function route(path, args, session, active) {
   const byRole = new Map(rows.map(row => [row.key, row]))
   const entries = rows.filter(row => defaults.has(row.key))
     .flatMap(row => row.value.split(',').map(parseEntry)).filter(Boolean)
-  const choices = role => targets(entries, byRole.has(role) ? parseEntry(byRole.get(role).value) : null)
+  function choices(role) {
+    const value = byRole.get(role)?.value
+    const current = value && parseEntry(value)
+    return Object.fromEntries(Object.entries(providers).map(([name, provider]) => {
+      const { instance, option, fallback } = provider
+      const matches = entry => entry?.providerInstanceId === instance && family(entry.model) === provider.family
+      if (matches(current)) return [name, value]
+      const source = entries.find(matches)
+      const model = source?.model ?? fallback
+      return [name, instance + '/' + model + ' ' + option + '=' + (level(current) ?? level(source) ?? 'high')]
+    }))
+  }
   if (!args.length) {
     const group = names => Object.fromEntries(names.map(name => {
       const current = byRole.get(name)?.value ?? defaults.get(name)
@@ -76,8 +81,9 @@ export function route(path, args, session, active) {
   const updates = {}
   for (const role of selected) {
     const target = choices(role)[provider]
-    updates[role] = target
     const row = byRole.get(role)
+    if (row?.value === target) continue
+    updates[role] = { old: row?.value ?? null, new: target }
     if (row) lines[row.line - 1] = lines[row.line - 1].replace(row.value, target)
     else {
       if (lines.at(-1) && !lines.at(-1).endsWith('\n')) lines.push(eol)
@@ -97,5 +103,6 @@ export function route(path, args, session, active) {
   }
   if (active) session.pinModels(active.id, next, publish)
   else publish()
+  if (text === next) return { updates, message: 'Nothing changed on the model sheet.' }
   return { updates, message: 'This chat uses the new sheet for its next delegation. Running workers keep their models. Other chats pick it up at their next begin.' }
 }

@@ -442,6 +442,59 @@ const original = ['# defaults: 3', '# budget: custom', 'session hook: off', '', 
   'judgment and prose: ' + claude, '# Execute', ...execute.map(role => role + ': ' + codex),
   '# Review', ...panels.map(role => role + ': ' + claude + ', ' + gemini.replace('medium', 'high') + ', ' + codex.replace('medium', 'high')), ''].join('\r\n')
 
+test('route keeps Sonnet when moving other roles to Claude', t => {
+  const { run, path } = fixture(t)
+  const sonnet = 'claudeAgent/claude-sonnet-5-6 effort=medium'
+  const sheet = original.replace('swarm workers: ' + codex, 'swarm workers: ' + sonnet)
+  writeFileSync(path, sheet)
+  run('p', 'route', 'all', 'claude')
+  assert.equal(readFileSync(path, 'utf8'), sheet.replaceAll(codex, claude.replace('high', 'medium')))
+})
+
+test('route previews and preserves priority on Codex', t => {
+  const { run, path } = fixture(t)
+  const priority = codex + ' serviceTier=priority'
+  const sheet = original.replace(codex, priority)
+  writeFileSync(path, sheet)
+  const preview = run('p', 'route')
+  run('p', 'route', 'execute', 'codex')
+  assert.equal(readFileSync(path, 'utf8'), sheet)
+  assert.equal(preview.Execute['feature, refactoring'].codex, priority)
+})
+
+test('route skips Claude on Antigravity for both Gemini sources and destinations', t => {
+  const { run, path } = fixture(t)
+  const other = 'antigravity/claude-opus-5-5 thought_level=medium'
+  const sheet = original.replace(codex, other)
+  writeFileSync(path, sheet)
+  assert.equal(run('p', 'route').Execute['feature, refactoring'].gemini, gemini)
+  run('p', 'route', 'execute', 'gemini')
+  assert.equal(readFileSync(path, 'utf8'), original.replaceAll(codex, gemini))
+})
+
+test('route reports only changes with both entries', t => {
+  const { run, path } = fixture(t)
+  writeFileSync(path, original.replace('bug-fix: ' + codex, 'bug-fix: ' + gemini))
+  assert.deepEqual(run('p', 'route', 'execute', 'codex').updates, { 'bug-fix': { old: gemini, new: codex } })
+})
+
+test('route says when nothing changed', t => {
+  const { run, path } = fixture(t)
+  writeFileSync(path, original)
+  const result = run('p', 'route', 'execute', 'codex')
+  assert.match(result.message, /nothing changed/i)
+  assert.deepEqual(result.updates, {})
+})
+
+test('route refuses ANSI bytes without changing begin', t => {
+  const { run, path } = fixture(t)
+  const bytes = Buffer.concat([Buffer.from('2320b1e0c2ebc8cecef10d0a', 'hex'), Buffer.from(original)])
+  writeFileSync(path, bytes)
+  assert.ok(run('p', 'begin', 'build').active.models.endsWith(original))
+  assert.throws(() => run('p', 'route', 'execute', 'gemini'), /UTF-8/)
+  assert.deepEqual(readFileSync(path), bytes)
+})
+
 test('route round trips through a link, preserving encoding, unrelated lines and existing pins', t => {
   const { run, path, work } = fixture(t)
   const target = path + '.txt'
@@ -485,9 +538,9 @@ test('route outside Poteto preserves panels, accepts Setup inheritance and appen
   writeFileSync(path, 'judgment and prose: claudeAgent/claude-fable-5-2 effort=medium\nbug-fix: auto')
   run('p', 'route', 'execute', 'claude')
   assert.equal(readFileSync(path, 'utf8').split(claude).length, 6)
-  writeFileSync(path, 'judgment and prose: antigravity/custom thought_level=low\nbug-fix: codex/custom reasoningEffort=max')
+  writeFileSync(path, 'judgment and prose: antigravity/gemini-custom thought_level=low\nbug-fix: codex/custom reasoningEffort=max')
   run('p', 'route', 'execute', 'gemini')
-  assert.match(readFileSync(path, 'utf8'), /bug-fix: antigravity\/custom thought_level=xhigh\nfeature, refactoring: antigravity\/custom thought_level=low/)
+  assert.match(readFileSync(path, 'utf8'), /bug-fix: antigravity\/gemini-custom thought_level=xhigh\nfeature, refactoring: antigravity\/gemini-custom thought_level=low/)
   assert.equal(run('p', 'status').active, null)
 })
 

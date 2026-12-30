@@ -28,7 +28,11 @@ In the main chat, say "send coding to Gemini" or use the command for your host. 
 
 Omit both arguments to see current roles and provider choices. Choose `design` for judgment and writing, `execute` for coding and swarm workers, or `all` for both. Choose `claude`, `codex` or `gemini`. Panels stay mixed because they need two model families.
 
-The skill checks availability in T3 before switching. The command uses the first model for that provider in sheet order, skips Fable and keeps each role's reasoning level up to `xhigh`. Missing levels use the chosen entry's level or `high`. The change updates the shared sheet and this chat's pinned copy. Running workers keep their models. Other chats read the sheet at their next `begin`.
+The skill checks availability in T3 before switching. Roles already on the target instance and model family keep their own model and options. Other roles use the first matching model in sheet order, skipping Fable, and keep their reasoning level up to `xhigh`. Missing levels use the chosen entry's level or `high`.
+
+If roles use different models from one provider, moving them away and back gives them a single model. Save the old entries in the command result to restore individual choices. If the sheet cannot be decoded losslessly, save it as UTF-8 before switching.
+
+The change updates the shared sheet and this chat's pinned copy. Running workers keep their models. Other chats read the sheet at their next `begin`.
 
 ## Main chat writes
 

@@ -1319,3 +1319,14 @@ test('a known worker needs current T3 evidence even without a delegated prefix',
   }
   assert.ok((await worker.run('finish', active.id)).finished)
 })
+
+for (const provider of providers) test(provider + ' main can inspect and switch routes', async t => {
+  const { home, parent, repo } = fixture(t)
+  init(repo)
+  writeFileSync(join(home, '.config/t3-pstack/models.md'), 'bug-fix: auto')
+  const { main } = await parent(provider)
+  await main.run('route')
+  await main.run('route', 'execute', 'gemini')
+  await assert.rejects(main.run('route', 'review', 'gemini'), /two model families/)
+  assert.ok(await main.check('node "' + cli + '" route execute gemini > production.txt'))
+})

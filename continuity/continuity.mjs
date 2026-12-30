@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { sameCheckout, store } from './store.mjs'
 import { assignment, confirmed, dbFile, desktopProject, identify, offRequest, stopped, verificationRole } from './t3.mjs'
 import { createHome, listSources, needsPick, pickSource, unpicked, workerHome } from './homes.mjs'
+import { readModels, route } from './route.mjs'
 import { nativeFraction } from './usage.mjs'
 
 const home = homedir()
@@ -220,6 +221,13 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
   if (!thread) throw Error('No T3 thread ID. Use --thread with your current T3 parentThreadId.')
   const [action, id, ...values] = args
   const s = session(thread, dir, file)
+  if (action === 'route') {
+    const active = s.read()
+    const delegation = assignment(thread, file)
+    if (active?.kind === 'worker' || (delegation && !delegation.takeover))
+      throw Error('Only the main chat can route work')
+    return route(modelsPath, args.slice(1), s, active)
+  }
   if (action === 'status') {
     const active = s.read()
     if (!active) return { thread, active, offCommand: offCommand(thread) }
@@ -279,7 +287,7 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
       throw Error(
         'T3 shows no current delegation of this thread by that parent, task, role and checkout',
       )
-    const models = worker ? parent.models : readFileSync(modelsPath, 'utf8')
+    const models = worker ? parent.models : readModels(modelsPath).text
     const record = s.begin({
       goal: task,
       models,
@@ -302,7 +310,7 @@ export function cli(args, thread, dir = root, modelsPath = sheet, file = dbFile)
     return { finished: s.finish(id) }
   }
   if (!['save', 'park', 'handoff'].includes(action))
-    throw Error('Expected begin, worker, status, source, save, park, handoff or finish')
+    throw Error('Expected begin, worker, route, status, source, save, park, handoff or finish')
   const current = s.read()
   if (!current || current.id !== id) throw Error('No matching task')
   if (!s.live(current)) throw Error('Inactive parent')

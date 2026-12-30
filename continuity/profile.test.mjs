@@ -17,6 +17,8 @@ function checkMainWorkflow(dir) {
   const book = (name) => mode('playbooks/' + name)
   const root = '.audit/poteto/<active-main-record-id>/'
   const parent = mode('dispatch')
+  assert.match(skill('route'), /orchestrator_capabilities/)
+  for (const doc of [parent, skill('poteto-help')]) assert.match(doc, /\.\.\/route\/SKILL\.md/)
   assert.ok(parent.split('`begin`')[0].includes('node "<plugin root>/hooks/continuity.mjs"'))
   assert.ok(book('landing').includes('git diff refs/heads/SOURCE...HEAD'))
   assert.ok(parent.includes(root))

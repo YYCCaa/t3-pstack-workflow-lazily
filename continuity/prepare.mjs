@@ -12,6 +12,7 @@ export const manifests = {
   claude: 'hooks/hooks.json',
   antigravity: 'hooks.json',
 }
+const routeSkill = 'skills/route/SKILL.md'
 const modelFiles = [
   'models.json',
   'skills/arena/SKILL.md',
@@ -36,6 +37,7 @@ function prepareModels(dir) {
 }
 
 export const files = new Set([
+  routeSkill,
   ...modelFiles,
   ...mainWriteFiles,
   ...dispatchFiles,
@@ -58,7 +60,7 @@ export function publishFiles(from, dest, names, discard) {
     renameSync(tmp, output)
   }
   // The Codex check reads a skill from every folder under skills, so an empty one breaks it.
-  dropEmptyFolders(dest, removed)
+  dropEmptyFolders(dest, [...removed, routeSkill])
 }
 
 export function prepare(host, dir) {
@@ -67,6 +69,8 @@ export function prepare(host, dir) {
   prepareDispatch(dir)
   prepareMainWrites(dir)
   prepareModels(dir)
+  mkdirSync(dirname(join(dir, routeSkill)), { recursive: true })
+  copyFileSync(new URL('route.md', import.meta.url), join(dir, routeSkill))
   for (const file of modules) copyFileSync(new URL(file, import.meta.url), join(dir, 'hooks', file))
   const path = join(dir, manifests[host])
   const json = JSON.parse(readFileSync(path, 'utf8'))

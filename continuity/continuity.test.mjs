@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cli, lifecycle } from './continuity.mjs'
@@ -431,4 +431,78 @@ test('a native child can lack a run, an app-owned child needs its own provider',
     "UPDATE orchestration_v2_projection_subagents SET child_thread_id=NULL WHERE child_thread_id='app'",
   )
   assert.equal(proven(), false)
+})
+
+const codex = 'codex/gpt-6.3-astra reasoningEffort=medium'
+const gemini = 'antigravity/gemini-4-neon thought_level=medium'
+const claude = 'claudeAgent/claude-opus-5-6 effort=high'
+const execute = ['feature, refactoring', 'bug-fix', 'perf-issue', 'hillclimb', 'swarm workers']
+const panels = ['arena runners', 'interrogate reviewers', 'arena cross-judge pool']
+const original = ['# defaults: 3', '# budget: custom', 'session hook: off', '', '# Design',
+  'judgment and prose: ' + claude, '# Execute', ...execute.map(role => role + ': ' + codex),
+  '# Review', ...panels.map(role => role + ': ' + claude + ', ' + gemini.replace('medium', 'high') + ', ' + codex.replace('medium', 'high')), ''].join('\r\n')
+
+test('route round trips through a link, preserving encoding, unrelated lines and existing pins', t => {
+  const { run, path, work } = fixture(t)
+  const target = path + '.txt'
+  renameSync(path, target)
+  symlinkSync(target, path)
+  for (const encoding of ['utf8', 'utf16le']) {
+    const bytes = text => Buffer.from('\uFEFF' + text, encoding)
+    writeFileSync(target, bytes(original))
+    const { id } = run('p', 'begin', 'build').active
+    const old = 'old-' + encoding
+    work(old, 'p', id, 'feature', 'build')
+    assert.throws(() => run(old, 'route', 'execute', 'gemini'), /main chat/)
+    const view = JSON.stringify(run('p', 'route'))
+    for (const name of ['Design', 'Execute', 'Review', ...execute, ...panels, gemini]) assert.ok(view.includes(name), name)
+    assert.deepEqual(readFileSync(target), bytes(original))
+    const moved = original.replaceAll(codex, gemini)
+    for (let i = 0; i < 2; i++) {
+      run('p', 'route', 'execute', 'gemini')
+      assert.deepEqual(readFileSync(target), bytes(moved))
+    }
+    assert.equal(run('p', 'status').active.models, moved)
+    assert.equal(run(old, 'status').active.models, original)
+    assert.equal(work('new-' + encoding, 'p', id, 'feature', 'build').models, moved)
+    run('p', 'route', 'execute', 'codex')
+    assert.deepEqual(readFileSync(target), bytes(original))
+  }
+})
+
+test('route outside Poteto preserves panels, accepts Setup inheritance and appends missing roles', t => {
+  const { run, path } = fixture(t)
+  writeFileSync(path, original)
+  run('p', 'route', 'design', 'codex')
+  run('p', 'route', 'all', 'claude')
+  assert.equal(readFileSync(path, 'utf8'), original.replaceAll(codex, claude.replace('high', 'medium')))
+
+  const setup = ['judgment and prose', ...execute, ...panels].map(role => role + ': inherit-parent').join('\n')
+  writeFileSync(path, setup)
+  run('p', 'route', 'all', 'claude')
+  assert.equal(readFileSync(path, 'utf8'), setup.replace(/inherit-parent/g, (value, index) =>
+    index < setup.indexOf('arena runners') ? claude : value))
+  writeFileSync(path, 'judgment and prose: claudeAgent/claude-fable-5-2 effort=medium\nbug-fix: auto')
+  run('p', 'route', 'execute', 'claude')
+  assert.equal(readFileSync(path, 'utf8').split(claude).length, 6)
+  writeFileSync(path, 'judgment and prose: antigravity/custom thought_level=low\nbug-fix: codex/custom reasoningEffort=max')
+  run('p', 'route', 'execute', 'gemini')
+  assert.match(readFileSync(path, 'utf8'), /bug-fix: antigravity\/custom thought_level=xhigh\nfeature, refactoring: antigravity\/custom thought_level=low/)
+  assert.equal(run('p', 'status').active, null)
+})
+
+test('route refuses invalid switches and sheets without edits', t => {
+  const { run, path } = fixture(t)
+  for (const [type, provider, sheet, fault] of [
+    ['review', 'gemini', original, /two model families/],
+    ['other', 'gemini', original, /design.*execute.*all/],
+    ['design', 'other', original, /claude.*codex.*gemini/],
+    ['execute', 'claude', original + 'bad line', /line/],
+    ['execute', 'claude', 'arena runners: ' + codex, /two model families/],
+    ['execute', 'claude', 'bug-fix: auto\nbug-fix: auto', /twice/],
+  ]) {
+    writeFileSync(path, sheet)
+    assert.throws(() => run('p', 'route', type, provider), fault)
+    assert.equal(readFileSync(path, 'utf8'), sheet)
+  }
 })

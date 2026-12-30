@@ -18,6 +18,18 @@ The first reply includes `/t3-pstack:poteto-mode off THREAD_ID` with this chat's
 
 Each `poteto-agent` reads `worker.md`, its persona, and the shared `SKILL.md`. Only a brief that explicitly names agents the worker may start sends it to `dispatch.md`. Its own checkpoints still follow `worker.md`.
 
+## Switch providers
+
+In the main chat, say "send coding to Gemini" or use the command for your host. Poteto can be on or off.
+
+| Claude Code | Codex | Antigravity |
+| --- | --- | --- |
+| `/t3-pstack:route execute gemini` | `$t3-pstack:route execute gemini` | `/route execute gemini` |
+
+Omit both arguments to see current roles and provider choices. Choose `design` for judgment and writing, `execute` for coding and swarm workers, or `all` for both. Choose `claude`, `codex` or `gemini`. Panels stay mixed because they need two model families.
+
+The skill checks availability in T3 before switching. The command uses the first model for that provider in sheet order, skips Fable and keeps each role's reasoning level up to `xhigh`. Missing levels use the chosen entry's level or `high`. The change updates the shared sheet and this chat's pinned copy. Running workers keep their models. Other chats read the sheet at their next `begin`.
+
 ## Main chat writes
 
 During Poteto the main chat uses the session task tool for todos. Its only project writes go under `.audit/poteto/<active-main-record-id>/`. Keep `plan.md`, `decisions.tsv`, `resume.md`, `evidence/` and `scratch/` there. Ignore `/.audit/poteto/` before use and keep it out of the index. The host stores continuity records separately. Workers handle production edits, reviewer copies, builds that write elsewhere and deliverables outside the audit directory. Use controlled Git operations and follow [Landing](landing.md) for verification.

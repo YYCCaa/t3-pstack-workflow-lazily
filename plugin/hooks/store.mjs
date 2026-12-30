@@ -314,6 +314,14 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         return save(record)
       })
     },
+    pinModels(id, models, publish) {
+      return change(current => {
+        if (current?.id !== id || current.kind !== 'main') throw Error('Main task changed')
+        if (!validField('models', models)) throw Error('Invalid or oversized model sheet')
+        publish()
+        if (current.models !== models) save({ ...current, models, updatedAt: Date.now() })
+      })
+    },
     patch(id, fields) {
       return change((current) => {
         if (!current || current.id !== id) return null

@@ -16,6 +16,7 @@ const nativeDelegation = /^(?:Agent|Task|spawn_agent|invoke_subagent|run_workflo
 const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?t3_submit_output$/i
 
 export const modules = [
+  'route.mjs',
   'store.mjs',
   't3.mjs',
   'usage.mjs',
@@ -90,6 +91,7 @@ function continuityVerb(cmd, args, thread, task, assigned) {
     if (verb === 'read' && readInput(values)) return verb
     if (verb === 'guide' && values.length === 1 && guides.has(values[0])) return verb
   }
+  if (verb === 'route' && (!values.length || (values.length === 2 && values.every(v => /^[a-z]+$/.test(v))))) return verb
   if (verb === 'status' && !values.length) return verb
   if (verb === 'source' && task?.kind === 'main') return verb
   if (!task || values[0] !== task.id) return
@@ -216,8 +218,9 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     !s.live(task) ||
     task.reason === 'handoff' ||
     (task.kind === 'worker' && (task.thread !== s.thread || !matchesAssignment(assigned, task)))
+  if (verb === 'route' && (task.kind !== 'main' || isNested)) throw Error('Only the main chat can route work')
   if (['status', 'finish'].includes(verb) ||
-      (!revoked && ['save', 'park', 'handoff', 'worker', 'source', 'guide', 'read'].includes(verb))) {
+      (!revoked && ['save', 'park', 'handoff', 'worker', 'source', 'route', 'guide', 'read'].includes(verb))) {
     if (!revoked && !isNested) s.admit(task.id)
     return
   }

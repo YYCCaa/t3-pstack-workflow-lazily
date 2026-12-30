@@ -102,6 +102,9 @@ export function preparePlaybooks(dir) {
     [/no PR, report/, 'no branch, report'],
   ], 'skills')
   edit('poteto-help/SKILL.md', [
+    [/The sheet applies to new chats\./, 'Poteto reads the sheet at `begin`.'],
+    [/\| Pick a model for each role/, '| Switch providers for design or coding | [`/route`](../route/SKILL.md) |\n| Pick a model for each role'],
+    [/The sheet from `\/setup-pstack` applies to new chats\. Start one\./, 'Use `/route` for the next delegation in this chat. Other chats read changes at their next `begin`. Running workers keep their models.'],
     [/ \[Guide page 6\].*?landing a PR\./, ' [Landing](../poteto-mode/playbooks/landing.md) covers review, conflicts and merging.'],
     [/phases or stacked PRs/, 'phases or stacked branches'],
     [/in its own PR,/, 'in its own branch,'],

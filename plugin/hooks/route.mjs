@@ -67,13 +67,28 @@ export function route(path, args, session, active) {
       return [name, instance + '/' + model + ' ' + option + '=' + (level(current) ?? level(source) ?? 'high')]
     }))
   }
+  function differences(models) {
+    const diff = new Map()
+    if (models === undefined || models === text) return diff
+    const pinned = new Map(parseSheet(models).map(row => [row.key, row.value]))
+    for (const role of defaults.keys()) {
+      const value = pinned.get(role)
+      if (value !== byRole.get(role)?.value) diff.set(role, value ?? null)
+    }
+    return diff
+  }
   if (!args.length) {
+    const diff = differences(active?.models)
     const group = names => Object.fromEntries(names.map(name => {
       const current = byRole.get(name)?.value ?? defaults.get(name)
-      return [name, panels.includes(name) ? current : { current, ...choices(name) }]
+      const panel = panels.includes(name)
+      if (panel && !diff.has(name)) return [name, current]
+      return [name, { current, ...(!panel && choices(name)), ...(diff.has(name) && { pinned: diff.get(name) }) }]
     }))
-    return { Design: group([...types.design, 'arena runners']), Execute: group(types.execute),
+    const view = { Design: group([...types.design, 'arena runners']), Execute: group(types.execute),
       Review: group(panels.filter(name => name !== 'arena runners')) }
+    if (diff.size) view.message = 'This chat delegates with the pinned entries until a switch or its next begin.'
+    return view
   }
 
   const lines = text.split(/(?<=\n)/)
@@ -101,8 +116,13 @@ export function route(path, args, session, active) {
       rmSync(temp, { force: true })
     }
   }
-  if (active) session.pinModels(active.id, next, publish)
-  else publish()
-  if (text === next) return { updates, message: 'Nothing changed on the model sheet.' }
+  const previous = active ? session.pinModels(active.id, next, publish) : publish()
+  for (const [role, pinned] of differences(previous)) {
+    const old = byRole.get(role)?.value ?? null
+    updates[role] ??= { old, new: old }
+    updates[role].pinned = pinned
+  }
+  if (!Object.keys(updates).length) return { updates, message: 'Nothing changed on the model sheet.' }
+  if (text === next) return { updates, message: 'The sheet was already set. This chat now uses it. Running workers keep their models. Other chats pick it up at their next begin.' }
   return { updates, message: 'This chat uses the new sheet for its next delegation. Running workers keep their models. Other chats pick it up at their next begin.' }
 }

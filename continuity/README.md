@@ -32,6 +32,8 @@ The skill checks availability in T3 before switching. Roles already on the targe
 
 If roles use different models from one provider, moving them away and back gives them a single model. Save the old entries in the command result to restore individual choices. If the sheet cannot be decoded losslessly, save it as UTF-8 before switching.
 
+When a role differs from the shared sheet, `pinned` shows what this chat uses until a switch or its next `begin`. A switch reports the previous pin even for roles that changed only in this chat.
+
 The change updates the shared sheet and this chat's pinned copy. Running workers keep their models. Other chats read the sheet at their next `begin`.
 
 ## Main chat writes

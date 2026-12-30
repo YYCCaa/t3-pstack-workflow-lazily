@@ -320,6 +320,7 @@ export function store(root, threadId, stopped = () => false, desktopLive = () =>
         if (!validField('models', models)) throw Error('Invalid or oversized model sheet')
         publish()
         if (current.models !== models) save({ ...current, models, updatedAt: Date.now() })
+        return current.models
       })
     },
     patch(id, fields) {

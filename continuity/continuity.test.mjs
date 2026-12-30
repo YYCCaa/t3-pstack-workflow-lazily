@@ -442,6 +442,77 @@ const original = ['# defaults: 3', '# budget: custom', 'session hook: off', '', 
   'judgment and prose: ' + claude, '# Execute', ...execute.map(role => role + ': ' + codex),
   '# Review', ...panels.map(role => role + ': ' + claude + ', ' + gemini.replace('medium', 'high') + ', ' + codex.replace('medium', 'high')), ''].join('\r\n')
 
+function sharedSheet(t) {
+  const { run, path } = fixture(t)
+  writeFileSync(path, original)
+  run('a', 'begin', 'first')
+  run('b', 'begin', 'second')
+  run('a', 'route', 'execute', 'gemini')
+  return run
+}
+
+test('route pin status shows what B still uses without changing it', t => {
+  const run = sharedSheet(t)
+  const view = run('b', 'route')
+  for (const role of execute) {
+    assert.equal(view.Execute[role].current, gemini)
+    assert.equal(view.Execute[role].pinned, codex)
+  }
+  assert.match(view.message, /pinned.*switch.*begin/i)
+  assert.equal(run('b', 'status').active.models, original)
+  assert.deepEqual(run('a', 'route'), run('c', 'route'))
+})
+
+const pinnedExecute = target => Object.fromEntries(execute.map(role =>
+  [role, { old: gemini, new: target, pinned: codex }]))
+
+test('route pin changes include Execute when B switches Design', t => {
+  const run = sharedSheet(t)
+  assert.deepEqual(run('b', 'route', 'design', 'codex').updates, {
+    'judgment and prose': { old: claude, new: codex.replace('medium', 'high') },
+    ...pinnedExecute(gemini),
+  })
+})
+
+test('route pin alone changes when B chooses Gemini', t => {
+  const run = sharedSheet(t)
+  const result = run('b', 'route', 'execute', 'gemini')
+  assert.deepEqual(result.updates, pinnedExecute(gemini))
+  assert.match(result.message, /sheet was already set.*this chat/i)
+  assert.equal(run('b', 'status').active.models, original.replaceAll(codex, gemini))
+  assert.match(run('b', 'route', 'execute', 'gemini').message, /nothing changed/i)
+})
+
+test('route pin stays on Codex when B restores the sheet', t => {
+  const run = sharedSheet(t)
+  assert.deepEqual(run('b', 'route', 'execute', 'codex').updates, pinnedExecute(codex))
+  assert.equal(run('b', 'status').active.models, original)
+})
+
+test('route pin includes missing panel entries after a sheet edit', t => {
+  const { run, path } = fixture(t)
+  writeFileSync(path, original.split('\r\n').filter(line => !panels.some(p => line.startsWith(p))).join('\r\n'))
+  run('b', 'begin', 'build')
+  writeFileSync(path, original)
+  const { Design, Review } = run('b', 'route')
+  const { updates } = run('b', 'route', 'design', 'claude')
+  for (const role of panels) {
+    const panel = Design[role] ?? Review[role]
+    assert.equal(panel.pinned, null)
+    assert.deepEqual(updates[role], { old: panel.current, new: panel.current, pinned: null })
+  }
+})
+
+test('route pin with an invalid entry can be replaced', t => {
+  const { run, path } = fixture(t)
+  writeFileSync(path, original.replace(claude, 'broken'))
+  run('b', 'begin', 'build')
+  writeFileSync(path, original)
+  const { updates } = run('b', 'route', 'design', 'claude')
+  assert.deepEqual(updates['judgment and prose'], { old: claude, new: claude, pinned: 'broken' })
+  assert.equal(run('b', 'status').active.models, original)
+})
+
 test('route keeps Sonnet when moving other roles to Claude', t => {
   const { run, path } = fixture(t)
   const sonnet = 'claudeAgent/claude-sonnet-5-6 effort=medium'

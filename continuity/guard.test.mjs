@@ -135,6 +135,90 @@ test('workers refuse eager and proxied delegation while allowing eager replies a
   assert.throws(() => call('mcp_other_t3_submit_output', {}), /revoked/)
 })
 
+test('raw call_mcp_tool replies stay refused for unregistered, read-only and revoked workers', (t) => {
+  const { s, cwd, dir, main } = fixture(t)
+  const child = store(dir, 'child')
+  const assigned = { parent: 'parent', task: main, brief: { id: main.id, role: 'review' }, worktreePath: null }
+  const call = (name, args = {}) => guard(child, { toolCall: { name, args }, cwd }, { assigned })
+  const rawReplies = [
+    ['call_mcp_tool', { ServerName: 't3-code', ToolName: 't3_submit_output', Arguments: {} }],
+    ['call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: { name: 't3_submit_output', arguments: {} } }],
+  ]
+
+  for (const [name, args] of rawReplies) assert.throws(() => call(name, args), /Register/, JSON.stringify(args))
+  call('mcp_t3-code_t3_submit_output', {})
+
+  child.begin({
+    kind: 'worker',
+    role: 'review',
+    readOnly: true,
+    parentThread: 'parent',
+    parentId: main.id,
+    goal: 'g',
+    cwd,
+  })
+  for (const [name, args] of rawReplies) assert.throws(() => call(name, args), /read-only/, JSON.stringify(args))
+  call('mcp_t3-code_t3_submit_output', {})
+
+  s.interrupt(main.id)
+  for (const [name, args] of rawReplies) assert.throws(() => call(name, args), /revoked/, JSON.stringify(args))
+  call('mcp_t3-code_t3_submit_output', {})
+})
+
+test('tool_call validates proxy shape strictly while call_mcp_tool keeps legacy decoding', (t) => {
+  const { s, cwd } = fixture(t)
+  const git = (...args) => execFileSync('git', args, { cwd, windowsHide: true, stdio: 'pipe' })
+  git('init', '-b', 'main')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'base')
+  pickSource(cwd, { thread: 'parent', branch: 'main' })
+  const call = (name, args = {}) => guard(s, { toolCall: { name, args }, cwd })
+  const valid = { role: 'implementation', clientRequestId: 'req-1' }
+
+  const badProxyInputs = [
+    { name: 'delegate_task', arguments: null, args: valid },
+    { name: 'delegate_task', args: valid },
+    { name: 'delegate_task', arguments: JSON.stringify(valid) },
+    { name: 'delegate_task', arguments: null },
+    { name: 'delegate_task', arguments: [valid] },
+    { name: 'delegate_task', arguments: valid, extra: true },
+    { name: 'tool_call', arguments: { name: 'delegate_task', arguments: valid } },
+    { name: 'mcp_t3-code_tool_call', arguments: { name: 'delegate_task', arguments: valid } },
+    { name: 'tool_search', arguments: { query: 'delegate' } },
+  ]
+  for (const bad of badProxyInputs) {
+    assert.throws(() => call('mcp_t3-code_tool_call', bad), /Malformed/, JSON.stringify(bad))
+    assert.throws(
+      () => call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: bad }),
+      /Malformed/,
+      'wrapped ' + JSON.stringify(bad),
+    )
+  }
+
+  call('mcp_t3-code_tool_call', { name: '  delegate_task  ', arguments: valid, toolSummary: 'Delegate work' })
+  call('mcp_t3-code_tool_call', { name: 'preview_status' })
+  assert.throws(() => call('mcp_t3-code_tool_call', { name: 'delegate_task' }), /role/)
+  call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'delegate_task', Arguments: JSON.stringify(valid) })
+  call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'delegate_task', args: valid })
+  call('call_mcp_tool', {
+    ServerName: 't3-code',
+    ToolName: 'tool_call',
+    Arguments: JSON.stringify({ name: 'delegate_task', arguments: valid }),
+  })
+})
+
+test('force_push and worktree_remove rules inspect only the outer tool name', (t) => {
+  const { s, cwd } = fixture(t)
+  const call = (name, args = {}) => guard(s, { toolCall: { name, args }, cwd })
+  for (const inner of ['can_force_push_now', 'force_push', 'worktree_remove'])
+    call('call_mcp_tool', { ServerName: 'other', ToolName: inner, Arguments: {} })
+  for (const outer of ['force_push', 'mcp_other_force_push', 'worktree_remove'])
+    assert.throws(() => call(outer, {}), /guarded Git command/, outer)
+  assert.throws(
+    () => call('call_mcp_tool', { ServerName: 'other', ToolName: 'delete_branch', Arguments: {} }),
+    /Ask the user/,
+  )
+})
+
 test('force pushes require a pinned lease for the destination branch', (t) => {
   const { s, cwd } = fixture(t)
   const run = (cmd) => guard(s, shell(cmd, cwd))

@@ -13,8 +13,6 @@ import { assertCleanWorktree, assertLease, assertRemoteKept } from './git-checks
 const readTool = /^(?:Read|Glob|Grep|read_file|list_dir|grep_search|find_by_name|view_file)$/i
 const nativeDelegation = /^(?:Agent|Task|spawn_agent|invoke_subagent|run_workflow|swarm)$/i
 
-const replyTool = /^(?:mcp__t3[-_]code(?:_direct)?__|t3-code(?:-direct)?\.)?t3_submit_output$/i
-
 export const modules = [
   'route.mjs',
   'store.mjs',
@@ -100,15 +98,55 @@ function continuityVerb(cmd, args, thread, task, assigned) {
   if (['save', 'park', 'handoff'].includes(verb) && values.length >= 3 && values.length <= 5) return verb
 }
 
-function wrappedTool(tool, args) {
-  if (tool === 'call_mcp_tool') return args.ToolName ?? args.toolName ?? args.tool_name
+const t3Server = /^t3[-_]code(?:[-_]direct)?$/i
+const t3Prefix = /^(?:mcp(__?)t3[-_]code(?:[-_]direct)?\1|t3[-_]code(?:[-_]direct)?\.)/i
+
+function parseArgs(value) {
+  if (value === undefined || value === null) return {}
+  const parsed = typeof value === 'string' ? JSON.parse(value) : value
+  if (parsed === null) return {}
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Malformed tool arguments')
+  return parsed
+}
+
+function stripT3(raw) {
+  const bare = raw.replace(t3Prefix, '')
+  if (bare !== raw) return bare ? bare.toLowerCase() : null
+  return /^[a-z0-9_]+$/i.test(raw) && !/^mcp_/i.test(raw) ? raw.toLowerCase() : null
+}
+
+function resolveTool(tool, args = {}) {
+  if (typeof tool !== 'string' || !tool) return { names: [], t3Name: null, args: {} }
+  const names = [tool]
+  let name = tool, input = args, t3 = true, wrapped = false
+  if (/^call_mcp_tool$/i.test(name)) {
+    const server = input?.ServerName ?? input?.serverName ?? input?.server_name
+    const inner = input?.ToolName ?? input?.toolName ?? input?.tool_name
+    t3 = !server || (typeof server === 'string' && t3Server.test(server))
+    if (typeof inner !== 'string' || !inner) return { names, t3Name: null, args: {} }
+    name = inner
+    names.push(name)
+    wrapped = true
+  }
+  let t3Name = t3 ? stripT3(name) : null
+  if (wrapped && (t3Name === 'delegate_task' || t3Name === 'tool_call'))
+    input = parseArgs(input?.Arguments ?? input?.arguments ?? input?.args)
+  for (let depth = 0; t3Name === 'tool_call'; depth++) {
+    if (depth >= 5) throw Error('Malformed tool arguments')
+    const next = input?.name
+    if (typeof next !== 'string' || !next.trim()) throw Error('Malformed tool arguments')
+    input = parseArgs(input.arguments ?? input.args)
+    name = next.trim()
+    names.push(name)
+    t3Name = stripT3(name)
+  }
+  if (t3Name === 'delegate_task') input = parseArgs(input)
+  return { names, t3Name, args: input }
 }
 
 export function delegationInput(tool, args) {
-  if (/^(?:mcp__t3[-_]code(?:[-_]direct)?__|t3-code(?:-direct)?\.)?delegate_task$/i.test(tool)) return args
-  if (wrappedTool(tool, args) !== 'delegate_task') return
-  const input = args.Arguments ?? args.arguments ?? args.args
-  return (typeof input === 'string' ? JSON.parse(input) : input) ?? {}
+  const resolved = resolveTool(tool, args)
+  if (resolved.t3Name === 'delegate_task') return resolved.args
 }
 
 function refuseUnregistered({ unknown, stale, desktop, parent, task, brief }) {
@@ -203,8 +241,10 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
         throw Error('Run from the assigned worktree root')
     }
   }
+  const resolved = resolveTool(tool, args)
+  const isReply = resolved.t3Name === 't3_submit_output'
   if (!task || (task.kind === 'main' && assigned?.parent)) {
-    if (replyTool.test(tool)) return
+    if (isReply) return
     if (assigned?.unknown || assigned?.stale) refuseUnregistered(assigned)
     if (verb === 'worker') return
     if (!assigned.desktop && readTool.test(tool)) return
@@ -225,7 +265,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     return
   }
   if (revoked) {
-    if (replyTool.test(tool)) return
+    if (isReply) return
     throw Error('Worker revoked or awaiting acknowledgement')
   }
   const project = assigned?.project ?? assigned?.task?.cwd ?? task.cwd
@@ -237,7 +277,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   if (task.kind === 'worker' && /landing\.mjs\s+(?:layout|land)\b/i.test(plain)) throw Error('Only the main chat lands branches or changes the project layout. Report to it instead')
   const inspect = task.kind === 'main' ? (file, paths) => checkScript(project, file, paths) : undefined
   const targets = writes(tool, args, cmd, cwd, task.kind === 'worker', inspect).map(realTarget)
-  const delegation = delegationInput(tool, args)
+  const delegation = resolved.t3Name === 'delegate_task' ? resolved.args : undefined
   if (task.kind === 'main' && (targets.length || delegation || nativeDelegation.test(tool) || /landing\.mjs\s+(check|show|land|ready|verdict|decide|layout)\b/i.test(plain)))
     requirePick(project, s.thread)
   if (targets.length) {
@@ -245,9 +285,9 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
     if (targets.some(path => folders.some(folder => within(folder, path)))) throw Error(gateMessage)
   }
   if (!assigned?.desktop && (task.readOnly || (task.kind === 'worker' && verificationRole(task.role))) &&
-      !readTool.test(tool) && !replyTool.test(tool))
+      !readTool.test(tool) && !isReply)
     throw Error('This worker is read-only. Use native reads and reporting.')
-  if (task.kind === 'worker' && (nativeDelegation.test(tool) || /^(?:call_mcp_tool|(?:.*[._])?t3_thread_launch)$/i.test(tool)))
+  if (task.kind === 'worker' && (nativeDelegation.test(tool) || /^call_mcp_tool$/i.test(tool) || resolved.names.some(name => /(?:^|[._])t3_thread_launch$/i.test(name))))
     throw Error('Return delegation to the Poteto parent')
   if (delegation) {
     if (isNested || task.kind !== 'main') throw Error('Return delegation to the Poteto parent')
@@ -266,14 +306,14 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
         'Keep your notes in .audit/poteto/' + task.id + '/.')
     }
   }
-  protect(s, task, tool, cmd, wrappedTool(tool, args))
+  protect(s, task, tool, cmd, resolved.names)
   if (!isNested) s.admit(task.id)
 }
 
-function protect(s, task, tool, cmd, wrapped) {
-  if (/(?:^|_)(?:force_push|worktree_remove)(?:_|$)/i.test(tool))
+function protect(s, task, tool, cmd, names) {
+  if (names.some(name => /(?:^|_)(?:force_push|worktree_remove)(?:_|$)/i.test(name)))
     throw Error('Use the guarded Git command')
-  if ([tool, wrapped].some(name => /(?:^|[_.])delete_(?:repo|repository|branch|release)$/i.test(name)))
+  if (names.some(name => /(?:^|[_.])delete_(?:repo|repository|branch|release)$/i.test(name)))
     throw Error('This deletes part of the remote repository. Ask the user to do it themselves')
   assertRemoteKept(cmd)
   const push = /\bgit(?:\.exe)?\b[^\r\n;|&]*\bpush\b/i.test(cmd)

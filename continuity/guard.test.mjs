@@ -30,6 +30,111 @@ test('main chats refuse remote deletions through Antigravity MCP calls', (t) => 
     assert.throws(() => run({ [key]: 'delete_branch' }), /Ask the user/)
 })
 
+test('main chats enforce delegation and deletion rules across eager and proxied T3 names', (t) => {
+  const { s, cwd } = fixture(t)
+  const git = (...args) => execFileSync('git', args, { cwd, windowsHide: true, stdio: 'pipe' })
+  git('init', '-b', 'main')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'base')
+  const call = (name, args = {}) => guard(s, { toolCall: { name, args }, cwd })
+  const valid = { role: 'implementation', clientRequestId: 'req-1' }
+  const eagerNames = [
+    'mcp_t3-code_delegate_task',
+    'mcp_t3_code_delegate_task',
+    'mcp_t3-code_direct_delegate_task',
+    'mcp_t3_code-direct_delegate_task',
+  ]
+  const legacyNames = ['mcp__t3-code__delegate_task', 't3-code.delegate_task', 'delegate_task']
+  for (const name of [...eagerNames, ...legacyNames])
+    assert.throws(() => call(name, valid), /source BRANCH/, name)
+  assert.throws(() => call('mcp_t3-code_tool_call', { name: 'delegate_task', arguments: valid }), /source BRANCH/)
+  assert.throws(
+    () => call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: { name: 'delegate_task', arguments: valid } }),
+    /source BRANCH/,
+  )
+  assert.throws(
+    () => call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'delegate_task', Arguments: valid }),
+    /source BRANCH/,
+  )
+  call('mcp_other_delegate_task', { role: 'general' })
+  call('call_mcp_tool', { ServerName: 'other', ToolName: 'delegate_task', Arguments: { role: 'general' } })
+
+  pickSource(cwd, { thread: 'parent', branch: 'main' })
+  for (const name of [...eagerNames, ...legacyNames]) {
+    assert.throws(() => call(name, { role: 'general', clientRequestId: 'req-1' }), /role/, name)
+    assert.throws(() => call(name, { role: 'implementation' }), /clientRequestId/, name)
+    call(name, valid)
+  }
+  assert.throws(
+    () => call('mcp_t3-code_tool_call', { name: 'delegate_task', arguments: { role: 'general', clientRequestId: 'req-1' } }),
+    /role/,
+  )
+  call('mcp_t3-code_tool_call', { name: 'delegate_task', arguments: valid })
+  assert.throws(
+    () => call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: { name: 'delegate_task', arguments: { role: 'general', clientRequestId: 'req-1' } } }),
+    /role/,
+  )
+  call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: { name: 'delegate_task', arguments: valid } })
+  call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'delegate_task', Arguments: valid })
+
+  for (const [name, args] of [
+    ['mcp_t3-code_tool_call', {}],
+    ['mcp_t3-code_tool_call', { name: 'delegate_task', arguments: '{bad' }],
+    ['mcp_t3-code_tool_call', { name: 'delegate_task', arguments: 42 }],
+    ['call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: '{bad' }],
+    ['call_mcp_tool', { ServerName: 't3-code', ToolName: 'delegate_task', Arguments: '123' }],
+  ]) assert.throws(() => call(name, args), name)
+
+  assert.throws(() => call('mcp_t3-code_tool_call', { name: 'delete_branch', arguments: {} }), /Ask the user/)
+  assert.throws(
+    () => call('call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: { name: 'delete_branch', arguments: {} } }),
+    /Ask the user/,
+  )
+  assert.throws(() => call('call_mcp_tool', { ServerName: 'other', ToolName: 'delete_branch' }), /Ask the user/)
+})
+
+test('workers refuse eager and proxied delegation while allowing eager replies and send_to_user', (t) => {
+  const { s, cwd, dir, main } = fixture(t)
+  const child = store(dir, 'child')
+  const assigned = { parent: 'parent', task: main, brief: { id: main.id, role: 'feature' }, worktreePath: null }
+  const call = (name, args = {}) => guard(child, { toolCall: { name, args }, cwd }, { assigned })
+
+  call('mcp_t3-code_t3_submit_output', {})
+  call('mcp_t3_code_direct_t3_submit_output', {})
+  call('mcp__t3-code__t3_submit_output', {})
+  assert.throws(() => call('mcp_other_t3_submit_output', {}), /Register/)
+
+  child.begin({
+    kind: 'worker',
+    role: 'feature',
+    parentThread: 'parent',
+    parentId: main.id,
+    goal: 'g',
+    cwd,
+  })
+  const valid = { role: 'review', clientRequestId: 'r1' }
+  for (const [name, args] of [
+    ['mcp_t3-code_delegate_task', valid],
+    ['mcp_t3_code_delegate_task', valid],
+    ['mcp__t3-code__delegate_task', valid],
+    ['t3-code.delegate_task', valid],
+    ['mcp_t3-code_t3_thread_launch', {}],
+    ['t3_thread_launch', {}],
+    ['mcp_t3-code_tool_call', { name: 'delegate_task', arguments: valid }],
+    ['mcp_t3-code_tool_call', { name: 't3_thread_launch', arguments: {} }],
+    ['call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: { name: 'delegate_task', arguments: valid } }],
+    ['call_mcp_tool', { ServerName: 't3-code', ToolName: 'tool_call', Arguments: { name: 't3_thread_launch', arguments: {} } }],
+    ['call_mcp_tool', { ServerName: 't3-code', ToolName: 'send_to_user', Arguments: {} }],
+  ]) assert.throws(() => call(name, args), /delegation/, name)
+
+  call('mcp_t3-code_send_to_user', { message: 'hello' })
+  call('mcp_other_delegate_task', { role: 'general' })
+  assert.throws(() => call('mcp_t3-code_tool_call', { name: 'delete_branch', arguments: {} }), /Ask the user/)
+
+  s.interrupt(main.id)
+  call('mcp_t3-code_t3_submit_output', {})
+  assert.throws(() => call('mcp_other_t3_submit_output', {}), /revoked/)
+})
+
 test('force pushes require a pinned lease for the destination branch', (t) => {
   const { s, cwd } = fixture(t)
   const run = (cmd) => guard(s, shell(cmd, cwd))

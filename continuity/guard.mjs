@@ -100,12 +100,13 @@ function continuityVerb(cmd, args, thread, task, assigned) {
 
 const t3Server = /^t3[-_]code(?:[-_]direct)?$/i
 const t3Prefix = /^(?:mcp(__?)t3[-_]code(?:[-_]direct)?\1|t3[-_]code(?:[-_]direct)?\.)/i
+const proxyKeys = new Set(['name', 'arguments', 'toolSummary'])
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-function parseArgs(value) {
-  if (value === undefined || value === null) return {}
+function parseLegacyArgs(value) {
   const parsed = typeof value === 'string' ? JSON.parse(value) : value
-  if (parsed === null) return {}
-  if (typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Malformed tool arguments')
+  if (parsed === undefined || parsed === null) return {}
+  if (!isObject(parsed)) throw Error('Malformed tool arguments')
   return parsed
 }
 
@@ -130,17 +131,19 @@ function resolveTool(tool, args = {}) {
   }
   let t3Name = t3 ? stripT3(name) : null
   if (wrapped && (t3Name === 'delegate_task' || t3Name === 'tool_call'))
-    input = parseArgs(input?.Arguments ?? input?.arguments ?? input?.args)
-  for (let depth = 0; t3Name === 'tool_call'; depth++) {
-    if (depth >= 5) throw Error('Malformed tool arguments')
-    const next = input?.name
-    if (typeof next !== 'string' || !next.trim()) throw Error('Malformed tool arguments')
-    input = parseArgs(input.arguments ?? input.args)
-    name = next.trim()
-    names.push(name)
-    t3Name = stripT3(name)
+    input = parseLegacyArgs(input?.Arguments ?? input?.arguments ?? input?.args)
+  if (t3Name === 'tool_call') {
+    const next = isObject(input) && typeof input.name === 'string' ? input.name.trim() : ''
+    const target = next ? stripT3(next) : null
+    if (!next || Object.keys(input).some(key => !proxyKeys.has(key)) ||
+        target === 'tool_call' || target === 'tool_search' ||
+        (input.arguments !== undefined && !isObject(input.arguments)))
+      throw Error('Malformed tool arguments')
+    names.push(next)
+    t3Name = target
+    input = input.arguments ?? {}
   }
-  if (t3Name === 'delegate_task') input = parseArgs(input)
+  if (t3Name === 'delegate_task' && !isObject(input)) throw Error('Malformed tool arguments')
   return { names, t3Name, args: input }
 }
 
@@ -241,8 +244,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
         throw Error('Run from the assigned worktree root')
     }
   }
-  const resolved = resolveTool(tool, args)
-  const isReply = resolved.t3Name === 't3_submit_output'
+  const isReply = stripT3(tool) === 't3_submit_output'
   if (!task || (task.kind === 'main' && assigned?.parent)) {
     if (isReply) return
     if (assigned?.unknown || assigned?.stale) refuseUnregistered(assigned)
@@ -277,6 +279,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
   if (task.kind === 'worker' && /landing\.mjs\s+(?:layout|land)\b/i.test(plain)) throw Error('Only the main chat lands branches or changes the project layout. Report to it instead')
   const inspect = task.kind === 'main' ? (file, paths) => checkScript(project, file, paths) : undefined
   const targets = writes(tool, args, cmd, cwd, task.kind === 'worker', inspect).map(realTarget)
+  const resolved = resolveTool(tool, args)
   const delegation = resolved.t3Name === 'delegate_task' ? resolved.args : undefined
   if (task.kind === 'main' && (targets.length || delegation || nativeDelegation.test(tool) || /landing\.mjs\s+(check|show|land|ready|verdict|decide|layout)\b/i.test(plain)))
     requirePick(project, s.thread)
@@ -311,7 +314,7 @@ export function guard(s, input, { assigned = null, nested: isNested = false } = 
 }
 
 function protect(s, task, tool, cmd, names) {
-  if (names.some(name => /(?:^|_)(?:force_push|worktree_remove)(?:_|$)/i.test(name)))
+  if (/(?:^|_)(?:force_push|worktree_remove)(?:_|$)/i.test(tool))
     throw Error('Use the guarded Git command')
   if (names.some(name => /(?:^|[_.])delete_(?:repo|repository|branch|release)$/i.test(name)))
     throw Error('This deletes part of the remote repository. Ask the user to do it themselves')
